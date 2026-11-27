@@ -24,7 +24,17 @@ body { background: var(--bg); user-select: none; -webkit-user-select: none; }
 #app, #game-canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
 #game-canvas { display: block; touch-action: none; }
 #ui-root { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
-#ui-root > * { pointer-events: auto; }
+/* Only actual controls catch pointers; the canvas must receive press/hold input. */
+#ui-root .menu-wrap,
+#ui-root .modal-backdrop,
+#ui-root .editor,
+#ui-root button,
+#ui-root input,
+#ui-root select,
+#ui-root textarea,
+#ui-root .throttle,
+#ui-root .lane-button { pointer-events: auto; }
+#ui-root .toasts { pointer-events: none; }
 
 h1, h2, h3, .display { font-family: 'Rajdhani', 'Inter', sans-serif; letter-spacing: 0.02em; margin: 0; }
 button, input, select, textarea { font: inherit; }
@@ -96,7 +106,7 @@ textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12px; resi
 
 /* ---------- HUD ---------- */
 .hud { position: absolute; inset: 0; pointer-events: none; }
-.hud > * { pointer-events: auto; }
+.hud button { pointer-events: auto; }
 .hud-top {
   position: absolute; top: 14px; left: 16px; right: 16px; display: flex;
   align-items: flex-start; justify-content: space-between; gap: 12px;
@@ -206,6 +216,49 @@ textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12px; resi
 .editor-status.error { color: var(--red); }
 .editor-status.ok { color: var(--green); }
 .editor canvas { width: 100%; height: 100%; border: 1px solid var(--line); border-radius: 14px; cursor: crosshair; touch-action: none; }
+
+.ai-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: -4px 0 18px; }
+.ai-row select { padding: 6px 9px; }
+
+.driver-controls {
+  position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: flex-end; gap: 14px; pointer-events: none;
+}
+.throttle { display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: auto; }
+.throttle-track {
+  position: relative; width: 62px; height: 122px; border-radius: 16px;
+  background: linear-gradient(180deg, rgba(12,17,26,.92), rgba(26,34,48,.95));
+  border: 1px solid rgba(46,230,255,.35); overflow: hidden; touch-action: none; cursor: ns-resize;
+  box-shadow: 0 10px 30px rgba(0,0,0,.5), inset 0 0 18px rgba(0,0,0,.5);
+}
+.throttle-track::before {
+  content: ''; position: absolute; inset: 6px 8px; border-radius: 10px;
+  background: repeating-linear-gradient(0deg, rgba(255,255,255,.07) 0 2px, transparent 2px 12px);
+}
+.throttle-fill {
+  position: absolute; bottom: 0; left: 0; right: 0; height: 0;
+  background: linear-gradient(0deg, rgba(46,230,255,.75), rgba(255,59,92,.65));
+}
+.throttle-knob {
+  position: absolute; bottom: 0; left: 6px; right: 6px; height: 14px; border-radius: 6px;
+  background: linear-gradient(180deg, #f4f8ff, #8fa2bd); border: 1px solid #0b0e15;
+  box-shadow: 0 2px 8px rgba(0,0,0,.5); transform: translateY(50%);
+}
+.throttle-caption { font-size: 10px; letter-spacing: .12em; color: var(--muted); }
+.lane-button {
+  pointer-events: auto; touch-action: none; width: 92px; height: 92px; border-radius: 50%;
+  border: 2px solid rgba(255,176,46,.6); background: rgba(30,23,12,.9); color: var(--amber);
+  font-family: 'Rajdhani'; font-size: 16px; font-weight: 700; line-height: 1.1; cursor: pointer;
+  box-shadow: 0 8px 26px rgba(0,0,0,.5); transition: .1s;
+}
+.lane-button small { display: block; font-size: 9px; letter-spacing: .1em; color: #b08a4c; }
+.lane-button.active { background: var(--amber); color: #1a1205; transform: scale(.96); }
+.lane-button.active small { color: #3a2a0c; }
+
+.lap-row { border-bottom: 1px solid rgba(255,255,255,.07); padding: 12px 4px; }
+.lap-row.me b { color: var(--accent); }
+.lap-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.lap-chip { font-size: 11px; background: rgba(255,255,255,.07); border-radius: 99px; padding: 4px 9px; color: #cbd5e5; }
 
 @media (max-width: 780px) {
   .editor-body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }

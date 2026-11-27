@@ -1,12 +1,11 @@
-import type { MapDefinition, Projection, TrackSample, Vec2 } from '../core/types';
-import { lerp, wrapAngle } from '../core/types';
+import type { ElevationPoint, LaneChangeZone, MapDefinition, Projection, TrackSample, Vec2 } from '../core/types';
+import { lerp, smoothstep, wrapAngle } from '../core/types';
 
 const SAMPLES_PER_SEGMENT = 48;
 
 /**
- * A closed Catmull-Rom centreline with arc-length lookup, curvature and
- * point-projection helpers. Everything downstream (physics, rendering,
- * collisions) works in metres along this centreline.
+ * A closed Catmull-Rom centreline with arc-length lookup, curvature, elevation
+ * and lane-change markers. Everything downstream works in metres along it.
  */
 export class TrackModel {
   readonly map: MapDefinition;
@@ -16,35 +15,61 @@ export class TrackModel {
   readonly pitOffset: number;
   readonly pitEntryS: number;
   readonly pitExitS: number;
+  readonly safetySpotS: number;
+  readonly laneChangeZones: { s: number; dir: -1 | 0 | 1 }[];
+
+  private elevations: ElevationPoint[];
+  private knots: number[] = [];
 
   constructor(map: MapDefinition) {
     this.map = map;
     this.laneWidth = map.width / map.laneCount;
     this.pitOffset = map.width / 2 + 2.4;
+    this.buildKnots();
+    this.elevations = [...(map.elevations ?? [])].sort((a, b) => a.at - b.at);
+    this.laneChangeZones = (map.laneChanges ?? [])
+      .map((z) => ({ s: z.at, dir: z.dir }))
+      .sort((a, b) => a.s - b.s);
     this.buildSamples();
     this.length = this.samples[this.samples.length - 1].s + this.segmentLength(this.samples.length - 1);
     this.pitEntryS = map.pit.start * this.length;
     this.pitExitS = map.pit.end * this.length;
+    this.safetySpotS = (map.safetySpot ?? map.pit.start + 0.01) * this.length;
   }
 
-  private catmull(p0: number, p1: number, p2: number, p3: number, t: number): number {
-    const t2 = t * t;
-    const t3 = t2 * t;
-    return 0.5 * (
-      2 * p1 +
-      (-p0 + p2) * t +
-      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
-      (-p0 + 3 * p1 - 3 * p2 + p3) * t3
-    );
+  /**
+   * Centripetal Catmull-Rom (alpha = 0.5). Unlike the uniform variant this
+   * cannot form cusps at sharply spaced control points, which is essential
+   * because curvature drives the grip model.
+   */
+  private interpolate(
+    p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2,
+    t0: number, t1: number, t2: number, t3: number, t: number,
+  ): Vec2 {
+    const mix = (a: Vec2, b: Vec2, ta: number, tb: number): Vec2 => {
+      // No clamping here: the Barry-Goldman recursion extrapolates beyond the
+      // adjacent control points, which is what makes the curve C1 continuous.
+      const f = (t - ta) / (tb - ta || 1e-9);
+      return { x: lerp(a.x, b.x, f), z: lerp(a.z, b.z, f) };
+    };
+    const a1 = mix(p0, p1, t0, t1);
+    const a2 = mix(p1, p2, t1, t2);
+    const a3 = mix(p2, p3, t2, t3);
+    const b1 = mix(a1, a2, t0, t2);
+    const b2 = mix(a2, a3, t1, t3);
+    return mix(b1, b2, t1, t2);
   }
 
-  private catmullDeriv(p0: number, p1: number, p2: number, p3: number, t: number): number {
-    const t2 = t * t;
-    return 0.5 * (
-      (-p0 + p2) +
-      2 * (2 * p0 - 5 * p1 + 4 * p2 - p3) * t +
-      3 * (-p0 + 3 * p1 - 3 * p2 + p3) * t2
-    );
+  /** Globally consistent centripetal knot values keep the curve C1 continuous. */
+  private buildKnots(): void {
+    const pts = this.map.points;
+    const n = pts.length;
+    this.knots = [0];
+    for (let i = 0; i < n; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % n];
+      this.knots.push(this.knots[i] + Math.max(1e-3, Math.hypot(b.x - a.x, b.z - a.z)) ** 0.5);
+    }
   }
 
   private buildSamples(): void {
@@ -61,72 +86,69 @@ export class TrackModel {
       const p1 = pts[i];
       const p2 = pts[(i + 1) % n];
       const p3 = pts[(i + 2) % n];
+      const total = this.knots[n];
+      const t0 = i > 0 ? this.knots[i - 1] : this.knots[n - 1] - total;
+      const t1 = this.knots[i];
+      const t2 = this.knots[i + 1];
+      const wrapped = (i + 2) % n;
+      const t3 = i + 2 <= n ? this.knots[i + 2] : total + (this.knots[wrapped + 1] - this.knots[wrapped]);
 
       for (let j = 0; j < SAMPLES_PER_SEGMENT; j++) {
-        const t = j / SAMPLES_PER_SEGMENT;
-        const pos: Vec2 = {
-          x: this.catmull(p0.x, p1.x, p2.x, p3.x, t),
-          z: this.catmull(p0.z, p1.z, p2.z, p3.z, t),
-        };
-        let dx = this.catmullDeriv(p0.x, p1.x, p2.x, p3.x, t);
-        let dz = this.catmullDeriv(p0.z, p1.z, p2.z, p3.z, t);
-        const len = Math.hypot(dx, dz) || 1;
-        dx /= len;
-        dz /= len;
+        const u = j / SAMPLES_PER_SEGMENT;
+        const t = lerp(t1, t2, u);
+        const pos = this.interpolate(p0, p1, p2, p3, t0, t1, t2, t3, t);
         if (prev) s += Math.hypot(pos.x - prev.x, pos.z - prev.z);
-        raw.push({ pos, tangent: { x: dx, z: dz }, s });
+        raw.push({ pos, tangent: { x: 1, z: 0 }, s });
         prev = pos;
       }
     }
 
-    // Signed curvature from tangent change per metre, lightly smoothed.
-    const curvatures: number[] = new Array(raw.length).fill(0);
+    // Central-difference tangents: robust even where knot spacing varies.
     for (let i = 0; i < raw.length; i++) {
-      const a = raw[i];
-      const b = raw[(i + 1) % raw.length];
-      const ds = i === raw.length - 1
-        ? this.closingLength(raw)
-        : b.s - a.s;
-      if (ds > 1e-5) {
-        const delta = wrapAngle(Math.atan2(b.tangent.z, b.tangent.x) - Math.atan2(a.tangent.z, a.tangent.x));
-        curvatures[i] = delta / ds;
-      }
+      const before = raw[(i - 1 + raw.length) % raw.length].pos;
+      const after = raw[(i + 1) % raw.length].pos;
+      let dx = after.x - before.x;
+      let dz = after.z - before.z;
+      const len = Math.hypot(dx, dz) || 1;
+      dx /= len;
+      dz /= len;
+      raw[i].tangent = { x: dx, z: dz };
     }
-    const smoothed = curvatures.map((_, i) => {
-      let sum = 0;
-      let count = 0;
-      for (let k = -4; k <= 4; k++) {
-        sum += curvatures[(i + k + raw.length * 2) % raw.length];
-        count++;
-      }
-      return sum / count;
-    });
 
-    for (let i = 0; i < raw.length; i++) {
-      const r = raw[i];
+    for (const r of raw) {
       this.samples.push({
         pos: r.pos,
         tangent: r.tangent,
         normal: { x: r.tangent.z, z: -r.tangent.x },
         s: r.s,
-        curvature: smoothed[i],
+        curvature: 0,
+        y: this.heightAtS(r.s),
       });
     }
-  }
 
-  private closingLength(raw: { pos: Vec2; s: number }[]): number {
-    const a = raw[raw.length - 1].pos;
-    const b = raw[0].pos;
-    const total = raw[raw.length - 1].s + Math.hypot(b.x - a.x, b.z - a.z);
-    return Math.max(1e-5, total - raw[raw.length - 1].s);
+    // Signed curvature from the final tangents, lightly smoothed.
+    const count = this.samples.length;
+    const curvatures: number[] = new Array(count).fill(0);
+    for (let i = 0; i < count; i++) {
+      const a = this.samples[i];
+      const b = this.samples[(i + 1) % count];
+      const ds = i === count - 1 ? this.segmentLength(count - 1) : b.s - a.s;
+      if (ds > 1e-5) {
+        const delta = wrapAngle(Math.atan2(b.tangent.z, b.tangent.x) - Math.atan2(a.tangent.z, a.tangent.x));
+        curvatures[i] = delta / ds;
+      }
+    }
+    for (let i = 0; i < count; i++) {
+      let sum = 0;
+      for (let k = -4; k <= 4; k++) sum += curvatures[(i + k + count * 2) % count];
+      this.samples[i].curvature = sum / 9;
+    }
   }
 
   private segmentLength(index: number): number {
     const a = this.samples[index];
     const b = this.samples[(index + 1) % this.samples.length];
-    if (index === this.samples.length - 1) {
-      return Math.hypot(b.pos.x - a.pos.x, b.pos.z - a.pos.z);
-    }
+    if (index === this.samples.length - 1) return Math.hypot(b.pos.x - a.pos.x, b.pos.z - a.pos.z);
     return b.s - a.s;
   }
 
@@ -135,15 +157,32 @@ export class TrackModel {
     return ((s % L) + L) % L;
   }
 
-  /** Forward distance from a to b, always in [0, length). */
   forwardDistance(a: number, b: number): number {
     return this.wrapS(b - a);
   }
 
-  /** Signed shortest signed distance from a to b, in (-L/2, L/2]. */
   signedDistance(a: number, b: number): number {
     const d = this.forwardDistance(a, b);
     return d > this.length / 2 ? d - this.length : d;
+  }
+
+  /** Smoothly interpolated track height at an arc length. */
+  heightAtS(s: number): number {
+    if (this.elevations.length < 2) return this.elevations.length === 1 ? this.elevations[0].height : 0;
+    const f = this.wrapS(s) / this.length;
+    const pts = this.elevations;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      const start = a.at;
+      const end = b.at > a.at ? b.at : b.at + 1;
+      const value = f < start ? f + 1 : f;
+      if (value >= start && value <= end) {
+        const t = end > start ? (value - start) / (end - start) : 0;
+        return lerp(a.height, b.height, smoothstep(t));
+      }
+    }
+    return 0;
   }
 
   private indexAtS(s: number): number {
@@ -163,7 +202,7 @@ export class TrackModel {
     const a = this.samples[i];
     const b = this.samples[(i + 1) % this.samples.length];
     const segLen = this.segmentLength(i);
-    const t = segLen > 1e-6 ? clamp01((this.wrapS(s) - a.s) / segLen) : 0;
+    const t = segLen > 1e-6 ? Math.max(0, Math.min(1, (this.wrapS(s) - a.s) / segLen)) : 0;
     const tx = lerp(a.tangent.x, b.tangent.x, t);
     const tz = lerp(a.tangent.z, b.tangent.z, t);
     const tl = Math.hypot(tx, tz) || 1;
@@ -174,6 +213,7 @@ export class TrackModel {
       normal: { x: tangent.z, z: -tangent.x },
       s: this.wrapS(s),
       curvature: lerp(a.curvature, b.curvature, t),
+      y: this.heightAtS(s),
     };
   }
 
@@ -205,6 +245,13 @@ export class TrackModel {
     return (lane - (this.map.laneCount - 1) / 2) * this.laneWidth;
   }
 
+  /** Lane-change zones passed between two consecutive arc lengths. */
+  crossedLaneChanges(prevS: number, s: number): { s: number; dir: -1 | 0 | 1 }[] {
+    const travelled = this.forwardDistance(prevS, s);
+    if (travelled <= 0 || travelled > this.length * 0.5) return [];
+    return this.laneChangeZones.filter((zone) => this.forwardDistance(prevS, zone.s) < travelled);
+  }
+
   project(pos: Vec2): Projection {
     let bestDistSq = Infinity;
     let bestS = 0;
@@ -217,7 +264,7 @@ export class TrackModel {
       const dz = b.pos.z - a.pos.z;
       const lenSq = dx * dx + dz * dz || 1e-9;
       let t = ((pos.x - a.pos.x) * dx + (pos.z - a.pos.z) * dz) / lenSq;
-      t = clamp01(t);
+      t = Math.max(0, Math.min(1, t));
       const px = a.pos.x + dx * t;
       const pz = a.pos.z + dz * t;
       const distSq = (pos.x - px) ** 2 + (pos.z - pz) ** 2;
@@ -230,7 +277,6 @@ export class TrackModel {
         bestLateral = (pos.x - px) * nx + (pos.z - pz) * nz;
       }
     }
-
     return { s: bestS, lateral: bestLateral, distance: Math.sqrt(bestDistSq) };
   }
 
@@ -251,8 +297,4 @@ export class TrackModel {
     }
     return { minX, maxX, minZ, maxZ };
   }
-}
-
-function clamp01(v: number): number {
-  return Math.max(0, Math.min(1, v));
 }

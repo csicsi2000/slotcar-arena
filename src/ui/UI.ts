@@ -13,6 +13,9 @@ export interface MenuData {
   netStatus: string;
   peerCount: number;
   isMultiplayer: boolean;
+  aiCount: number;
+  difficulty: string;
+  soundEnabled: boolean;
 }
 
 export interface HUDData {
@@ -36,7 +39,10 @@ export interface HUDData {
   isHost: boolean;
   cameraMode: CameraMode;
   events: GameEvent[];
-  standings: { id: number; name: string; colorIndex: number; position: number; lap: number; prefix: string }[];
+  standings: {
+    id: number; name: string; colorIndex: number; position: number; lap: number;
+    bestLap: number; lastLap: number; prefix: string;
+  }[];
 }
 
 function esc(s: string): string {
@@ -59,6 +65,11 @@ export class UI {
   private toastEls = new Map<number, HTMLElement>();
   private netLog = '';
   private netPeers = 0;
+  throttleValue = 0;
+  laneChangeHeld = false;
+  private throttleTrack: HTMLElement | null = null;
+  private throttleFill: HTMLElement | null = null;
+  private throttleKnob: HTMLElement | null = null;
 
   constructor(root: HTMLElement, emit: (action: string, payload?: any) => any) {
     this.root = root;
@@ -88,8 +99,20 @@ export class UI {
           <button class="btn small" data-hud="qualifying">Qualify</button>
           <button class="btn small primary" data-hud="race">Race</button>
           <button class="btn small" data-hud="skip">Skip</button>
+          <button class="btn small" data-hud="laptimes">Lap Times</button>
+          <button class="btn small" data-hud="sound">Sound</button>
           <button class="btn small ghost" data-hud="menu">Menu</button>
         </div>
+      </div>
+      <div class="driver-controls">
+        <div class="throttle" id="throttle">
+          <div class="throttle-track" id="throttle-track">
+            <div class="throttle-fill" id="throttle-fill"></div>
+            <div class="throttle-knob" id="throttle-knob"></div>
+          </div>
+          <div class="throttle-caption">THROTTLE · drag up</div>
+        </div>
+        <button class="lane-button" data-hud="lanechange">LANE<br />CHANGE<small>hold</small></button>
       </div>
       <div class="countdown" id="hud-countdown" style="display:none"></div>
       <div class="safety-banner" id="hud-safety-banner" style="display:none">Safety Car — no overtaking</div>
@@ -117,6 +140,60 @@ export class UI {
       };
     });
     root.append(this.hud, this.toastHost, this.modalHost);
+    this.bindDriverControls();
+  }
+
+  private bindDriverControls(): void {
+    const track = this.hud.querySelector<HTMLElement>('#throttle-track');
+    this.throttleTrack = track;
+    this.throttleFill = this.hud.querySelector<HTMLElement>('#throttle-fill');
+    this.throttleKnob = this.hud.querySelector<HTMLElement>('#throttle-knob');
+    if (!track) return;
+
+    const setFromPointer = (clientY: number) => {
+      const rect = track.getBoundingClientRect();
+      this.throttleValue = Math.max(0, Math.min(1, (rect.bottom - clientY) / rect.height));
+      this.paintThrottle();
+    };
+    track.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      track.setPointerCapture(e.pointerId);
+      setFromPointer(e.clientY);
+    });
+    track.addEventListener('pointermove', (e) => {
+      if (e.buttons === 0) return;
+      setFromPointer(e.clientY);
+    });
+    const release = () => {
+      this.throttleValue = 0;
+      this.paintThrottle();
+    };
+    track.addEventListener('pointerup', release);
+    track.addEventListener('pointercancel', release);
+
+    const laneBtn = this.hud.querySelector<HTMLButtonElement>('[data-hud="lanechange"]')!;
+    const down = (e: PointerEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      laneBtn.setPointerCapture(e.pointerId);
+      this.laneChangeHeld = true;
+      laneBtn.classList.add('active');
+    };
+    const up = () => {
+      this.laneChangeHeld = false;
+      laneBtn.classList.remove('active');
+    };
+    laneBtn.addEventListener('pointerdown', down);
+    laneBtn.addEventListener('pointerup', up);
+    laneBtn.addEventListener('pointercancel', up);
+    laneBtn.addEventListener('pointerleave', up);
+  }
+
+  private paintThrottle(): void {
+    const pct = Math.round(this.throttleValue * 100);
+    if (this.throttleFill) this.throttleFill.style.height = `${pct}%`;
+    if (this.throttleKnob) this.throttleKnob.style.bottom = `${pct}%`;
   }
 
   get hasOverlay(): boolean {
@@ -161,10 +238,23 @@ export class UI {
           <button class="btn ghost" data-menu="library">Track Library</button>
           ${data.isMultiplayer ? '<button class="btn danger" data-menu="leave-net">Leave Session</button>' : ''}
         </div>
+        <div class="ai-row">
+          <span class="muted">AI opponents</span>
+          <button class="btn small" data-menu="ai-minus">−</button>
+          <b>${data.aiCount}</b>
+          <button class="btn small" data-menu="ai-plus">+</button>
+          <span class="muted" style="margin-left:12px">Difficulty</span>
+          <select id="menu-difficulty">
+            <option value="easy" ${data.difficulty === 'easy' ? 'selected' : ''}>Easy</option>
+            <option value="medium" ${data.difficulty === 'medium' ? 'selected' : ''}>Medium</option>
+            <option value="hard" ${data.difficulty === 'hard' ? 'selected' : ''}>Hard</option>
+          </select>
+          <button class="btn small" data-menu="sound">${data.soundEnabled ? 'Sound: On' : 'Sound: Off'}</button>
+        </div>
         <div class="menu-section-title">Select circuit</div>
         <div class="map-grid">${cards}</div>
         <div class="menu-footer">
-          <div class="hint">Hold <b>left mouse</b> to accelerate · <b>right mouse</b> to brake · <b>A / D</b> to change lane · <b>P</b> for pit lane · <b>C</b> for camera · drag a deslotted car back to the pits</div>
+          <div class="hint">Drag the <b>throttle lever</b> up (or hold <b>left mouse</b> / <b>W</b>) to accelerate — lift off to slow down. Hold <b>Space</b> or the <b>LANE CHANGE</b> button to switch at the next chevrons · <b>P</b> pit lane · <b>C</b> camera · drag a deslotted car back to the pits</div>
           <div class="hud-chip"><div class="small">Session</div><div class="big" style="font-size:14px">${esc(data.netStatus)} · ${data.peerCount} rival(s)</div></div>
         </div>
       </div>`;
@@ -179,6 +269,9 @@ export class UI {
     });
     (menu.querySelector('#menu-name') as HTMLInputElement).onchange = (e) => {
       this.emit('set-name', (e.target as HTMLInputElement).value);
+    };
+    (menu.querySelector('#menu-difficulty') as HTMLSelectElement).onchange = (e) => {
+      this.emit('set-difficulty', (e.target as HTMLSelectElement).value);
     };
   }
 
@@ -249,7 +342,7 @@ export class UI {
         <span class="pos">${s.position}</span>
         <span class="dot" style="background:${hex(CAR_COLORS[s.colorIndex % CAR_COLORS.length])}"></span>
         <span class="nm">${esc(s.name)}${s.prefix === 'me' ? ' (you)' : ''}</span>
-        <span class="lap">L${s.lap}</span>
+        <span class="lap">L${s.lap} · ${formatTime(s.bestLap)}</span>
       </div>`).join('');
 
     this.syncToasts(data.events);
@@ -323,6 +416,22 @@ export class UI {
         else { this.closeModal(); this.emit('open-menu'); }
       };
     });
+  }
+
+  showLapTimes(cars: import('../core/types').CarVisual[], localId: number): void {
+    const rows = [...cars].sort((a, b) => a.position - b.position).map((c) => {
+      const laps = c.laps.length
+        ? c.laps.map((t, i) => `<span class="lap-chip">L${i + 1} ${formatTime(t)}</span>`).join('')
+        : '<span class="hint">No completed laps</span>';
+      return `<div class="lap-row ${c.id === localId ? 'me' : ''}">
+        <div><b>P${c.position} ${esc(c.name)}</b> <span class="hint">best ${formatTime(c.bestLap)} · last ${formatTime(c.lastLap)}</span></div>
+        <div class="lap-chips">${laps}</div>
+      </div>`;
+    }).join('');
+    const modal = this.openModal(`
+      <div class="modal-head"><h2>Lap Times</h2><button class="btn ghost small" data-modal="close">Close</button></div>
+      ${rows || '<p class="hint">No cars on track yet.</p>'}`);
+    modal.querySelectorAll<HTMLButtonElement>('[data-modal]').forEach((b) => { b.onclick = () => this.closeModal(); });
   }
 
   showLibrary(builtin: MapDefinition[], custom: MapDefinition[]): void {

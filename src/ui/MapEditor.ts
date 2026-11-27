@@ -63,7 +63,12 @@ export class MapEditor {
             <input id="ed-pit0" type="range" min="0" max="80" step="1" value="${Math.round(this.map.pit.start * 100)}" /></label>
           <label>Pit end <span class="value" id="ed-pit1-v">${Math.round(this.map.pit.end * 100)}%</span>
             <input id="ed-pit1" type="range" min="5" max="95" step="1" value="${Math.round(this.map.pit.end * 100)}" /></label>
-          <p class="hint">The pit lane runs along the outside of the track between these two points of the lap.</p>
+          <label style="display:flex;gap:8px;align-items:center"><input id="ed-bridge" type="checkbox" style="width:auto;margin:0" /> Elevated bridge section</label>
+          <label>Bridge height <span class="value" id="ed-bridge-h-v">5 m</span>
+            <input id="ed-bridge-h" type="range" min="2" max="10" step="0.5" value="5" /></label>
+          <label>Lane-change points <span class="value" id="ed-lc-v">6</span>
+            <input id="ed-lc" type="range" min="0" max="12" step="1" value="6" /></label>
+          <p class="hint">The pit lane runs along the outside of the track between these two points of the lap. Lane-change points alternate between two-way and one-way.</p>
           <div class="editor-actions">
             <button class="btn primary" data-act="save">Save to library</button>
             <button class="btn" data-act="test">Race this track</button>
@@ -81,6 +86,15 @@ export class MapEditor {
     this.status = this.root.querySelector('#ed-status') as HTMLElement;
     (this.root.querySelector('#ed-theme') as HTMLSelectElement).value = this.map.theme;
     (this.root.querySelector('#ed-lanes') as HTMLSelectElement).value = String(this.map.laneCount);
+    const bridge = this.root.querySelector('#ed-bridge') as HTMLInputElement;
+    const bridgeH = this.root.querySelector('#ed-bridge-h') as HTMLInputElement;
+    const lc = this.root.querySelector('#ed-lc') as HTMLInputElement;
+    bridge.checked = (this.map.elevations?.length ?? 0) > 0;
+    const heights = (this.map.elevations ?? []).map((e) => e.height);
+    bridgeH.value = String(Math.max(2, ...heights));
+    (this.root.querySelector('#ed-bridge-h-v') as HTMLElement).textContent = `${bridgeH.value} m`;
+    lc.value = String(this.map.laneChanges?.length ?? 6);
+    (this.root.querySelector('#ed-lc-v') as HTMLElement).textContent = lc.value;
 
     this.bindInputs();
     this.bindCanvas();
@@ -113,6 +127,35 @@ export class MapEditor {
     pit1.oninput = () => {
       this.map.pit.end = Number(pit1.value) / 100;
       (this.root.querySelector('#ed-pit1-v') as HTMLElement).textContent = `${pit1.value}%`;
+    };
+
+    const bridge = this.root.querySelector('#ed-bridge') as HTMLInputElement;
+    const bridgeH = this.root.querySelector('#ed-bridge-h') as HTMLInputElement;
+    const lc = this.root.querySelector('#ed-lc') as HTMLInputElement;
+    const updateElevation = () => {
+      if (!bridge.checked) {
+        this.map.elevations = [];
+      } else {
+        const h = Number(bridgeH.value);
+        this.map.elevations = [
+          { at: 0, height: 0 }, { at: 0.30, height: 0 }, { at: 0.38, height: h },
+          { at: 0.50, height: h }, { at: 0.58, height: 0 },
+        ];
+      }
+    };
+    bridge.onchange = updateElevation;
+    bridgeH.oninput = () => {
+      (this.root.querySelector('#ed-bridge-h-v') as HTMLElement).textContent = `${bridgeH.value} m`;
+      updateElevation();
+    };
+    lc.oninput = () => {
+      const n = Number(lc.value);
+      (this.root.querySelector('#ed-lc-v') as HTMLElement).textContent = lc.value;
+      const dirs: (-1 | 0 | 1)[] = [0, 1, 0, -1];
+      this.map.laneChanges = Array.from({ length: n }, (_, i) => ({
+        at: Math.min(0.97, (i + 0.5) / Math.max(1, n)),
+        dir: dirs[i % dirs.length],
+      }));
     };
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((btn) => {

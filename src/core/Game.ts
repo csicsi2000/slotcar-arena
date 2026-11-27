@@ -3,10 +3,17 @@ import { MapStore } from '../track/MapStore';
 import { TrackModel } from '../track/TrackModel';
 import { readMapFile, downloadMap } from '../track/MapFormat';
 import { RaceManager } from '../game/RaceManager';
-import { emptyInput, CAR_COLORS, type CameraMode, type CarInput, type CarVisual, type MapDefinition, type RaceSnapshot, type Vec2 } from './types';
+import {
+  emptyInput, CAR_COLORS, type CameraMode, type CarInput, type CarVisual,
+  type Difficulty, type MapDefinition, type RaceSnapshot, type Vec2,
+} from './types';
 import { GameRenderer } from '../render/GameRenderer';
 import { P2P, type NetMessage } from '../net/P2P';
 import { UI } from '../ui/UI';
+import { AIDriver } from '../game/AIDriver';
+import { SoundManager } from '../audio/SoundManager';
+
+const AI_BASE = 100;
 
 type Role = 'solo' | 'host' | 'guest';
 
@@ -46,6 +53,13 @@ export class Game {
   private peerCars = new Map<number, number>();
   private peerNames = new Map<number, string>();
   private remoteInputs = new Map<number, CarInput>();
+  private aiDrivers = new Map<number, AIDriver>();
+  private aiCount = 2;
+  private difficulty: Difficulty = 'medium';
+  private sound = new SoundManager();
+  private lastCountdownBeep = -1;
+  private lastEventId = 0;
+  private wasSafetyActive = false;
 
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
     this.canvas = canvas;
@@ -71,6 +85,15 @@ export class Game {
       this.race.addCar(carId, this.peerNames.get(peerId) ?? `Player ${carId}`, carId % CAR_COLORS.length);
     }
     this.nextCarId = Math.max(0, ...this.peerCars.values()) + 1;
+
+    this.aiDrivers.clear();
+    if (this.role !== 'guest') {
+      for (let i = 0; i < this.aiCount; i++) {
+        const id = AI_BASE + i;
+        this.race.addCar(id, `AI ${i + 1}`, id % CAR_COLORS.length);
+        this.aiDrivers.set(id, new AIDriver(id, this.difficulty));
+      }
+    }
   }
 
   private loadMap(map: MapDefinition): void {
@@ -96,6 +119,9 @@ export class Game {
       netStatus: this.role === 'host' ? 'Hosting' : this.role === 'guest' ? 'Connected' : 'Offline',
       peerCount: this.peerCars.size,
       isMultiplayer: this.role !== 'solo',
+      aiCount: this.aiCount,
+      difficulty: this.difficulty,
+      soundEnabled: this.sound.enabled,
     };
   }
 
@@ -111,31 +137,39 @@ export class Game {
     const active = !this.menuOpen && !this.ui.hasOverlay;
 
     if (active && this.role !== 'guest' && this.race) {
-      const inputs = this.collectInputs();
+      const inputs = this.collectInputs(dt);
       this.race.update(dt, inputs);
-      for (const input of inputs.values()) {
-        input.laneDelta = 0;
-        input.pitToggle = false;
-      }
-      this.localInputOneShot.laneDelta = 0;
+      for (const input of inputs.values()) input.pitToggle = false;
       this.localInputOneShot.pitToggle = false;
       this.snapshot = this.race.snapshot();
       if (this.p2p && now - this.lastBroadcast > 50) {
         this.p2p.send(null, { type: 'state', snapshot: this.snapshot });
         this.lastBroadcast = now;
       }
+      this.playSessionSounds(this.snapshot);
     }
 
     if (active && this.role === 'guest' && this.p2p && now - this.lastInputSend > 50) {
       const input = this.localInput();
-      this.p2p.sendToHost({ type: 'input', seq: ++this.seq, throttle: input.throttle, brake: input.brake });
+      this.p2p.sendToHost({
+        type: 'input', seq: ++this.seq, throttle: input.throttle,
+        brake: input.brake, laneChangeHeld: input.laneChangeHeld,
+      });
       this.lastInputSend = now;
     }
+
+    const local = this.snapshot ? this.localCar(this.snapshot) : undefined;
+    this.sound.update(
+      local?.speed ?? 0,
+      local ? this.localInput().throttle : 0,
+      local?.slide ?? 0,
+      this.snapshot?.safety.active ?? false,
+    );
 
     if (this.snapshot) {
       this.checkResults(this.snapshot);
       this.updateHUD(this.snapshot);
-      this.renderer.update(dt, this.snapshot.cars, this.localId, this.cameraMode);
+      this.renderer.update(dt, this.snapshot.cars, this.localId, this.cameraMode, this.snapshot.safety);
     } else {
       this.renderer.update(dt, [], this.localId, this.cameraMode);
     }
@@ -147,18 +181,50 @@ export class Game {
 
   private localInput(): CarInput {
     const input = this.localInputOneShot;
-    input.throttle = this.pointerDown || this.keys.has('w') || this.keys.has('arrowup');
+    const keyboardThrottle = this.keys.has('w') || this.keys.has('arrowup') ? 1 : 0;
+    input.throttle = Math.max(this.pointerDown ? 1 : 0, keyboardThrottle, this.ui.throttleValue);
     input.brake = this.rightDown || this.keys.has('s') || this.keys.has('arrowdown');
+    input.laneChangeHeld = this.ui.laneChangeHeld || this.keys.has(' ');
     input.dragActive = this.dragging;
     input.recoverAt = this.dragging ? this.dragWorld : null;
     return input;
   }
 
-  private collectInputs(): Map<number, CarInput> {
+  private collectInputs(dt: number): Map<number, CarInput> {
     const inputs = new Map<number, CarInput>();
     inputs.set(0, this.localInput());
     for (const [id, input] of this.remoteInputs) inputs.set(id, input);
+    if (this.race) {
+      for (const [id, driver] of this.aiDrivers) {
+        const car = this.race.getCar(id);
+        if (car) inputs.set(id, driver.update(car, this.track, this.race.cars, dt));
+      }
+    }
     return inputs;
+  }
+
+  private playSessionSounds(snap: RaceSnapshot): void {
+    const session = snap.session;
+    if (session.phase === 'countdown') {
+      const n = Math.ceil(session.countdown);
+      if (n !== this.lastCountdownBeep && n > 0) {
+        this.lastCountdownBeep = n;
+        this.sound.play('countdown');
+      }
+    } else if (session.phase === 'running') {
+      if (this.lastCountdownBeep > 0) {
+        this.lastCountdownBeep = 0;
+        this.sound.play('go');
+      }
+      const newest = snap.events[snap.events.length - 1];
+      if (newest && newest.id > this.lastEventId) {
+        this.lastEventId = newest.id;
+        if (newest.kind === 'penalty' || newest.kind === 'warn') this.sound.play('crash');
+        else if (newest.text.includes('switches to lane')) this.sound.play('lane');
+      }
+      if (snap.safety.active && !this.wasSafetyActive) this.sound.play('penalty');
+      this.wasSafetyActive = snap.safety.active;
+    }
   }
 
   private localCar(snap?: RaceSnapshot): CarVisual | undefined {
@@ -181,7 +247,8 @@ export class Game {
       : Infinity;
     const standings = [...snap.cars].sort((a, b) => a.position - b.position).map((c) => ({
       id: c.id, name: c.name, colorIndex: c.colorIndex,
-      position: c.position, lap: c.lap, prefix: c.id === this.localId ? 'me' : 'other',
+      position: c.position, lap: c.lap, bestLap: c.bestLap, lastLap: c.lastLap,
+      prefix: c.id === this.localId ? 'me' : 'other',
     }));
     this.ui.updateHUD({
       mapName: this.map.name,
@@ -219,6 +286,7 @@ export class Game {
     }, { passive: false });
 
     canvas.addEventListener('pointerdown', (e) => {
+      this.sound.unlock();
       if (this.ui.hasOverlay || this.menuOpen) return;
       try { canvas.setPointerCapture(e.pointerId); } catch { /* synthetic pointer events */ }
       if (e.button === 1) {
@@ -270,14 +338,13 @@ export class Game {
     });
 
     window.addEventListener('keydown', (e) => {
+      this.sound.unlock();
       const key = e.key.toLowerCase();
       if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', ' '].includes(key)) e.preventDefault();
       this.keys.add(key);
       if (this.ui.hasOverlay || this.menuOpen) return;
       if (key === 'c') this.toggleCamera();
       if (key === 'escape') this.handleAction('open-menu');
-      if (key === 'a' || key === 'arrowleft') this.requestLane(-1);
-      if (key === 'd' || key === 'arrowright') this.requestLane(1);
       if (key === 'p') this.requestPit();
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
@@ -285,11 +352,6 @@ export class Game {
 
   private toggleCamera(): void {
     this.cameraMode = this.cameraMode === 'overview' ? 'follow' : 'overview';
-  }
-
-  private requestLane(delta: number): void {
-    if (this.role === 'guest') this.p2p?.sendToHost({ type: 'lane', seq: ++this.seq, delta });
-    else this.localInputOneShot.laneDelta += delta;
   }
 
   private requestPit(): void {
@@ -400,14 +462,11 @@ export class Game {
         const input = this.remoteInput(carId);
         input.throttle = msg.throttle;
         input.brake = msg.brake;
+        input.laneChangeHeld = msg.laneChangeHeld;
         break;
       }
-      case 'lane': {
-        const carId = this.peerCars.get(peerId);
-        if (carId === undefined) return;
-        this.remoteInput(carId).laneDelta += msg.delta;
+      case 'lane':
         break;
-      }
       case 'pit': {
         const carId = this.peerCars.get(peerId);
         if (carId === undefined) return;
@@ -488,6 +547,30 @@ export class Game {
       case 'camera':
         this.toggleCamera();
         return;
+      case 'sound':
+        this.sound.unlock();
+        this.sound.setEnabled(!this.sound.enabled);
+        this.refreshMenu();
+        return;
+      case 'laptimes':
+        if (this.snapshot) this.ui.showLapTimes(this.snapshot.cars, this.localId);
+        return;
+      case 'set-difficulty':
+        this.difficulty = String(payload) as Difficulty;
+        this.aiDrivers.forEach((driver) => {
+          // Recreate drivers so the new difficulty takes effect immediately.
+          this.aiDrivers.set(driver.carId, new AIDriver(driver.carId, this.difficulty));
+        });
+        this.refreshMenu();
+        return;
+      case 'ai-minus':
+      case 'ai-plus': {
+        const delta = action === 'ai-plus' ? 1 : -1;
+        this.aiCount = Math.max(0, Math.min(7, this.aiCount + delta));
+        if (this.role !== 'guest') this.loadMap(this.map);
+        this.refreshMenu();
+        return;
+      }
       case 'open-menu':
         this.openMenu();
         return;

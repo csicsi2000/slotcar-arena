@@ -7,6 +7,20 @@ export interface Vec2 {
 
 export type Theme = 'day' | 'dusk' | 'night';
 
+export interface ElevationPoint {
+  /** Fraction of the lap (0..1). */
+  at: number;
+  /** Height above the table in metres. */
+  height: number;
+}
+
+export interface LaneChangeZone {
+  /** Fraction of the lap (0..1) where the lane-change chevrons sit. */
+  at: number;
+  /** -1 = only toward the inside lane, +1 = only toward the outside lane, 0 = both. */
+  dir: -1 | 0 | 1;
+}
+
 /** The portable, human-editable map file format (version 1). */
 export interface MapDefinition {
   format: 'slotcar-map';
@@ -17,13 +31,19 @@ export interface MapDefinition {
   theme: Theme;
   /** Total drivable width of the main road, in metres. */
   width: number;
-  /** Number of slot lanes across the road (2 or 3). */
+  /** Number of slot lanes across the road (normally 2). */
   laneCount: number;
   /** Closed-loop control points in world X/Z metres. */
   points: Vec2[];
   /** Fraction of the lap (0..1) where the pit lane starts / ends. */
   pit: { start: number; end: number };
   description?: string;
+  /** Optional elevation profile for bridges and viaducts. */
+  elevations?: ElevationPoint[];
+  /** Optional lane-change points. */
+  laneChanges?: LaneChangeZone[];
+  /** Fraction of the lap where the safety car waits in its bay. */
+  safetySpot?: number;
 }
 
 export interface TrackSample {
@@ -34,6 +54,8 @@ export interface TrackSample {
   s: number;
   /** Signed curvature (1/radius). Positive = turning toward the normal. */
   curvature: number;
+  /** Height above the table, in metres. */
+  y: number;
 }
 
 export interface Projection {
@@ -44,10 +66,11 @@ export interface Projection {
 }
 
 export interface CarInput {
-  throttle: boolean;
+  /** Analog throttle from 0 (coasting) to 1 (full power). */
+  throttle: number;
   brake: boolean;
-  /** One-shot lane change request: -1 left, +1 right, 0 none. */
-  laneDelta: number;
+  /** Hold to switch lanes at the next lane-change point (Carrera style). */
+  laneChangeHeld: boolean;
   /** One-shot pit toggle request. */
   pitToggle: boolean;
   /** World position of the pointer while recovering a deslotted car. */
@@ -57,7 +80,10 @@ export interface CarInput {
 }
 
 export function emptyInput(): CarInput {
-  return { throttle: false, brake: false, laneDelta: 0, pitToggle: false, recoverAt: null, dragActive: false };
+  return {
+    throttle: 0, brake: false, laneChangeHeld: false, pitToggle: false,
+    recoverAt: null, dragActive: false,
+  };
 }
 
 export interface Penalty {
@@ -90,6 +116,7 @@ export interface CarState {
   lapStartTime: number;
   lastLap: number;
   bestLap: number;
+  laps: number[];
   totalTime: number;
   penalties: Penalty[];
   finished: boolean;
@@ -99,6 +126,14 @@ export interface CarState {
   dragging: boolean;
   /** Prevents the same contact from firing penalties every frame. */
   contactCooldown: number;
+  /** 0..1 accumulated tyre/mechanical wear; reduces grip. */
+  wear: number;
+  /** Seconds of reduced grip after a bump; also decays. */
+  gripPenalty: number;
+  /** 0..1 slip amount; 1 means fully sliding. */
+  slide: number;
+  /** Count of deslots, used by the safety-car director. */
+  offCount: number;
 }
 
 export interface CarVisual {
@@ -116,7 +151,11 @@ export interface CarVisual {
   lap: number;
   position: number;
   bestLap: number;
+  lastLap: number;
+  laps: number[];
   penalties: number;
+  wear: number;
+  slide: number;
   finished: boolean;
 }
 
@@ -144,6 +183,7 @@ export interface ResultRow {
   penaltyTime: number;
   finished: boolean;
   laps: number;
+  lapTimes: number[];
 }
 
 export interface SafetyCarState {
@@ -153,6 +193,10 @@ export interface SafetyCarState {
   duration: number;
   remaining: number;
   reason: string;
+  /** Where the safety car waits between deployments. */
+  spotS: number;
+  /** True while driving from its bay to join the track. */
+  deploying: boolean;
 }
 
 export interface GameEvent {
@@ -173,6 +217,7 @@ export interface RaceSnapshot {
 }
 
 export type CameraMode = 'overview' | 'follow';
+export type Difficulty = 'easy' | 'medium' | 'hard';
 
 export interface LocalInputState extends CarInput {
   cameraMode: CameraMode;

@@ -1,4 +1,4 @@
-import type { MapDefinition, Theme, Vec2 } from '../core/types';
+import type { ElevationPoint, LaneChangeZone, MapDefinition, Theme, Vec2 } from '../core/types';
 import { uid } from '../core/types';
 
 const THEMES: Theme[] = ['day', 'dusk', 'night'];
@@ -44,6 +44,25 @@ export function validateMap(input: unknown): ValidationResult {
 
   const theme = THEMES.includes(raw.theme as Theme) ? (raw.theme as Theme) : 'day';
 
+  const elevations: ElevationPoint[] = Array.isArray(raw.elevations)
+    ? raw.elevations.filter((e): e is ElevationPoint =>
+      !!e && isFiniteNumber((e as ElevationPoint).at) && isFiniteNumber((e as ElevationPoint).height))
+      .map((e) => ({ at: Math.max(0, Math.min(1, e.at)), height: Math.max(0, Math.min(20, e.height)) }))
+      .sort((a, b) => a.at - b.at)
+    : [];
+  const laneChanges: LaneChangeZone[] = Array.isArray(raw.laneChanges)
+    ? raw.laneChanges.filter((z): z is LaneChangeZone =>
+      !!z && isFiniteNumber((z as LaneChangeZone).at) && [-1, 0, 1].includes((z as LaneChangeZone).dir))
+      .map((z) => ({ at: Math.max(0, Math.min(1, z.at)), dir: z.dir }))
+      .sort((a, b) => a.at - b.at)
+    : [
+      { at: 0.08, dir: 0 }, { at: 0.25, dir: 1 }, { at: 0.42, dir: 0 },
+      { at: 0.60, dir: -1 }, { at: 0.78, dir: 0 }, { at: 0.92, dir: 1 },
+    ];
+  const safetySpot = isFiniteNumber(raw.safetySpot)
+    ? Math.max(0, Math.min(1, raw.safetySpot))
+    : Math.min(0.98, pitStart + 0.01);
+
   if (errors.length) return { ok: false, errors };
 
   const map: MapDefinition = {
@@ -58,6 +77,9 @@ export function validateMap(input: unknown): ValidationResult {
     points: points.map((p) => ({ x: (p as Vec2).x, z: (p as Vec2).z })),
     pit: { start: pitStart, end: pitEnd },
     description: typeof raw.description === 'string' ? raw.description.slice(0, 240) : undefined,
+    elevations,
+    laneChanges,
+    safetySpot,
   };
   return { ok: true, errors: [], map };
 }

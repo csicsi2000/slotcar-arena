@@ -2,7 +2,7 @@ import type {
   CarInput, CarState, CarVisual, GameEvent, RaceSnapshot, ResultRow,
   SessionState, SessionType, SafetyCarState,
 } from '../core/types';
-import { formatTime } from '../core/types';
+import { emptyInput, formatTime } from '../core/types';
 import type { TrackModel } from '../track/TrackModel';
 import { createCar, penaltyTime, recoverDeslotted, stepCar, type PhysicsContext } from '../physics/CarPhysics';
 import type { Vec2 } from '../core/types';
@@ -38,7 +38,10 @@ export class RaceManager {
       results: [],
       startTime: 0,
     };
-    this.safety = { active: false, s: 0, speed: 19, duration: 15, remaining: 0, reason: '' };
+    this.safety = {
+      active: false, s: track.safetySpotS, speed: 19, duration: 16,
+      remaining: 0, reason: '', spotS: track.safetySpotS, deploying: false,
+    };
   }
 
   addCar(id: number, name: string, colorIndex: number): CarState {
@@ -78,7 +81,10 @@ export class RaceManager {
       results: [],
       startTime: 0,
     };
-    this.safety = { active: false, s: 0, speed: 19, duration: 15, remaining: 0, reason: '' };
+    this.safety = {
+      active: false, s: this.track.safetySpotS, speed: 19, duration: 16,
+      remaining: 0, reason: '', spotS: this.track.safetySpotS, deploying: false,
+    };
     this.recentDeslots = [];
     this.events = [];
     this.eventId = 0;
@@ -110,6 +116,11 @@ export class RaceManager {
       car.lapStartTime = 0;
       car.lastLap = 0;
       car.bestLap = 0;
+      car.laps = [];
+      car.wear = 0;
+      car.gripPenalty = 0;
+      car.slide = 0;
+      car.offCount = 0;
       car.totalTime = 0;
       car.penalties = [];
       car.finished = false;
@@ -130,13 +141,13 @@ export class RaceManager {
 
   triggerSafetyCar(reason = 'Incident on track'): void {
     if (this.safety.active || this.session.phase !== 'running') return;
-    const leader = this.leader();
     this.safety.active = true;
-    this.safety.s = leader ? this.track.wrapS(leader.s + 22) : 0;
+    this.safety.deploying = true;
+    this.safety.s = this.track.safetySpotS;
     this.safety.speed = 18;
     this.safety.remaining = this.safety.duration;
     this.safety.reason = reason;
-    this.emit(`SAFETY CAR DEPLOYED — ${reason}`, 'warn');
+    this.emit(`SAFETY CAR DEPLOYED from its bay — ${reason}`, 'warn');
   }
 
   update(dt: number, inputs: Map<number, CarInput>): void {
@@ -159,8 +170,13 @@ export class RaceManager {
       if (this.safety.active) {
         this.safety.s = this.track.wrapS(this.safety.s + this.safety.speed * dt);
         this.safety.remaining -= dt;
+        if (this.safety.deploying && this.safety.remaining < this.safety.duration - 4) {
+          this.safety.deploying = false;
+        }
         if (this.safety.remaining <= 0) {
           this.safety.active = false;
+          this.safety.deploying = false;
+          this.safety.s = this.track.safetySpotS;
           this.emit('Safety car in — racing resumes', 'good');
         }
       }
@@ -179,16 +195,16 @@ export class RaceManager {
 
     for (const car of this.cars) {
       const wasDeslotted = car.deslotted;
-      const input = inputs.get(car.id);
-      stepCar(car, input ?? {
-        throttle: false, brake: false, laneDelta: 0, pitToggle: false,
-        recoverAt: null, dragActive: false,
-      }, dt, ctx);
+      const input = inputs.get(car.id) ?? emptyInput();
+      stepCar(car, input, dt, ctx);
 
       if (running && !wasDeslotted && car.deslotted) {
         this.recentDeslots.push(this.time);
         this.recentDeslots = this.recentDeslots.filter((t) => this.time - t < 6);
-        if (this.recentDeslots.length >= 2) this.triggerSafetyCar('Multiple cars off track');
+        const lastDeploy = this.events.some((e) => e.text.startsWith('SAFETY CAR DEPLOYED') && this.time - e.time < 24);
+        if (this.session.type === 'race' && !lastDeploy && (this.recentDeslots.length >= 1)) {
+          this.triggerSafetyCar(this.recentDeslots.length >= 2 ? 'Multiple cars off track' : `${car.name} off track`);
+        }
       }
 
       if (running && !car.finished) this.checkLap(car);
@@ -221,15 +237,19 @@ export class RaceManager {
     const L = this.track.length;
     if (car.prevS > L * 0.78 && car.s < L * 0.22 && car.speed > 1) {
       car.lap++;
-      const lapTime = car.lapStartTime > 0
-        ? this.time - car.lapStartTime
-        : this.time - this.session.startTime;
-      car.lapStartTime = this.time;
-      if (lapTime > 3) {
-        car.lastLap = lapTime;
-        if (car.bestLap <= 0 || lapTime < car.bestLap) {
-          car.bestLap = lapTime;
-          if (this.session.type === 'qualifying') this.emit(`${car.name} sets a ${formatTime(lapTime)} lap`, 'good');
+      // The first crossing from the grid starts lap 1; it is not a lap time.
+      if (car.lap === 1) {
+        car.lapStartTime = this.time;
+      } else {
+        const lapTime = this.time - car.lapStartTime;
+        car.lapStartTime = this.time;
+        if (lapTime > 3) {
+          car.lastLap = lapTime;
+          car.laps.push(lapTime);
+          if (car.bestLap <= 0 || lapTime < car.bestLap) {
+            car.bestLap = lapTime;
+            if (this.session.type === 'qualifying') this.emit(`${car.name} sets a ${formatTime(lapTime)} lap`, 'good');
+          }
         }
       }
 
@@ -278,6 +298,7 @@ export class RaceManager {
       penaltyTime: penaltyTime(c),
       finished: c.finished,
       laps: c.lap,
+      lapTimes: [...c.laps],
     }));
 
     rows.sort((a, b) => {
@@ -317,7 +338,11 @@ export class RaceManager {
       lap: car.lap,
       position: car.position,
       bestLap: car.bestLap,
+      lastLap: car.lastLap,
+      laps: [...car.laps],
       penalties: penaltyTime(car),
+      wear: car.wear,
+      slide: car.slide,
       finished: car.finished,
     };
   }

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { CameraMode, CarVisual, Vec2 } from '../core/types';
+import type { CameraMode, CarVisual, SafetyCarState, Vec2 } from '../core/types';
 import { wrapAngle } from '../core/types';
 import { TrackModel } from '../track/TrackModel';
 import { CameraController } from './CameraController';
@@ -18,6 +18,7 @@ export class GameRenderer {
   private trackRenderer: TrackRenderer | null = null;
   private environment: Environment;
   private carRenderer = new CarRenderer();
+  private safetyCar = CarRenderer.createSafetyCar();
   private smooth = new Map<number, CarVisual>();
   private time = 0;
 
@@ -35,6 +36,7 @@ export class GameRenderer {
     this.environment = new Environment(this.scene, this.placeholderTrack(), 'day');
     this.scene.add(this.environment.group);
     this.scene.add(this.carRenderer.group);
+    this.scene.add(this.safetyCar.group);
     this.resize();
   }
 
@@ -64,11 +66,12 @@ export class GameRenderer {
     this.smooth.clear();
   }
 
-  update(dt: number, visuals: CarVisual[], localId: number, mode: CameraMode): void {
+  update(dt: number, visuals: CarVisual[], localId: number, mode: CameraMode, safety?: SafetyCarState): void {
     this.time += dt;
     this.camera.setMode(mode);
     const smoothed = this.smoothVisuals(visuals, dt);
     this.carRenderer.sync(smoothed, localId, this.track!, this.time);
+    if (safety) this.updateSafetyCar(safety);
     const focus = smoothed.find((v) => v.id === localId) ?? smoothed[0];
     this.camera.update(dt, focus);
     if (focus) {
@@ -106,6 +109,17 @@ export class GameRenderer {
       this.smooth.set(v.id, next);
       return next;
     });
+  }
+
+  private updateSafetyCar(safety: SafetyCarState): void {
+    const group = this.safetyCar.group;
+    group.visible = safety.active;
+    if (!safety.active || !this.track) return;
+    const sample = this.track.sampleAt(safety.s);
+    const p = this.track.pointAt(safety.s, this.track.laneOffset(0));
+    group.position.set(p.x, sample.y + 0.08, p.z);
+    group.rotation.y = -this.track.headingAt(safety.s);
+    this.safetyCar.beacon.visible = Math.sin(this.time * 12) > 0;
   }
 
   render(): void {
@@ -147,6 +161,7 @@ export class GameRenderer {
 
   dispose(): void {
     this.carRenderer.dispose();
+    this.safetyCar.dispose();
     this.trackRenderer?.dispose();
     this.environment.dispose();
     this.renderer.dispose();

@@ -6,7 +6,7 @@ export type NetMessage =
   | { type: 'hello'; name: string }
   | { type: 'welcome'; carId: number; hostName: string }
   | { type: 'map'; map: MapDefinition }
-  | { type: 'input'; seq: number; throttle: boolean; brake: boolean }
+  | { type: 'input'; seq: number; throttle: number; brake: boolean; laneChangeHeld: boolean }
   | { type: 'lane'; seq: number; delta: number }
   | { type: 'pit'; seq: number }
   | { type: 'drag'; seq: number; active: boolean; carId: number; pos: Vec2 | null }
