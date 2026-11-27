@@ -8,7 +8,7 @@ Built with TypeScript, Vite and Three.js. Deployed as a static site on GitHub Pa
 
 ## Play
 
-Playing online: **https://<your-username>.github.io/<repo-name>/**
+Playing online: **https://csicsi2000.github.io/slotcar-arena/**
 
 For local development:
 
@@ -131,10 +131,11 @@ All audio is synthesised with the Web Audio API — engine note that follows spe
 
 ## Deploying to GitHub Pages
 
-1. Create a GitHub repository and push this folder to it.
-2. In the repo, go to **Settings → Pages → Build and deployment** and set **Source** to **GitHub Actions**.
-3. The included workflow (`.github/workflows/deploy.yml`) builds and deploys on every push to `main` / `master` using Node 22.
-4. Open the Pages URL shown in the repo to play.
+This project is deployed at **https://csicsi2000.github.io/slotcar-arena/** from `csicsi2000/slotcar-arena`.
+
+1. Pages is configured with **Source: GitHub Actions**.
+2. The included workflow (`.github/workflows/deploy.yml`) builds and deploys on every push to `main` / `master` using Node 22 (it runs `npm ci`, `npm run build`, then uploads `dist/`).
+3. To deploy your own fork, enable Pages with the GitHub Actions source and push to `main`.
 
 `vite.config.ts` uses a relative `base`, so the game works from a project sub-path.
 
