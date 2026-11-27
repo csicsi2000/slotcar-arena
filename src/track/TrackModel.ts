@@ -17,6 +17,8 @@ export class TrackModel {
   readonly pitExitS: number;
   readonly safetySpotS: number;
   readonly laneChangeZones: { s: number; dir: -1 | 0 | 1 }[];
+  /** The pit ("box") lane is modelled as one extra lane after the road lanes. */
+  readonly pitLane: number;
 
   private elevations: ElevationPoint[];
   private knots: number[] = [];
@@ -24,14 +26,16 @@ export class TrackModel {
   constructor(map: MapDefinition) {
     this.map = map;
     this.laneWidth = map.width / map.laneCount;
+    this.pitLane = map.laneCount;
     this.pitOffset = map.width / 2 + 2.4;
     this.buildKnots();
     this.elevations = [...(map.elevations ?? [])].sort((a, b) => a.at - b.at);
-    this.laneChangeZones = (map.laneChanges ?? [])
-      .map((z) => ({ s: z.at, dir: z.dir }))
-      .sort((a, b) => a.s - b.s);
     this.buildSamples();
     this.length = this.samples[this.samples.length - 1].s + this.segmentLength(this.samples.length - 1);
+    // Map file positions are lap fractions; everything downstream uses metres.
+    this.laneChangeZones = (map.laneChanges ?? [])
+      .map((z) => ({ s: this.wrapS(z.at * this.length), dir: z.dir }))
+      .sort((a, b) => a.s - b.s);
     this.pitEntryS = map.pit.start * this.length;
     this.pitExitS = map.pit.end * this.length;
     this.safetySpotS = (map.safetySpot ?? map.pit.start + 0.01) * this.length;
@@ -241,8 +245,23 @@ export class TrackModel {
     return Math.atan2(t.z, t.x);
   }
 
+  /** Lateral offset of a lane. The pit lane is a normal extra lane. */
   laneOffset(lane: number): number {
+    if (this.isPitLane(lane)) return this.pitOffset;
     return (lane - (this.map.laneCount - 1) / 2) * this.laneWidth;
+  }
+
+  isPitLane(lane: number): boolean {
+    return lane === this.pitLane;
+  }
+
+  /** Outermost road lane — the one the pit lane connects to. */
+  get roadEdgeLane(): number {
+    return this.map.laneCount - 1;
+  }
+
+  laneDistance(a: number, b: number): number {
+    return Math.abs(this.laneOffset(a) - this.laneOffset(b));
   }
 
   /** Lane-change zones passed between two consecutive arc lengths. */

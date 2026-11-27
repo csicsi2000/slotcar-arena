@@ -65,6 +65,78 @@ function standardMaterial(vertexColors: boolean, roughness = 0.92): THREE.MeshSt
   });
 }
 
+/** Unlit material keeps slot guides and markers readable on every theme. */
+function glowMaterial(opacity = 0.9): THREE.MeshBasicMaterial {
+  return new THREE.MeshBasicMaterial({
+    vertexColors: true, side: THREE.DoubleSide, transparent: opacity < 1,
+    opacity, depthWrite: false,
+  });
+}
+
+function textTexture(text: string, color: string, background: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 160;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = background;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 8;
+  ctx.strokeRect(5, 5, canvas.width - 10, canvas.height - 10);
+  ctx.fillStyle = color;
+  ctx.font = 'bold 92px Rajdhani, Inter, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 4);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Flat track-side decal: local X follows the tangent, local Y the normal. */
+function flatDecal(
+  track: TrackModel, s: number, lateral: number, along: number, across: number,
+  texture: THREE.Texture, opacity = 1,
+): THREE.Mesh {
+  const sample = track.sampleAt(s);
+  const p = track.pointAt(s, lateral);
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(along, across),
+    new THREE.MeshBasicMaterial({
+      map: texture, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false,
+    }),
+  );
+  mesh.position.set(p.x, sample.y + 0.07, p.z);
+  const yaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -track.headingAt(s));
+  const flat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+  mesh.quaternion.copy(yaw).multiply(flat);
+  return mesh;
+}
+
+/** Lateral chevron arrows pointing toward the neighbouring lane. */
+function chevronMesh(
+  track: TrackModel, s: number, lateral: number, dir: number, color: number,
+): THREE.Mesh {
+  const positions: number[] = [];
+  const push = (at: number, lat: number) => {
+    const p = track.pointAt(at, lat);
+    positions.push(p.x, track.sampleAt(at).y + 0.067, p.z);
+  };
+  for (const offset of [-0.55, 0.55]) {
+    for (const d of dir === 0 ? [1, -1] : [dir]) {
+      push(s + offset, lateral + d * 0.82);
+      push(s + offset - 0.5, lateral - d * 0.18);
+      push(s + offset + 0.5, lateral - d * 0.18);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.computeVertexNormals();
+  return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+    color, side: THREE.DoubleSide, transparent: true, opacity: 0.95, depthWrite: false,
+  }));
+}
+
 function checkerTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 64;
@@ -123,34 +195,86 @@ export class TrackRenderer {
     this.add(new THREE.Mesh(makeRibbonGeometry(track, 0, L, -half + 0.18, -half + 0.32, 0.032, true, { colorFn: edgeColor }), standardMaterial(true)));
     this.add(new THREE.Mesh(makeRibbonGeometry(track, 0, L, half - 0.32, half - 0.18, 0.032, true, { colorFn: edgeColor }), standardMaterial(true)));
 
-    // Two slot grooves and the central lane divider.
+    // Prominent slot grooves: a deep dark channel with bright guide rails on
+    // both sides, plus a dashed lane divider so switching places read clearly.
     for (let lane = 0; lane < track.map.laneCount; lane++) {
       const lat = track.laneOffset(lane);
-      this.add(new THREE.Mesh(makeRibbonGeometry(track, 0, L, lat - 0.07, lat + 0.07, 0.033, true, { colorFn: () => 0x0b0d12 }), standardMaterial(true)));
+      this.add(new THREE.Mesh(
+        makeRibbonGeometry(track, 0, L, lat - 0.17, lat + 0.17, 0.032, true, { colorFn: () => 0x05070b }),
+        standardMaterial(true),
+      ));
+      for (const side of [-1, 1]) {
+        this.add(new THREE.Mesh(
+          makeRibbonGeometry(
+            track, 0, L, lat + side * 0.18, lat + side * 0.25, 0.036, true,
+            { colorFn: () => (side === -1 ? 0x7de7ff : 0xdce8f7) },
+          ),
+          glowMaterial(0.85),
+        ));
+      }
       if (lane < track.map.laneCount - 1) {
         const divider = lat + track.laneWidth / 2;
-        this.add(new THREE.Mesh(makeRibbonGeometry(track, 0, L, divider - 0.06, divider + 0.06, 0.032, true, { colorFn: () => 0x9aa3b4 }), standardMaterial(true)));
+        this.add(new THREE.Mesh(
+          makeRibbonGeometry(track, 0, L, divider - 0.09, divider + 0.09, 0.034, true, {
+            colorFn: () => 0xe6f2ff,
+            include: (s) => Math.floor(s / 3) % 2 === 0,
+          }),
+          glowMaterial(0.8),
+        ));
       }
     }
 
-    // Lane-change chevrons: cyan for both-way, amber for one-way points.
-    if (track.laneChangeZones.length) {
-      for (const zone of track.laneChangeZones) {
-        const color = zone.dir === 0 ? 0x2ee6ff : 0xffb02e;
-        for (let k = 0; k < 3; k++) {
-          const s = track.wrapS(zone.s - 1.4 + k * 0.9);
-          this.add(new THREE.Mesh(
-            makeRibbonGeometry(track, s, 0.42, -half + 0.5, half - 0.5, 0.055, false, { colorFn: () => color }),
-            new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }),
-          ));
-        }
+    // Lane-change points: a full-width glowing band and arrows in every lane.
+    // Cyan = either direction, amber = one-way.
+    for (const zone of track.laneChangeZones) {
+      const color = zone.dir === 0 ? 0x2ee6ff : 0xffb02e;
+      const bandMat = glowMaterial(0.32);
+      const band = new THREE.Mesh(
+        makeRibbonGeometry(track, zone.s - 0.6, 1.2, -half + 0.3, half - 0.3, 0.052, false, { colorFn: () => color }),
+        bandMat,
+      );
+      this.group.add(band);
+      this.disposables.push(band.geometry, bandMat);
+      for (let lane = 0; lane < track.map.laneCount; lane++) {
+        const arrow = chevronMesh(track, zone.s, track.laneOffset(lane), zone.dir, color);
+        this.group.add(arrow);
+        this.disposables.push(arrow.geometry, arrow.material as THREE.Material);
       }
     }
 
-    // Pit lane, wall and garages.
+    // Box / pit lane: bright entry line, dashed border, merge guide at the
+    // exit and a large BOX LANE marking. It is a real extra lane in physics.
     const pitLength = track.forwardDistance(track.pitEntryS, track.pitExitS);
-    this.add(new THREE.Mesh(makeRibbonGeometry(track, track.pitEntryS, pitLength, track.pitOffset - 1.55, track.pitOffset + 1.55, 0.018, false, { colorFn: () => 0x353b49 }), standardMaterial(true)));
+    const pitLat = track.pitOffset;
+    const edgeLat = track.laneOffset(track.roadEdgeLane);
+    this.add(new THREE.Mesh(makeRibbonGeometry(track, track.pitEntryS, pitLength, pitLat - 1.55, pitLat + 1.55, 0.018, false, { colorFn: () => 0x353b49 }), standardMaterial(true)));
     this.add(new THREE.Mesh(makeRibbonGeometry(track, track.pitEntryS, pitLength, half + 0.95, half + 1.05, 0.04, false, { colorFn: () => 0xffc247 }), standardMaterial(true)));
+    const pitBorder = glowMaterial(0.85);
+    const border = new THREE.Mesh(makeRibbonGeometry(track, track.pitEntryS, pitLength, pitLat + 1.42, pitLat + 1.5, 0.047, false, {
+      colorFn: (s) => (Math.floor(s / 2.5) % 2 === 0 ? 0xffd23b : 0x141821),
+    }), pitBorder);
+    this.group.add(border);
+    this.disposables.push(border.geometry, pitBorder);
+    for (const [s, color] of [[track.pitEntryS, 0x4ee36a], [track.pitExitS, 0x2ee6ff]] as [number, number][]) {
+      const mat = glowMaterial(0.95);
+      const line = new THREE.Mesh(makeRibbonGeometry(track, s, 0.8, pitLat - 1.5, pitLat + 1.5, 0.055, false, { colorFn: () => color }), mat);
+      this.group.add(line);
+      this.disposables.push(line.geometry, mat);
+    }
+    const mergeStart = track.wrapS(track.pitExitS - 14);
+    const mergeMat = glowMaterial(0.42);
+    const merge = new THREE.Mesh(makeRibbonGeometry(track, mergeStart, 14, pitLat - 0.3, edgeLat + 0.3, 0.05, false, { colorFn: () => 0x4ee36a }), mergeMat);
+    this.group.add(merge);
+    this.disposables.push(merge.geometry, mergeMat);
+    for (let k = 0; k < 3; k++) {
+      const arrow = chevronMesh(track, track.wrapS(track.pitExitS - 9 + k * 4), (pitLat + edgeLat) / 2, -1, 0x4ee36a);
+      this.group.add(arrow);
+      this.disposables.push(arrow.geometry, arrow.material as THREE.Material);
+    }
+    const boxTex = textTexture('BOX LANE', '#ffd23b', 'rgba(12,16,24,0.82)');
+    const boxDecal = flatDecal(track, track.wrapS(track.pitEntryS + pitLength * 0.5), pitLat, 7, 2.7, boxTex, 0.92);
+    this.group.add(boxDecal);
+    this.disposables.push(boxDecal.geometry, boxDecal.material as THREE.Material, boxTex);
     this.buildPitWall(track, track.pitEntryS, pitLength, half + 0.55, 0.65);
     this.buildPitBoxes(track, pitLength, theme);
 

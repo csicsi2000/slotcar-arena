@@ -21,23 +21,34 @@ Then open the URL Vite prints (usually `http://localhost:5173`). Build with `npm
 
 ### Controls
 
-| Input | Action |
-| --- | --- |
-| Drag the **throttle lever** up (or hold **left mouse** / **W**) | Accelerate — analog with the lever, full power with the mouse |
-| Release the throttle | The car coasts down; slot cars have no brake (right mouse / **S** is an optional brake) |
-| Hold **Space** or the **LANE CHANGE** button | Switch to the adjacent lane at the next lane-change chevrons |
-| **P** | Enter / leave the pit lane (only inside the pit zone) |
-| **C** | Toggle overview / chase camera |
-| **Mouse wheel** | Zoom the overview camera |
-| **Middle mouse drag** | Pan the overview camera |
-| **Drag a deslotted car** | Put it back on the track or into the pit lane |
-| **Esc** | Open the menu |
+| Action | Keyboard / mouse | Controller |
+| --- | --- | --- |
+| Throttle (analog) | Drag the **throttle lever** up, hold **left mouse**, or hold **W / ↑** | **Right trigger (RT / R2)** — fully analog |
+| Brake (optional) | Right mouse or **S / ↓** | **Left trigger (LT / L2)** |
+| Lane change (hold) | **Space**, **F**, or the **LANE CHANGE** button | **A / Cross** or **RB / R1** |
+| Enter / leave the box (pit) lane | **P**, or hold lane change at chevrons inside the pit zone | **B / Circle** |
+| Camera | **C** | **Y / Triangle** |
+| Zoom / pan | Mouse wheel / middle-mouse drag | — |
+| Recover a deslotted car | Drag it onto the track or into the pit lane | — |
+| Menu | **Esc** | **Start** |
 
-Every built-in circuit has **two parallel lanes** and several lane-change points. Cyan chevrons allow switching either way; amber chevrons are one-way (typically on a curve). A car cannot switch into a lane already occupied at that point.
+There is always a compact **Controls** card on screen while driving, and a full **Controls** dialog in the menu and HUD.
+
+### Mobile / tablets
+
+Touch devices automatically get a **touch layout**: a large analog throttle pedal (press and slide up), a big hold-to-change **LANE CHANGE** button, **BOX / PIT** and **CAMERA** buttons, and a simplified HUD. Drag one finger on a deslotted car to recover it; use two fingers on the track view to pan and pinch to zoom. Landscape works best. You can preview the touch layout on a desktop by opening the game with `?mobile=1`.
+
+Every built-in circuit has **two parallel lanes** and several lane-change points. Cyan chevrons allow switching either way; amber chevrons are one-way. The slot grooves, lane dividers and chevrons are brightly marked so switching places are easy to see. A car cannot switch into a lane already occupied at that point, and **cars in the same lane can never pass each other** — the trailing car is held back and matches the leader's speed.
+
+The **box lane** is modelled as a real extra lane: hold lane change at a marker in the pit zone (or press **P** / **B**) to enter it smoothly, even with a car alongside you in the adjacent road lane. It is limited to pit speed and services your tyres; at the end it **merges back into the outer lane automatically**, queueing if that lane is occupied.
 
 ### Physics
 
 Corners have a radius-based grip limit. Grip demand combines corner curvature, the abruptness of corner entry, and the extra lateral load of a lane change; available grip falls with tyre wear and after a bump. Exceed it and the car first slides, then deslots — you must drag it back. Collisions (especially during a lane change) cost 5 seconds, and a heavy hit can knock the other car off, adding another penalty. A deslot during a race automatically deploys the safety car from its bay.
+
+### Tests
+
+Run `npm test` (Vitest) for the track, physics, pit-lane, contact and race-director test suite; `npm run typecheck` and `npm run build` verify the TypeScript build.
 
 ---
 

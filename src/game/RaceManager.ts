@@ -4,7 +4,10 @@ import type {
 } from '../core/types';
 import { emptyInput, formatTime } from '../core/types';
 import type { TrackModel } from '../track/TrackModel';
-import { createCar, penaltyTime, recoverDeslotted, stepCar, type PhysicsContext } from '../physics/CarPhysics';
+import {
+  createCar, penaltyTime, recoverDeslotted, resolveCarContacts, stepCar,
+  type PhysicsContext,
+} from '../physics/CarPhysics';
 import type { Vec2 } from '../core/types';
 
 const SESSION_CONFIG: Record<SessionType, { timeLimit: number; laps: number }> = {
@@ -104,6 +107,10 @@ export class RaceManager {
       car.targetLane = car.lane;
       car.laneT = 0;
       car.laneCooldown = 0;
+      car.laneWish = 0;
+      car.laneDir = 1;
+      car.mergeCooldown = 0;
+      car.recoverGrace = 0;
       car.lateral = this.track.laneOffset(car.lane);
       car.inPit = false;
       car.deslotted = false;
@@ -127,6 +134,7 @@ export class RaceManager {
       car.finishTime = 0;
       car.position = index + 1;
       car.contactCooldown = 0;
+      car.inPit = false;
     });
 
     this.updatePositions();
@@ -136,7 +144,8 @@ export class RaceManager {
   skipSession(): void {
     if (this.session.phase === 'idle') return;
     this.session.phase = 'finished';
-    if (this.session.type === 'qualifying') this.buildResults();
+    // Always publish a classification, otherwise the results modal is empty.
+    this.buildResults();
   }
 
   triggerSafetyCar(reason = 'Incident on track'): void {
@@ -206,8 +215,17 @@ export class RaceManager {
           this.triggerSafetyCar(this.recentDeslots.length >= 2 ? 'Multiple cars off track' : `${car.name} off track`);
         }
       }
+    }
 
-      if (running && !car.finished) this.checkLap(car);
+    // Resolve all car-to-car interaction after everyone moved. This is what
+    // stops a faster car from driving through (and passing) a slower car in
+    // the same lane, and applies unsafe lane-change penalties.
+    resolveCarContacts(this.cars, ctx);
+
+    if (running) {
+      for (const car of this.cars) {
+        if (!car.finished) this.checkLap(car);
+      }
     }
 
     this.updatePositions();
@@ -235,7 +253,9 @@ export class RaceManager {
 
   private checkLap(car: CarState): void {
     const L = this.track.length;
-    if (car.prevS > L * 0.78 && car.s < L * 0.22 && car.speed > 1) {
+    if (car.recoverGrace <= 0 && !car.deslotted && car.speed > 1
+        && car.prevS > L * 0.78 && car.s < L * 0.22
+        && this.track.forwardDistance(car.prevS, car.s) < L * 0.4) {
       car.lap++;
       // The first crossing from the grid starts lap 1; it is not a lap time.
       if (car.lap === 1) {

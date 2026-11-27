@@ -11,7 +11,9 @@ export const PHYSICS = {
   quadraticDrag: 0.006,
   pitSpeed: 15,
   laneChangeTime: 0.55,
-  laneCooldown: 0.45,
+  laneCooldown: 0.4,
+  /** A press is remembered briefly so it is never lost between two frames. */
+  laneWishTime: 0.4,
   carLength: 4.6,
   carWidth: 1.65,
   /** Base grip in g before wear and bumps are applied. */
@@ -48,8 +50,12 @@ export function createCar(
     targetLane: lane,
     laneT: 0,
     laneCooldown: 0,
+    laneWish: 0,
+    laneDir: 1,
+    mergeCooldown: 0,
+    recoverGrace: 0,
     lateral,
-    inPit: false,
+    inPit: track.isPitLane(lane),
     deslotted: false,
     world: pos,
     worldVel: { x: 0, z: 0 },
@@ -75,12 +81,13 @@ export function createCar(
 }
 
 export function penaltyTime(car: CarState): number {
-  return car.penalties.reduce((sum, p: Penalty) => sum + p.seconds, 0);
+  return car.penalties.reduce((sum: number, p: Penalty) => sum + p.seconds, 0);
 }
 
 /**
  * Grip demand in g. Combines corner curvature, the abruptness of the corner
- * entry (its angle) and the extra lateral load of a lane change.
+ * entry (its angle) and the extra lateral load of a lane change. Entering or
+ * leaving the pit lane is deliberately gentler than a racing lane change.
  */
 export function gripDemand(track: TrackModel, car: CarState): number {
   const kNow = Math.abs(track.curvatureAt(car.s));
@@ -88,7 +95,10 @@ export function gripDemand(track: TrackModel, car: CarState): number {
   const corner = car.speed * car.speed * kNow / 9.81;
   const entryAngle = Math.abs(kAhead - kNow) * car.speed * 0.22;
   const changing = car.laneT > 0.02 && car.laneT < 0.98;
-  const laneChange = changing ? car.speed * (track.laneWidth / PHYSICS.laneChangeTime) / 9.81 : 0;
+  const laneDistance = track.laneDistance(car.lane, car.targetLane);
+  const laneChange = changing
+    ? (laneDistance / PHYSICS.laneChangeTime) / 9.81 * (car.inPit ? 0.7 : 1)
+    : 0;
   return corner + entryAngle + laneChange;
 }
 
@@ -98,11 +108,80 @@ export function gripAvailable(car: CarState): number {
     * (1 - clamp(car.gripPenalty * 0.22, 0, 0.6));
 }
 
+/** True when another car occupies the lane we want to move into. */
+function laneOccupied(car: CarState, targetLane: number, ctx: PhysicsContext): boolean {
+  const track = ctx.track;
+  const targetLat = track.laneOffset(targetLane);
+  for (const other of ctx.cars) {
+    if (other.id === car.id || other.deslotted || other.finished) continue;
+    if (Math.abs(track.signedDistance(car.s, other.s)) > PHYSICS.carLength + 1.5) continue;
+    // A car next to us in the *current* lane must not block entry to the pit
+    // lane: the pit is a separate lane, not a continuation of the road.
+    if (Math.abs(other.lateral - targetLat) < PHYSICS.carWidth) return true;
+    if (other.laneT > 0.25 && Math.abs(track.laneOffset(other.targetLane) - targetLat) < PHYSICS.carWidth) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function startLaneChange(
+  car: CarState,
+  targetLane: number,
+  ctx: PhysicsContext,
+  reason: 'zone' | 'manual' | 'merge',
+): boolean {
+  if (targetLane === car.lane || car.laneT > 0.02) return false;
+  if (laneOccupied(car, targetLane, ctx)) return false;
+  car.targetLane = targetLane;
+  car.laneT = 0.001;
+  car.laneCooldown = PHYSICS.laneCooldown;
+  const track = ctx.track;
+  if (track.isPitLane(targetLane)) ctx.emit(`${car.name} turns into the box lane`, 'info');
+  else if (track.isPitLane(car.lane)) ctx.emit(`${car.name} merges out of the box lane`, 'good');
+  else if (reason !== 'zone') ctx.emit(`${car.name} switches to lane ${targetLane + 1}`, 'info');
+  return true;
+}
+
+/** Pick a destination lane for a lane-change zone (pit lane included). */
+function chooseTargetLane(
+  car: CarState,
+  zoneDir: -1 | 0 | 1,
+  allowPit: boolean,
+  ctx: PhysicsContext,
+): number | null {
+  const track = ctx.track;
+  const pit = track.pitLane;
+  const edge = track.roadEdgeLane;
+
+  // From the pit lane, the only neighbouring lane is the outer road lane.
+  if (car.lane === pit) return edge;
+
+  let dir: number = zoneDir;
+  if (dir === 0) {
+    dir = car.laneDir;
+    if ((dir === 1 && car.lane === edge) || (dir === -1 && car.lane === 0)) dir = -dir;
+  }
+  // Outward from the edge of the road leads into the pit lane in the pit zone.
+  if (dir === 1 && car.lane === edge && allowPit) return pit;
+  const target = clamp(car.lane + dir, 0, edge);
+  return target === car.lane ? null : target;
+}
+
 /** Main authoritative physics step for one car. */
 export function stepCar(car: CarState, input: CarInput, dt: number, ctx: PhysicsContext): void {
+  const track = ctx.track;
+  const pit = track.pitLane;
+  const edge = track.roadEdgeLane;
+
   car.contactCooldown = Math.max(0, car.contactCooldown - dt);
   car.laneCooldown = Math.max(0, car.laneCooldown - dt);
   car.gripPenalty = Math.max(0, car.gripPenalty - dt);
+  car.mergeCooldown = Math.max(0, car.mergeCooldown - dt);
+  car.recoverGrace = Math.max(0, car.recoverGrace - dt);
+  // Keep a held or briefly tapped button alive until the next marker.
+  if (input.laneChangeHeld) car.laneWish = PHYSICS.laneWishTime;
+  else car.laneWish = Math.max(0, car.laneWish - dt);
 
   if (car.deslotted) {
     stepDeslotted(car, input, dt, ctx);
@@ -119,43 +198,58 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   // No brake required: lifting off produces strong, speed-dependent deceleration.
   car.speed -= (PHYSICS.coastDrag + PHYSICS.quadraticDrag * car.speed * car.speed) * dt;
 
-  if (car.inPit) car.speed = Math.min(car.speed, PHYSICS.pitSpeed);
+  if (car.lane === pit || car.targetLane === pit) car.speed = Math.min(car.speed, PHYSICS.pitSpeed);
   if (ctx.safetyActive) car.speed = Math.min(car.speed, ctx.safetySpeed);
   car.speed = clamp(car.speed, 0, PHYSICS.maxSpeed);
   if (car.finished) car.speed = Math.min(car.speed, 5);
 
-  if (input.pitToggle && ctx.canDrive && ctx.track.inPitZone(car.s)) {
-    if (car.inPit) {
-      car.inPit = false;
-      car.lane = nearestLane(ctx.track, car.lateral);
-      car.targetLane = car.lane;
-      car.laneT = 0;
-      ctx.emit(`${car.name} rejoins the track`, 'info');
-    } else {
-      car.inPit = true;
-      car.laneT = 0;
-      ctx.emit(`${car.name} enters the pit lane`, 'info');
+  // Explicit pit request (P / gamepad B) works anywhere in the pit zone and
+  // treats the box lane exactly like another lane — no teleporting.
+  if (input.pitToggle && ctx.canDrive && !car.finished && car.laneT <= 0) {
+    if (car.lane === pit) {
+      startLaneChange(car, edge, ctx, 'manual');
+    } else if (track.inPitZone(car.s)) {
+      startLaneChange(car, pit, ctx, 'manual');
     }
   }
 
-  // Carrera-style lane change: hold the button, the car switches at the next
-  // lane-change point it passes. One-sided zones only allow one direction.
-  if (input.laneChangeHeld && !car.inPit && !ctx.safetyActive && ctx.canDrive
-      && car.laneT <= 0 && car.laneCooldown <= 0) {
-    const zones = ctx.track.crossedLaneChanges(car.prevS, car.s);
-    if (zones.length) {
-      let dir = zones[0].dir;
-      if (dir === 0) dir = car.lane === 0 ? 1 : -1;
-      const target = clamp(car.lane + dir, 0, ctx.track.map.laneCount - 1);
-      const occupied = target !== car.lane && ctx.cars.some((other) =>
-        other.id !== car.id && !other.deslotted && other.lane === target
-        && Math.abs(ctx.track.signedDistance(car.s, other.s)) < PHYSICS.carLength);
-      if (target !== car.lane && !occupied) {
-        car.targetLane = target;
-        car.laneT = 0.001;
-        car.laneCooldown = PHYSICS.laneCooldown;
-        ctx.emit(`${car.name} switches to lane ${target + 1}`, 'info');
+  const oldS = car.s;
+  car.prevS = oldS;
+  car.s = track.wrapS(oldS + car.speed * dt);
+
+  // At the end of the pit lane the car merges back into the road by itself.
+  // If another car is alongside, it queues at the pit speed limit and retries.
+  if (car.lane === pit && car.laneT <= 0 && !track.inPitZone(car.s)) {
+    const pastExit = track.forwardDistance(track.pitExitS, car.s);
+    if (pastExit < 14) {
+      if (startLaneChange(car, edge, ctx, 'merge') && car.mergeCooldown <= 0) {
+        car.mergeCooldown = 3;
       }
+    } else if (pastExit > 45) {
+      // Safety net for a car that somehow stayed in the box lane for a lap.
+      car.lane = edge;
+      car.targetLane = edge;
+      car.laneT = 0;
+      car.lateral = track.laneOffset(edge);
+    }
+  }
+
+  // Carrera-style lane change: hold the button (or press it briefly) and the
+  // car switches at the next lane-change point it crosses. One-sided zones
+  // only allow one direction. The pit lane is reachable from the outer lane.
+  if (car.laneWish > 0 && car.laneT <= 0 && car.laneCooldown <= 0
+      && ctx.canDrive && !ctx.safetyActive && !car.finished) {
+    const zones = track.crossedLaneChanges(oldS, car.s);
+    for (const zone of zones) {
+      const allowPit = track.isPitLane(car.lane)
+        || (track.inPitZone(car.s) && zone.dir !== -1);
+      const target = chooseTargetLane(car, zone.dir, allowPit, ctx);
+      if (target === null) continue;
+      const started = startLaneChange(car, target, ctx, 'zone');
+      if (started && zone.dir === 0 && car.lane !== pit && target !== pit) {
+        car.laneDir = target > car.lane ? -1 : 1;
+      }
+      if (started) break;
     }
   }
 
@@ -164,26 +258,26 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
     if (car.laneT >= 1) {
       car.lane = car.targetLane;
       car.laneT = 0;
+      car.laneCooldown = Math.max(car.laneCooldown, 0.12);
     }
   }
 
-  if (car.inPit) {
-    car.lateral = ctx.track.pitOffset;
-  } else {
-    const from = ctx.track.laneOffset(car.lane);
-    const to = ctx.track.laneOffset(car.targetLane);
-    car.lateral = lerp(from, to, smoothstep(car.laneT));
-  }
+  car.inPit = car.lane === pit || car.targetLane === pit;
+  car.lateral = lerp(track.laneOffset(car.lane), track.laneOffset(car.targetLane), smoothstep(car.laneT));
 
   // Grip model: wear and bumps reduce the available grip; corner angle and
   // lane changes increase demand. Exceeding it first makes the car slide.
-  const demand = gripDemand(ctx.track, car);
+  const demand = gripDemand(track, car);
   const available = gripAvailable(car);
   const ratio = demand / available;
   if (ratio > 0.82 && !car.inPit) {
     car.slide = clamp(car.slide + (ratio - 0.82) * dt * 3.2, 0, 1);
   } else {
     car.slide = Math.max(0, car.slide - dt * 1.8);
+  }
+  if (car.lane === pit && track.inPitZone(car.s)) {
+    // The box lane services the car: fresh tyres restore grip.
+    car.wear = Math.max(0, car.wear - dt * 0.25);
   }
   car.wear = clamp(car.wear + dt * car.speed * 0.000075 + car.slide * dt * 0.006, 0, 1);
   car.gripPenalty = Math.max(0, car.gripPenalty + car.slide * dt * 0.4);
@@ -193,22 +287,67 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
     return;
   }
 
-  car.prevS = car.s;
-  car.s = ctx.track.wrapS(car.s + car.speed * dt);
-
-  if (car.inPit && !ctx.track.inPitZone(car.s) && ctx.track.forwardDistance(ctx.track.pitExitS, car.s) < 3) {
-    car.inPit = false;
-    car.lane = nearestLane(ctx.track, ctx.track.laneOffset(0));
-    car.targetLane = car.lane;
-    car.lateral = ctx.track.laneOffset(car.lane);
-  }
-
-  const pos = ctx.track.pointAt(car.s, car.lateral);
+  const pos = track.pointAt(car.s, car.lateral);
   car.world = pos;
   const changing = car.laneT > 0.02 && car.laneT < 0.98;
-  car.worldAngle = ctx.track.headingAt(car.s) + (changing ? wrapAngle(0.14 * (car.targetLane - car.lane)) : 0);
+  const crossAngle = changing
+    ? Math.atan2(track.laneDistance(car.lane, car.targetLane) / PHYSICS.laneChangeTime, Math.max(6, car.speed))
+    : 0;
+  car.worldAngle = track.headingAt(car.s) + (changing ? crossAngle * Math.sign(car.targetLane - car.lane) : 0);
+}
 
-  resolveContacts(car, ctx);
+/**
+ * Resolve car-to-car interaction once per simulation frame, after every car
+ * has moved. A car may never overtake another car in the same lane: the
+ * trailing car is held one car-length behind and matches the leader's speed.
+ */
+export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void {
+  const track = ctx.track;
+  const active = cars.filter((c) => !c.deslotted && !c.finished);
+  for (let i = 0; i < active.length; i++) {
+    for (let j = i + 1; j < active.length; j++) {
+      const a = active[i];
+      const b = active[j];
+      if (Math.abs(a.lateral - b.lateral) > PHYSICS.carWidth) continue;
+
+      const forwardAB = track.forwardDistance(a.s, b.s);
+      const forwardBA = track.forwardDistance(b.s, a.s);
+      const bAhead = forwardAB <= forwardBA;
+      const gap = bAhead ? forwardAB : forwardBA;
+      if (gap > PHYSICS.carLength) continue;
+
+      const leader = bAhead ? b : a;
+      const trailer = bAhead ? a : b;
+      const overlap = PHYSICS.carLength - gap;
+      trailer.s = track.wrapS(trailer.s - overlap);
+      // Keep prevS in step so an overlap near the line cannot count as a lap.
+      trailer.prevS = trailer.s;
+      trailer.speed = Math.min(trailer.speed, leader.speed);
+      trailer.world = track.pointAt(trailer.s, trailer.lateral);
+      trailer.worldAngle = track.headingAt(trailer.s);
+
+      if (trailer.contactCooldown > 0 || leader.contactCooldown > 0) continue;
+      const unsafeChange = (trailer.laneT > 0.02 && trailer.laneT < 0.98)
+        || (leader.laneT > 0.02 && leader.laneT < 0.98);
+      const impactSpeed = Math.max(trailer.speed, leader.speed);
+      trailer.speed *= 0.7;
+      leader.speed *= 0.85;
+      trailer.gripPenalty = 2.4;
+      leader.gripPenalty = 1.4;
+      trailer.slide = Math.max(trailer.slide, 0.3);
+      leader.slide = Math.max(leader.slide, 0.2);
+      trailer.contactCooldown = 1.2;
+      leader.contactCooldown = 0.8;
+
+      if (unsafeChange && impactSpeed > 5) {
+        ctx.addPenalty(trailer, 5, 'Unsafe lane change — contact');
+        ctx.emit(`${trailer.name} hits ${leader.name} while changing lanes (+5s)`, 'penalty');
+        if (impactSpeed > 22) deslot(leader, ctx, `Knocked off by ${trailer.name}`);
+      } else if (impactSpeed > 16) {
+        ctx.emit(`${trailer.name} bumps ${leader.name}`, 'warn');
+      }
+    }
+  }
 }
 
 function stepDeslotted(car: CarState, input: CarInput, dt: number, ctx: PhysicsContext): void {
@@ -219,6 +358,7 @@ function stepDeslotted(car: CarState, input: CarInput, dt: number, ctx: PhysicsC
     car.dragging = true;
   } else {
     if (car.dragging) attemptRecovery(car, ctx);
+    if (!car.deslotted) return;
     const friction = Math.exp(-1.05 * dt);
     car.worldVel.x *= friction;
     car.worldVel.z *= friction;
@@ -249,9 +389,10 @@ export function recoverDeslotted(
 
 function attemptRecovery(car: CarState, ctx: PhysicsContext): void {
   car.dragging = false;
-  const proj = ctx.track.project(car.world);
-  const onPit = ctx.track.inPitZone(proj.s) && Math.abs(proj.lateral - ctx.track.pitOffset) < 3.4;
-  const onRoad = Math.abs(proj.lateral) <= ctx.track.map.width / 2 + 1.2;
+  const track = ctx.track;
+  const proj = track.project(car.world);
+  const onPit = track.inPitZone(proj.s) && Math.abs(proj.lateral - track.pitOffset) < 3.4;
+  const onRoad = Math.abs(proj.lateral) <= track.map.width / 2 + 1.2;
 
   if (!onPit && !onRoad) return;
 
@@ -260,29 +401,36 @@ function attemptRecovery(car: CarState, ctx: PhysicsContext): void {
   car.prevS = proj.s;
   car.speed = 0;
   car.slide = 0;
+  car.laneWish = 0;
+  car.laneT = 0;
+  car.laneCooldown = 0.5;
+  car.recoverGrace = 0.5;
   car.worldVel = { x: 0, z: 0 };
   car.spin = 0;
   if (onPit) {
+    car.lane = track.pitLane;
+    car.targetLane = track.pitLane;
     car.inPit = true;
-    car.lateral = ctx.track.pitOffset;
-    ctx.addPenalty(car, 2, 'Recovered in pit lane');
+    car.lateral = track.pitOffset;
+    ctx.addPenalty(car, 2, 'Recovered in the pit lane');
     ctx.emit(`${car.name} recovered in the pits (+2s)`, 'good');
   } else {
-    car.inPit = false;
-    car.lane = nearestLane(ctx.track, proj.lateral);
+    car.lane = nearestLane(track, proj.lateral);
     car.targetLane = car.lane;
-    car.laneT = 0;
-    car.lateral = ctx.track.laneOffset(car.lane);
+    car.inPit = false;
+    car.lateral = track.laneOffset(car.lane);
     ctx.addPenalty(car, 3, 'Off-track recovery');
     ctx.emit(`${car.name} back on track (+3s)`, 'good');
   }
+  car.world = track.pointAt(car.s, car.lateral);
 }
 
 export function deslot(car: CarState, ctx: PhysicsContext, reason: string): void {
   if (car.deslotted) return;
-  const sample = ctx.track.sampleAt(car.s);
+  const track = ctx.track;
+  const sample = track.sampleAt(car.s);
   const outward = (ctx.random() - 0.5) < 0 ? -1 : 1;
-  const pos = ctx.track.pointAt(car.s, car.lateral);
+  const pos = track.pointAt(car.s, car.lateral);
   car.deslotted = true;
   car.dragging = false;
   car.offCount++;
@@ -295,48 +443,16 @@ export function deslot(car: CarState, ctx: PhysicsContext, reason: string): void
   car.speed = 0;
   car.slide = 1;
   car.laneT = 0;
+  car.targetLane = car.lane;
   car.contactCooldown = 0.5;
   ctx.addPenalty(car, 2, reason);
   ctx.emit(`${car.name} DESLOTTED — ${reason}! Drag the car to the pits.`, 'warn');
 }
 
-function resolveContacts(car: CarState, ctx: PhysicsContext): void {
-  if (car.contactCooldown > 0) return;
-  for (const other of ctx.cars) {
-    if (other.id === car.id || other.deslotted || other.finished) continue;
-    const ds = Math.abs(ctx.track.signedDistance(car.s, other.s));
-    if (ds > PHYSICS.carLength) continue;
-    if (Math.abs(car.lateral - other.lateral) > PHYSICS.carWidth) continue;
-
-    const initiator = car.laneT > 0.02 && car.laneT < 0.98 && other.laneT <= 0.02;
-    const bothChanging = car.laneT > 0.02 && other.laneT > 0.02;
-    const impactSpeed = Math.max(car.speed, other.speed);
-
-    car.speed *= 0.62;
-    other.speed *= 0.62;
-    car.gripPenalty = 2.6;
-    other.gripPenalty = 2.6;
-    car.slide = Math.max(car.slide, 0.35);
-    other.slide = Math.max(other.slide, 0.35);
-    car.contactCooldown = 1.2;
-    other.contactCooldown = 1.2;
-
-    if (initiator || bothChanging) {
-      ctx.addPenalty(car, 5, 'Unsafe lane change — contact');
-      ctx.emit(`${car.name} hits ${other.name} while changing lanes (+5s)`, 'penalty');
-      if (impactSpeed > 22) {
-        ctx.addPenalty(car, 3, 'Causing a deslot');
-        deslot(other, ctx, 'Knocked off by ' + car.name);
-      }
-    } else {
-      ctx.emit(`${car.name} and ${other.name} make contact`, 'warn');
-    }
-    break;
-  }
-}
-
 function nearestLane(track: TrackModel, lateral: number): number {
-  return clamp(Math.round(lateral / track.laneWidth + (track.map.laneCount - 1) / 2), 0, track.map.laneCount - 1);
+  const edge = track.roadEdgeLane;
+  if (lateral > track.laneOffset(edge) + track.laneWidth * 0.6) return track.pitLane;
+  return clamp(Math.round(lateral / track.laneWidth + (track.map.laneCount - 1) / 2), 0, edge);
 }
 
 function clampToTable(p: Vec2): Vec2 {

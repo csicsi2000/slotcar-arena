@@ -69,7 +69,8 @@ export interface CarInput {
   /** Analog throttle from 0 (coasting) to 1 (full power). */
   throttle: number;
   brake: boolean;
-  /** Hold to switch lanes at the next lane-change point (Carrera style). */
+  /** Hold to switch lanes at the next lane-change point (Carrera style).
+   * Works for the pit ("box") lane too — it is just another lane. */
   laneChangeHeld: boolean;
   /** One-shot pit toggle request. */
   pitToggle: boolean;
@@ -104,6 +105,15 @@ export interface CarState {
   targetLane: number;
   laneT: number;
   laneCooldown: number;
+  /** Seconds left on a lane-change request, so a short press is never lost
+   * between two simulation frames. */
+  laneWish: number;
+  /** Preferred direction at a two-way lane-change point; alternates. */
+  laneDir: 1 | -1;
+  /** Seconds left before another automatic pit-lane merge may be announced. */
+  mergeCooldown: number;
+  /** Brief grace period after recovery to avoid a false lap crossing. */
+  recoverGrace: number;
   lateral: number;
   inPit: boolean;
   deslotted: boolean;

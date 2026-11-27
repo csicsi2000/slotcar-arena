@@ -4,9 +4,10 @@ import { TrackModel } from '../track/TrackModel';
 import { readMapFile, downloadMap } from '../track/MapFormat';
 import { RaceManager } from '../game/RaceManager';
 import {
-  emptyInput, CAR_COLORS, type CameraMode, type CarInput, type CarVisual,
+  clamp, emptyInput, CAR_COLORS, type CameraMode, type CarInput, type CarVisual,
   type Difficulty, type MapDefinition, type RaceSnapshot, type Vec2,
 } from './types';
+import { PHYSICS } from '../physics/CarPhysics';
 import { GameRenderer } from '../render/GameRenderer';
 import { P2P, type NetMessage } from '../net/P2P';
 import { UI } from '../ui/UI';
@@ -34,11 +35,16 @@ export class Game {
   private snapshot: RaceSnapshot | null = null;
 
   private keys = new Set<string>();
+  /** Polled once per frame: right trigger = throttle, A/RB = lane change. */
+  private gamepad = { throttle: 0, brake: false, lane: false, connected: false };
+  private gamepadPrev = new Set<number>();
   private pointerDown = false;
   private rightDown = false;
   private dragging = false;
   private panning = false;
   private lastPointer = { x: 0, y: 0 };
+  private touchPoints = new Map<number, { x: number; y: number }>();
+  private gesture: { dist: number; mx: number; my: number } | null = null;
   private dragWorld: Vec2 | null = null;
   private cameraMode: CameraMode = 'overview';
 
@@ -135,6 +141,7 @@ export class Game {
     const dt = Math.min(0.05, Math.max(0, (now - this.lastFrame) / 1000));
     this.lastFrame = now;
     const active = !this.menuOpen && !this.ui.hasOverlay;
+    this.pollGamepad(active);
 
     if (active && this.role !== 'guest' && this.race) {
       const inputs = this.collectInputs(dt);
@@ -179,14 +186,49 @@ export class Game {
 
   private localInputOneShot: CarInput = emptyInput();
 
+  /** Standard gamepad: RT/LT analog pedals, A or RB lane change, B pit, Y camera. */
+  private pollGamepad(active: boolean): void {
+    const pads = typeof navigator !== 'undefined' && navigator.getGamepads
+      ? navigator.getGamepads() : null;
+    const pad = pads ? Array.from(pads).find((p) => p && p.connected) : undefined;
+    if (!pad) {
+      this.gamepad.throttle = 0;
+      this.gamepad.brake = false;
+      this.gamepad.lane = false;
+      this.gamepad.connected = false;
+      this.gamepadPrev.clear();
+      return;
+    }
+    const button = (i: number) => pad.buttons[i];
+    const value = (i: number) => button(i)?.value ?? 0;
+    const pressed = (i: number) => !!button(i)?.pressed;
+    this.gamepad = {
+      throttle: clamp(Math.max(value(7), -pad.axes[1] > 0.15 ? -pad.axes[1] : 0), 0, 1),
+      brake: value(6) > 0.15,
+      lane: pressed(0) || pressed(5),
+      connected: true,
+    };
+    if (active) {
+      if (pressed(1) && !this.gamepadPrev.has(1)) this.requestPit();
+      if (pressed(3) && !this.gamepadPrev.has(3)) this.toggleCamera();
+      if (pressed(9) && !this.gamepadPrev.has(9)) this.openMenu();
+    }
+    this.gamepadPrev = new Set<number>();
+    for (let i = 0; i < pad.buttons.length; i++) if (pressed(i)) this.gamepadPrev.add(i);
+  }
+
   private localInput(): CarInput {
     const input = this.localInputOneShot;
     const keyboardThrottle = this.keys.has('w') || this.keys.has('arrowup') ? 1 : 0;
-    input.throttle = Math.max(this.pointerDown ? 1 : 0, keyboardThrottle, this.ui.throttleValue);
-    input.brake = this.rightDown || this.keys.has('s') || this.keys.has('arrowdown');
-    input.laneChangeHeld = this.ui.laneChangeHeld || this.keys.has(' ');
+    input.throttle = Math.max(
+      this.pointerDown ? 1 : 0, keyboardThrottle, this.ui.throttleValue, this.gamepad.throttle,
+    );
+    input.brake = this.rightDown || this.keys.has('s') || this.keys.has('arrowdown') || this.gamepad.brake;
+    input.laneChangeHeld = this.ui.laneChangeHeld || this.keys.has(' ')
+      || this.keys.has('f') || this.gamepad.lane;
     input.dragActive = this.dragging;
     input.recoverAt = this.dragging ? this.dragWorld : null;
+    this.ui.setDriverFeedback(input.throttle, input.laneChangeHeld, input.brake);
     return input;
   }
 
@@ -256,7 +298,8 @@ export class Game {
       session: snap.session,
       safety: snap.safety,
       speed: local?.speed ?? 0,
-      maxSpeed: 48,
+      maxSpeed: PHYSICS.maxSpeed,
+      gamepadConnected: this.gamepad.connected,
       cornerLimit,
       lap: local?.lap ?? 0,
       totalLaps: snap.session.totalLaps,
@@ -297,18 +340,44 @@ export class Game {
       }
       if (e.button === 2) { this.rightDown = true; return; }
       if (e.button !== 0) return;
+
+      // Touch: one finger can still recover a deslotted car, but throttle comes
+      // from the on-screen pedal. Two fingers control the overview camera.
+      const touch = e.pointerType === 'touch';
+      if (touch) {
+        this.touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (this.touchPoints.size >= 2) {
+          this.pointerDown = false;
+          this.dragging = false;
+          this.panning = false;
+          this.gesture = this.gestureState();
+          e.preventDefault();
+          return;
+        }
+      }
       const picked = this.renderer.pickCar(e.clientX, e.clientY, this.snapshot?.cars ?? []);
       const local = this.localCar();
       if (picked === this.localId && local?.deslotted) {
         this.dragging = true;
         this.dragWorld = this.renderer.screenToWorld(e.clientX, e.clientY);
         this.sendDrag(true);
-      } else {
+      } else if (!touch) {
         this.pointerDown = true;
       }
     });
 
     canvas.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch' && this.touchPoints.has(e.pointerId)) {
+        this.touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (this.gesture && this.touchPoints.size >= 2) {
+          const next = this.gestureState();
+          this.renderer.camera.zoomBy((this.gesture.dist - next.dist) * 1.4);
+          this.renderer.camera.panBy(next.mx - this.gesture.mx, next.my - this.gesture.my);
+          this.gesture = next;
+          e.preventDefault();
+          return;
+        }
+      }
       if (this.panning) {
         this.renderer.camera.panBy(e.clientX - this.lastPointer.x, e.clientY - this.lastPointer.y);
         this.lastPointer = { x: e.clientX, y: e.clientY };
@@ -319,6 +388,10 @@ export class Game {
     });
 
     const release = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        this.touchPoints.delete(e.pointerId);
+        if (this.touchPoints.size < 2) this.gesture = null;
+      }
       if (this.dragging) {
         this.dragging = false;
         if (this.dragWorld) this.recoverLocal(this.dragWorld);
@@ -334,6 +407,8 @@ export class Game {
       this.pointerDown = false;
       this.rightDown = false;
       this.dragging = false;
+      this.touchPoints.clear();
+      this.gesture = null;
       this.keys.clear();
     });
 
@@ -348,6 +423,16 @@ export class Game {
       if (key === 'p') this.requestPit();
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
+  }
+
+  private gestureState(): { dist: number; mx: number; my: number } {
+    const pts = [...this.touchPoints.values()].slice(0, 2);
+    if (pts.length < 2) return { dist: 0, mx: 0, my: 0 };
+    return {
+      dist: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y),
+      mx: (pts[0].x + pts[1].x) / 2,
+      my: (pts[0].y + pts[1].y) / 2,
+    };
   }
 
   private toggleCamera(): void {
@@ -551,6 +636,12 @@ export class Game {
         this.sound.unlock();
         this.sound.setEnabled(!this.sound.enabled);
         this.refreshMenu();
+        return;
+      case 'controls':
+        this.ui.showControls(this.gamepad.connected);
+        return;
+      case 'pit':
+        this.requestPit();
         return;
       case 'laptimes':
         if (this.snapshot) this.ui.showLapTimes(this.snapshot.cars, this.localId);
