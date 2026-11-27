@@ -1,0 +1,214 @@
+/** Shared types used across every subsystem. */
+
+export interface Vec2 {
+  x: number;
+  z: number;
+}
+
+export type Theme = 'day' | 'dusk' | 'night';
+
+/** The portable, human-editable map file format (version 1). */
+export interface MapDefinition {
+  format: 'slotcar-map';
+  version: 1;
+  id: string;
+  name: string;
+  author: string;
+  theme: Theme;
+  /** Total drivable width of the main road, in metres. */
+  width: number;
+  /** Number of slot lanes across the road (2 or 3). */
+  laneCount: number;
+  /** Closed-loop control points in world X/Z metres. */
+  points: Vec2[];
+  /** Fraction of the lap (0..1) where the pit lane starts / ends. */
+  pit: { start: number; end: number };
+  description?: string;
+}
+
+export interface TrackSample {
+  pos: Vec2;
+  tangent: Vec2;
+  normal: Vec2;
+  /** Arc length from the start line, in metres. */
+  s: number;
+  /** Signed curvature (1/radius). Positive = turning toward the normal. */
+  curvature: number;
+}
+
+export interface Projection {
+  s: number;
+  /** Signed distance from the centreline along the normal. */
+  lateral: number;
+  distance: number;
+}
+
+export interface CarInput {
+  throttle: boolean;
+  brake: boolean;
+  /** One-shot lane change request: -1 left, +1 right, 0 none. */
+  laneDelta: number;
+  /** One-shot pit toggle request. */
+  pitToggle: boolean;
+  /** World position of the pointer while recovering a deslotted car. */
+  recoverAt: Vec2 | null;
+  /** True while the pointer is held down on a deslotted car. */
+  dragActive: boolean;
+}
+
+export function emptyInput(): CarInput {
+  return { throttle: false, brake: false, laneDelta: 0, pitToggle: false, recoverAt: null, dragActive: false };
+}
+
+export interface Penalty {
+  seconds: number;
+  reason: string;
+  lap: number;
+}
+
+export interface CarState {
+  id: number;
+  name: string;
+  colorIndex: number;
+  /** Arc length along the centreline. */
+  s: number;
+  prevS: number;
+  speed: number;
+  lane: number;
+  targetLane: number;
+  laneT: number;
+  laneCooldown: number;
+  lateral: number;
+  inPit: boolean;
+  deslotted: boolean;
+  /** Free 2D state while deslotted. */
+  world: Vec2;
+  worldVel: Vec2;
+  worldAngle: number;
+  spin: number;
+  lap: number;
+  lapStartTime: number;
+  lastLap: number;
+  bestLap: number;
+  totalTime: number;
+  penalties: Penalty[];
+  finished: boolean;
+  finishTime: number;
+  position: number;
+  /** Set while the player is actively dragging a deslotted car. */
+  dragging: boolean;
+  /** Prevents the same contact from firing penalties every frame. */
+  contactCooldown: number;
+}
+
+export interface CarVisual {
+  id: number;
+  name: string;
+  colorIndex: number;
+  s: number;
+  lateral: number;
+  speed: number;
+  inPit: boolean;
+  deslotted: boolean;
+  world: Vec2;
+  worldAngle: number;
+  lane: number;
+  lap: number;
+  position: number;
+  bestLap: number;
+  penalties: number;
+  finished: boolean;
+}
+
+export type SessionType = 'practice' | 'qualifying' | 'race';
+export type SessionPhase = 'idle' | 'countdown' | 'running' | 'finished';
+
+export interface SessionState {
+  type: SessionType;
+  phase: SessionPhase;
+  countdown: number;
+  clock: number;
+  timeLimit: number;
+  totalLaps: number;
+  results: ResultRow[];
+  startTime: number;
+}
+
+export interface ResultRow {
+  carId: number;
+  name: string;
+  colorIndex: number;
+  position: number;
+  bestLap: number;
+  totalTime: number;
+  penaltyTime: number;
+  finished: boolean;
+  laps: number;
+}
+
+export interface SafetyCarState {
+  active: boolean;
+  s: number;
+  speed: number;
+  duration: number;
+  remaining: number;
+  reason: string;
+}
+
+export interface GameEvent {
+  id: number;
+  text: string;
+  kind: 'info' | 'warn' | 'penalty' | 'good';
+  time: number;
+}
+
+export interface RaceSnapshot {
+  t: number;
+  cars: CarVisual[];
+  session: SessionState;
+  safety: SafetyCarState;
+  events: GameEvent[];
+  grid: number[];
+  mapId: string;
+}
+
+export type CameraMode = 'overview' | 'follow';
+
+export interface LocalInputState extends CarInput {
+  cameraMode: CameraMode;
+}
+
+export const CAR_COLORS = [
+  0xff3b5c, 0x3ba7ff, 0xffd23b, 0x4ee36a, 0xb46bff, 0xff8a3b, 0x00d8c8, 0xff5fb0,
+];
+
+export function formatTime(seconds: number): string {
+  if (!isFinite(seconds) || seconds <= 0) return '--:--.---';
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  const ms = Math.floor((seconds % 1) * 1000);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
+}
+
+export function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+export function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+export function smoothstep(t: number): number {
+  const x = clamp(t, 0, 1);
+  return x * x * (3 - 2 * x);
+}
+
+export function wrapAngle(a: number): number {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+export function uid(prefix = ''): string {
+  return prefix + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
+}

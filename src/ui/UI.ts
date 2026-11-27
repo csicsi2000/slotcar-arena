@@ -1,0 +1,478 @@
+import {
+  CAR_COLORS, formatTime,
+  type CameraMode, type GameEvent, type MapDefinition, type ResultRow,
+  type SessionState, type SafetyCarState, type Theme,
+} from '../core/types';
+import { MapEditor } from './MapEditor';
+
+export interface MenuData {
+  maps: MapDefinition[];
+  customMaps: MapDefinition[];
+  activeMapId: string;
+  playerName: string;
+  netStatus: string;
+  peerCount: number;
+  isMultiplayer: boolean;
+}
+
+export interface HUDData {
+  mapName: string;
+  theme: Theme;
+  session: SessionState;
+  safety: SafetyCarState;
+  speed: number;
+  maxSpeed: number;
+  cornerLimit: number;
+  lap: number;
+  totalLaps: number;
+  bestLap: number;
+  position: number;
+  carCount: number;
+  lane: number;
+  inPit: boolean;
+  deslotted: boolean;
+  penalties: number;
+  localName: string;
+  isHost: boolean;
+  cameraMode: CameraMode;
+  events: GameEvent[];
+  standings: { id: number; name: string; colorIndex: number; position: number; lap: number; prefix: string }[];
+}
+
+function esc(s: string): string {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+}
+
+function hex(n: number): string {
+  return '#' + n.toString(16).padStart(6, '0');
+}
+
+/** All DOM overlays: menu, HUD, modals and toasts. */
+export class UI {
+  private root: HTMLElement;
+  private emit: (action: string, payload?: any) => any;
+  private hud: HTMLElement;
+  private toastHost: HTMLElement;
+  private modalHost: HTMLElement;
+  private menu: HTMLElement | null = null;
+  private editor: MapEditor | null = null;
+  private toastEls = new Map<number, HTMLElement>();
+  private netLog = '';
+  private netPeers = 0;
+
+  constructor(root: HTMLElement, emit: (action: string, payload?: any) => any) {
+    this.root = root;
+    this.emit = emit;
+    this.toastHost = document.createElement('div');
+    this.toastHost.className = 'toasts';
+    this.modalHost = document.createElement('div');
+    this.hud = document.createElement('div');
+    this.hud.className = 'hud';
+    this.hud.style.display = 'none';
+    this.hud.innerHTML = `
+      <div class="hud-top">
+        <div class="hud-chip">
+          <div class="small">Circuit</div>
+          <div class="big" id="hud-map">—</div>
+        </div>
+        <div class="session-bar">
+          <div class="label" id="hud-session">Practice</div>
+          <div class="clock" id="hud-clock">00:00.000</div>
+          <div class="sub" id="hud-sub">—</div>
+        </div>
+        <div class="hud-top-right">
+          <div class="hud-chip"><div class="small">Network</div><div class="big" id="hud-net" style="font-size:14px">Offline</div></div>
+          <button class="btn small" data-hud="camera">Camera: Overview</button>
+          <button class="btn small" data-hud="safety">Safety Car</button>
+          <button class="btn small" data-hud="practice">Practice</button>
+          <button class="btn small" data-hud="qualifying">Qualify</button>
+          <button class="btn small primary" data-hud="race">Race</button>
+          <button class="btn small" data-hud="skip">Skip</button>
+          <button class="btn small ghost" data-hud="menu">Menu</button>
+        </div>
+      </div>
+      <div class="countdown" id="hud-countdown" style="display:none"></div>
+      <div class="safety-banner" id="hud-safety-banner" style="display:none">Safety Car — no overtaking</div>
+      <div class="speed-card">
+        <div class="speed" id="hud-speed">0</div>
+        <div class="unit">KM/H</div>
+        <div class="speed-bar"><div id="hud-speed-bar"></div></div>
+        <div class="row"><span>Lap</span><b id="hud-lap">0 / 3</b></div>
+        <div class="row"><span>Best lap</span><b id="hud-best">--:--.---</b></div>
+        <div class="row"><span>Position</span><b id="hud-pos">P1</b></div>
+        <div class="row"><span>Lane</span><b id="hud-lane">1</b></div>
+        <div class="corner-warn" id="hud-corner"></div>
+        <div class="deslot-warn" id="hud-deslot"></div>
+      </div>
+      <div class="standings">
+        <h4>Live Standings</h4>
+        <div id="hud-standings"></div>
+      </div>`;
+    this.hud.querySelectorAll<HTMLButtonElement>('[data-hud]').forEach((btn) => {
+      btn.onclick = () => {
+        const action = btn.dataset.hud!;
+        if (action === 'camera') this.emit('camera');
+        else if (action === 'menu') this.emit('open-menu');
+        else this.emit(action);
+      };
+    });
+    root.append(this.hud, this.toastHost, this.modalHost);
+  }
+
+  get hasOverlay(): boolean {
+    return !!this.menu || this.modalHost.childElementCount > 0;
+  }
+
+  // ---------- Menu ----------
+
+  showMenu(data: MenuData): void {
+    this.closeModal();
+    this.destroyEditor();
+    this.hud.style.display = 'none';
+    this.hideToastHost(false);
+    this.menu?.remove();
+    const maps = [...data.maps, ...data.customMaps];
+    const cards = maps.map((map) => {
+      const isCustom = !map.id.startsWith('builtin_');
+      const badges = `<span class="badge ${map.theme}">${map.theme}</span><span class="badge">${map.laneCount} lanes</span>${isCustom ? '<span class="badge custom">custom</span>' : ''}`;
+      return `<div class="map-card ${map.id === data.activeMapId ? 'active' : ''}" data-map="${esc(map.id)}">
+        <h3>${esc(map.name)}</h3>
+        <div class="meta">${badges}</div>
+        <div class="desc">${esc(map.description || `By ${map.author}`)}</div>
+      </div>`;
+    }).join('');
+
+    const menu = document.createElement('div');
+    menu.className = 'menu-wrap';
+    menu.innerHTML = `
+      <div class="menu">
+        <div class="menu-head">
+          <div class="brand">
+            <div class="brand-mark">SC</div>
+            <div><h1>SlotCar Arena</h1><p>Real slot-car racing. No server. No downloads. Just you and the track.</p></div>
+          </div>
+          <label class="name-field">Racer name <input id="menu-name" maxlength="18" value="${esc(data.playerName)}" /></label>
+        </div>
+        <div class="menu-actions">
+          <button class="btn primary" data-menu="quick">Quick Race</button>
+          <button class="btn" data-menu="host">Host Multiplayer</button>
+          <button class="btn" data-menu="join">Join Multiplayer</button>
+          <button class="btn" data-menu="editor">Track Editor</button>
+          <button class="btn ghost" data-menu="library">Track Library</button>
+          ${data.isMultiplayer ? '<button class="btn danger" data-menu="leave-net">Leave Session</button>' : ''}
+        </div>
+        <div class="menu-section-title">Select circuit</div>
+        <div class="map-grid">${cards}</div>
+        <div class="menu-footer">
+          <div class="hint">Hold <b>left mouse</b> to accelerate · <b>right mouse</b> to brake · <b>A / D</b> to change lane · <b>P</b> for pit lane · <b>C</b> for camera · drag a deslotted car back to the pits</div>
+          <div class="hud-chip"><div class="small">Session</div><div class="big" style="font-size:14px">${esc(data.netStatus)} · ${data.peerCount} rival(s)</div></div>
+        </div>
+      </div>`;
+    this.root.appendChild(menu);
+    this.menu = menu;
+
+    menu.querySelectorAll<HTMLElement>('[data-map]').forEach((card) => {
+      card.onclick = () => this.emit('select-map', card.dataset.map);
+    });
+    menu.querySelectorAll<HTMLButtonElement>('[data-menu]').forEach((btn) => {
+      btn.onclick = () => this.emit(btn.dataset.menu!);
+    });
+    (menu.querySelector('#menu-name') as HTMLInputElement).onchange = (e) => {
+      this.emit('set-name', (e.target as HTMLInputElement).value);
+    };
+  }
+
+  hideMenu(): void {
+    this.menu?.remove();
+    this.menu = null;
+    this.hud.style.display = '';
+    this.hideToastHost(true);
+  }
+
+  private hideToastHost(show: boolean): void {
+    this.toastHost.style.display = show ? '' : 'none';
+  }
+
+  // ---------- HUD ----------
+
+  updateHUD(data: HUDData): void {
+    if (this.hud.style.display === 'none') return;
+    const $ = (id: string) => this.hud.querySelector<HTMLElement>(`#${id}`)!;
+    $('hud-map').textContent = data.mapName;
+    $('hud-session').textContent = data.session.type.toUpperCase();
+
+    if (data.session.phase === 'countdown') {
+      $('hud-clock').textContent = Math.ceil(data.session.countdown).toString();
+    } else if (data.session.type === 'race') {
+      $('hud-clock').textContent = formatTime(data.session.clock);
+    } else {
+      const remaining = Math.max(0, data.session.timeLimit - data.session.clock);
+      $('hud-clock').textContent = formatTime(remaining);
+    }
+    $('hud-sub').textContent = data.session.phase === 'countdown'
+      ? 'Grid forming'
+      : data.session.type === 'race'
+        ? `Lap ${Math.min(data.lap + 1, Math.max(1, data.totalLaps))} of ${data.totalLaps}`
+        : data.session.phase === 'running' ? 'Session running' : 'Session complete';
+
+    const countdown = $('hud-countdown');
+    countdown.style.display = data.session.phase === 'countdown' ? '' : 'none';
+    if (data.session.phase === 'countdown') countdown.textContent = String(Math.max(1, Math.ceil(data.session.countdown)));
+
+    const banner = $('hud-safety-banner');
+    banner.style.display = data.safety.active ? '' : 'none';
+
+    $('hud-speed').textContent = String(Math.round(data.speed * 3.6));
+    ($('hud-speed-bar') as HTMLElement).style.width = `${Math.min(100, (data.speed / data.maxSpeed) * 100)}%`;
+    $('hud-lap').textContent = `${data.lap} / ${data.totalLaps || '—'}`;
+    $('hud-best').textContent = formatTime(data.bestLap);
+    $('hud-pos').textContent = `P${data.position} / ${data.carCount}`;
+    $('hud-lane').textContent = data.inPit ? 'PIT' : String(data.lane + 1);
+    $('hud-net').textContent = data.isHost ? `Host · ${data.carCount - 1} rival(s)` : 'Connected';
+
+    const corner = $('hud-corner');
+    if (data.deslotted) corner.textContent = '';
+    else if (isFinite(data.cornerLimit) && data.speed > data.cornerLimit * 0.86) {
+      corner.textContent = `⚠ CORNER — LIFT OFF (target ${Math.round(data.cornerLimit * 3.6)} km/h)`;
+    } else corner.textContent = '';
+
+    const deslot = $('hud-deslot');
+    deslot.textContent = data.deslotted
+      ? 'CAR DESLOTTED — drag it back onto the track or into the pit lane!'
+      : data.penalties > 0 ? `Penalties +${data.penalties.toFixed(0)}s` : '';
+
+    const cameraBtn = this.hud.querySelector<HTMLButtonElement>('[data-hud="camera"]')!;
+    cameraBtn.textContent = `Camera: ${data.cameraMode === 'follow' ? 'Follow' : 'Overview'}`;
+
+    $('hud-standings').innerHTML = data.standings.map((s) => `
+      <div class="stand-row ${s.prefix === 'me' ? 'me' : ''}">
+        <span class="pos">${s.position}</span>
+        <span class="dot" style="background:${hex(CAR_COLORS[s.colorIndex % CAR_COLORS.length])}"></span>
+        <span class="nm">${esc(s.name)}${s.prefix === 'me' ? ' (you)' : ''}</span>
+        <span class="lap">L${s.lap}</span>
+      </div>`).join('');
+
+    this.syncToasts(data.events);
+  }
+
+  private syncToasts(events: GameEvent[]): void {
+    const current = new Set(events.map((e) => e.id));
+    for (const [id, el] of this.toastEls) {
+      if (!current.has(id)) { el.remove(); this.toastEls.delete(id); }
+    }
+    for (const e of events) {
+      if (this.toastEls.has(e.id)) continue;
+      const el = document.createElement('div');
+      el.className = `toast ${e.kind}`;
+      el.textContent = e.text;
+      this.toastHost.appendChild(el);
+      this.toastEls.set(e.id, el);
+    }
+  }
+
+  toast(text: string, kind: GameEvent['kind'] = 'info'): void {
+    const el = document.createElement('div');
+    el.className = `toast ${kind}`;
+    el.textContent = text;
+    this.toastHost.appendChild(el);
+    window.setTimeout(() => el.remove(), 5000);
+  }
+
+  // ---------- Modals ----------
+
+  private openModal(html: string): HTMLElement {
+    this.closeModal();
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    backdrop.innerHTML = `<div class="modal">${html}</div>`;
+    this.modalHost.appendChild(backdrop);
+    return backdrop;
+  }
+
+  closeModal(): void {
+    this.modalHost.innerHTML = '';
+  }
+
+  showResults(rows: ResultRow[], type: SessionState['type'], localId: number): void {
+    const body = rows.map((r) => `
+      <tr class="${r.carId === localId ? 'me' : ''}">
+        <td>P${r.position}</td>
+        <td><span class="dot" style="display:inline-block;width:9px;height:9px;border-radius:3px;background:${hex(CAR_COLORS[r.colorIndex % CAR_COLORS.length])};margin-right:7px"></span>${esc(r.name)}</td>
+        <td>${r.laps}</td>
+        <td>${formatTime(r.bestLap)}</td>
+        <td>${formatTime(r.totalTime)}</td>
+        <td>${r.penaltyTime > 0 ? `+${r.penaltyTime.toFixed(0)}s` : '—'}</td>
+      </tr>`).join('');
+    const next = type === 'practice' ? 'qualifying' : type === 'qualifying' ? 'race' : null;
+    const modal = this.openModal(`
+      <div class="modal-head"><h2>${esc(type)} results</h2><button class="btn ghost small" data-modal="close">Close</button></div>
+      <table class="results-table">
+        <thead><tr><th>Pos</th><th>Driver</th><th>Laps</th><th>Best lap</th><th>Total</th><th>Penalty</th></tr></thead>
+        <tbody>${body}</tbody>
+      </table>
+      <div class="modal-actions">
+        ${next ? `<button class="btn primary" data-modal="next">Start ${next}</button>` : '<button class="btn primary" data-modal="again">Race again</button>'}
+        <button class="btn" data-modal="menu">Back to menu</button>
+      </div>`);
+    modal.querySelectorAll<HTMLButtonElement>('[data-modal]').forEach((btn) => {
+      btn.onclick = () => {
+        const a = btn.dataset.modal!;
+        if (a === 'close') this.closeModal();
+        else if (a === 'next') { this.closeModal(); this.emit(next === 'race' ? 'race' : 'qualifying'); }
+        else if (a === 'again') { this.closeModal(); this.emit('race'); }
+        else { this.closeModal(); this.emit('open-menu'); }
+      };
+    });
+  }
+
+  showLibrary(builtin: MapDefinition[], custom: MapDefinition[]): void {
+    const row = (m: MapDefinition, isCustom: boolean) => `
+      <div class="library-row">
+        <div class="grow"><b>${esc(m.name)}</b><div class="hint">${esc(m.author)} · ${m.laneCount} lanes · ${m.theme}${m.description ? ` — ${esc(m.description)}` : ''}</div></div>
+        <button class="btn small" data-load="${esc(m.id)}">Load</button>
+        ${isCustom ? `<button class="btn small" data-edit="${esc(m.id)}">Edit</button>
+        <button class="btn small" data-export="${esc(m.id)}">Export</button>
+        <button class="btn small danger" data-delete="${esc(m.id)}">Delete</button>` : ''}
+      </div>`;
+    const modal = this.openModal(`
+      <div class="modal-head"><h2>Track Library</h2><button class="btn ghost small" data-modal="close">Close</button></div>
+      <h3 class="menu-section-title">Built-in circuits</h3>${builtin.map((m) => row(m, false)).join('')}
+      <h3 class="menu-section-title">Your tracks</h3>${custom.length ? custom.map((m) => row(m, true)).join('') : '<p class="hint">No saved tracks yet — open the Track Editor to build one.</p>'}
+      <div class="modal-actions">
+        <button class="btn primary" data-modal="new">New track</button>
+        <button class="btn" data-modal="import">Import JSON file</button>
+        <input type="file" id="import-file" accept=".json,application/json" hidden />
+      </div>`);
+    modal.querySelectorAll<HTMLButtonElement>('[data-load]').forEach((b) => { b.onclick = () => this.emit('select-map', b.dataset.load); });
+    modal.querySelectorAll<HTMLButtonElement>('[data-edit]').forEach((b) => { b.onclick = () => this.emit('edit-map', b.dataset.edit); });
+    modal.querySelectorAll<HTMLButtonElement>('[data-export]').forEach((b) => { b.onclick = () => this.emit('export-map', b.dataset.export); });
+    modal.querySelectorAll<HTMLButtonElement>('[data-delete]').forEach((b) => { b.onclick = () => this.emit('delete-map', b.dataset.delete); });
+    modal.querySelectorAll<HTMLButtonElement>('[data-modal]').forEach((b) => {
+      b.onclick = () => {
+        if (b.dataset.modal === 'close') this.closeModal();
+        else if (b.dataset.modal === 'new') this.emit('open-editor');
+        else (modal.querySelector('#import-file') as HTMLInputElement).click();
+      };
+    });
+    (modal.querySelector('#import-file') as HTMLInputElement).onchange = async (e) => {
+      const file = (e.target as HTMLInputElement).files?.[0];
+      if (!file) return;
+      this.emit('import-map-file', file);
+    };
+  }
+
+  showNetwork(role: 'host' | 'guest', peers: string[], useStun = true): void {
+    this.netPeers = peers.length;
+    const modal = this.openModal(`
+      <div class="modal-head"><h2>${role === 'host' ? 'Host a race' : 'Join a race'}</h2><button class="btn ghost small" data-modal="close">Close</button></div>
+      <p class="hint" style="margin-bottom:8px">Connection is direct peer-to-peer. Copy the code to your friend and paste their reply back. Nothing is stored on a server.</p>
+      <label class="hint" style="display:flex;gap:8px;align-items:center;margin-bottom:16px">
+        <input type="checkbox" id="net-stun" ${useStun ? 'checked' : ''} /> Use STUN (needed across different networks — turn off for a local network)
+      </label>
+      <div class="net-grid">
+        ${role === 'host' ? `
+        <div class="net-panel">
+          <h3>1 · Invite a player</h3>
+          <button class="btn primary" data-net="invite">Create invite code</button>
+          <textarea id="net-offer" placeholder="Invite code appears here — send it to your friend" readonly></textarea>
+          <button class="btn small" data-net="copy-offer">Copy invite</button>
+          <h3 style="margin-top:18px">2 · Paste their answer</h3>
+          <textarea id="net-answer" placeholder="Paste the answer code here"></textarea>
+          <button class="btn" data-net="accept">Connect player</button>
+        </div>` : `
+        <div class="net-panel">
+          <h3>1 · Paste the host's invite</h3>
+          <textarea id="net-offer" placeholder="Paste the invite code from the host"></textarea>
+          <button class="btn primary" data-net="answer">Generate answer code</button>
+          <h3 style="margin-top:18px">2 · Send this back</h3>
+          <textarea id="net-answer" placeholder="Answer code appears here" readonly></textarea>
+          <button class="btn small" data-net="copy-answer">Copy answer</button>
+        </div>`}
+        <div class="net-panel">
+          <h3>Session status</h3>
+          <div class="peer-list" id="net-peers">${peers.map((p) => `<span class="peer-chip">${esc(p)}</span>`).join('') || '<span class="hint">No players connected yet</span>'}</div>
+          <div class="net-log" id="net-log">${esc(this.netLog)}</div>
+          <div class="modal-actions"><button class="btn danger" data-net="leave">Leave session</button></div>
+        </div>
+      </div>`);
+    modal.querySelectorAll<HTMLButtonElement>('[data-modal]').forEach((b) => { b.onclick = () => this.closeModal(); });
+    (modal.querySelector('#net-stun') as HTMLInputElement).onchange = (e) => {
+      this.emit('set-stun', (e.target as HTMLInputElement).checked);
+    };
+    modal.querySelectorAll<HTMLButtonElement>('[data-net]').forEach((b) => {
+      b.onclick = async () => {
+        const offer = modal.querySelector('#net-offer') as HTMLTextAreaElement | null;
+        const answer = modal.querySelector('#net-answer') as HTMLTextAreaElement | null;
+        try {
+          switch (b.dataset.net) {
+            case 'invite':
+              if (offer) offer.value = String(await this.emit('host-invite'));
+              this.setNetLog('Invite ready — send it to a friend.');
+              break;
+            case 'copy-offer':
+              if (offer?.value) await navigator.clipboard.writeText(offer.value);
+              break;
+            case 'accept':
+              await this.emit('host-accept', answer?.value ?? '');
+              this.setNetLog('Player connected.');
+              break;
+            case 'answer':
+              if (answer) answer.value = String(await this.emit('guest-answer', offer?.value ?? ''));
+              this.setNetLog('Answer ready — paste it back to the host.');
+              break;
+            case 'copy-answer':
+              if (answer?.value) await navigator.clipboard.writeText(answer.value);
+              break;
+            case 'leave':
+              this.closeModal();
+              this.emit('leave-net');
+              break;
+          }
+        } catch (err) {
+          this.setNetLog(`Error: ${(err as Error).message}`, true);
+          this.toast((err as Error).message, 'warn');
+        }
+      };
+    });
+  }
+
+  setNetLog(text: string, error = false): void {
+    this.netLog = text;
+    const el = this.modalHost.querySelector<HTMLElement>('#net-log');
+    if (el) {
+      el.textContent = text;
+      el.style.color = error ? 'var(--red)' : '';
+    }
+    this.toast(text, error ? 'warn' : 'info');
+  }
+
+  setNetPeers(peers: string[]): void {
+    this.netPeers = peers.length;
+    const el = this.modalHost.querySelector('#net-peers');
+    if (el) el.innerHTML = peers.map((p) => `<span class="peer-chip">${esc(p)}</span>`).join('') || '<span class="hint">No players connected yet</span>';
+  }
+
+  showEditor(map: MapDefinition | undefined): void {
+    this.closeModal();
+    this.destroyEditor();
+    this.menu?.remove();
+    this.menu = null;
+    this.hud.style.display = 'none';
+    this.editor = new MapEditor(this.root, map, {
+      onSave: (m) => { this.emit('save-map', m); this.closeEditorToMenu(); },
+      onTest: (m) => { this.emit('test-map', m); this.destroyEditor(); this.hud.style.display = ''; },
+      onExport: (m) => this.emit('export-map-object', m),
+      onClose: () => this.closeEditorToMenu(),
+    });
+  }
+
+  private closeEditorToMenu(): void {
+    this.destroyEditor();
+    this.emit('open-menu');
+  }
+
+  private destroyEditor(): void {
+    this.editor?.destroy();
+    this.editor = null;
+  }
+}

@@ -1,0 +1,154 @@
+import * as THREE from 'three';
+import type { CameraMode, CarVisual, Vec2 } from '../core/types';
+import { wrapAngle } from '../core/types';
+import { TrackModel } from '../track/TrackModel';
+import { CameraController } from './CameraController';
+import { CarRenderer } from './CarRenderer';
+import { Environment } from './Environment';
+import { TrackRenderer } from './TrackRenderer';
+
+/** Owns the WebGL scene and produces smooth visuals from authoritative state. */
+export class GameRenderer {
+  readonly renderer: THREE.WebGLRenderer;
+  readonly scene = new THREE.Scene();
+  readonly camera: CameraController;
+
+  private canvas: HTMLCanvasElement;
+  private track: TrackModel | null = null;
+  private trackRenderer: TrackRenderer | null = null;
+  private environment: Environment;
+  private carRenderer = new CarRenderer();
+  private smooth = new Map<number, CarVisual>();
+  private time = 0;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    this.camera = new CameraController(window.innerWidth / Math.max(1, window.innerHeight));
+    this.environment = new Environment(this.scene, this.placeholderTrack(), 'day');
+    this.scene.add(this.environment.group);
+    this.scene.add(this.carRenderer.group);
+    this.resize();
+  }
+
+  /** Temporary track used before a map is loaded, so the scene is never empty. */
+  private placeholderTrack(): TrackModel {
+    // Lazy import avoided: construct a minimal valid map inline.
+    return new TrackModel({
+      format: 'slotcar-map', version: 1, id: 'placeholder', name: '', author: '', theme: 'day',
+      width: 8, laneCount: 2, pit: { start: 0.01, end: 0.15 },
+      points: [
+        { x: -60, z: 0 }, { x: 0, z: 0 }, { x: 60, z: 0 }, { x: 60, z: -60 },
+        { x: 0, z: -60 }, { x: -60, z: -60 },
+      ],
+    });
+  }
+
+  loadTrack(track: TrackModel): void {
+    this.track = track;
+    if (this.trackRenderer) {
+      this.trackRenderer.group.removeFromParent();
+      this.trackRenderer.dispose();
+    }
+    this.trackRenderer = new TrackRenderer(track, track.map.theme);
+    this.scene.add(this.trackRenderer.group);
+    this.environment.rebuild(track, track.map.theme);
+    this.camera.setTrack(track);
+    this.smooth.clear();
+  }
+
+  update(dt: number, visuals: CarVisual[], localId: number, mode: CameraMode): void {
+    this.time += dt;
+    this.camera.setMode(mode);
+    const smoothed = this.smoothVisuals(visuals, dt);
+    this.carRenderer.sync(smoothed, localId, this.track!, this.time);
+    const focus = smoothed.find((v) => v.id === localId) ?? smoothed[0];
+    this.camera.update(dt, focus);
+    if (focus) {
+      const pos = focus.deslotted ? focus.world : this.track!.pointAt(focus.s, focus.lateral);
+      this.environment.update(pos);
+    }
+  }
+
+  private smoothVisuals(visuals: CarVisual[], dt: number): CarVisual[] {
+    const alpha = 1 - Math.exp(-13 * dt);
+    const track = this.track;
+    return visuals.map((v) => {
+      const prev = this.smooth.get(v.id);
+      if (!prev || !track) {
+        const copy = { ...v, world: { ...v.world } };
+        this.smooth.set(v.id, copy);
+        return copy;
+      }
+      // Extrapolate along the track between network snapshots, then gently correct.
+      const predicted = prev.deslotted || v.deslotted
+        ? prev.s
+        : track.wrapS(prev.s + prev.speed * dt);
+      const next: CarVisual = {
+        ...v,
+        s: predicted + track.signedDistance(predicted, v.s) * alpha,
+        lateral: prev.lateral + (v.lateral - prev.lateral) * alpha,
+        speed: prev.speed + (v.speed - prev.speed) * alpha,
+        worldAngle: prev.worldAngle + wrapAngle(v.worldAngle - prev.worldAngle) * alpha,
+        world: {
+          x: prev.world.x + (v.world.x - prev.world.x) * alpha,
+          z: prev.world.z + (v.world.z - prev.world.z) * alpha,
+        },
+      };
+      next.s = track.wrapS(next.s);
+      this.smooth.set(v.id, next);
+      return next;
+    });
+  }
+
+  render(): void {
+    this.renderer.render(this.scene, this.camera.camera);
+  }
+
+  resize(): void {
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    this.renderer.setSize(w, h, false);
+    this.camera.resize(w / h);
+  }
+
+  screenToWorld(clientX: number, clientY: number): Vec2 | null {
+    return this.camera.screenToWorld(clientX, clientY, this.canvas.getBoundingClientRect());
+  }
+
+  /** Find the car whose screen-space position is closest to the pointer. */
+  pickCar(clientX: number, clientY: number, visuals: CarVisual[]): number | null {
+    if (!this.track) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    let best: number | null = null;
+    let bestDist = 38;
+    const p = new THREE.Vector3();
+    for (const v of visuals) {
+      const world = v.deslotted ? v.world : this.track.pointAt(v.s, v.lateral);
+      p.set(world.x, 0.6, world.z).project(this.camera.camera);
+      if (p.z > 1) continue;
+      const sx = rect.left + (p.x * 0.5 + 0.5) * rect.width;
+      const sy = rect.top + (-p.y * 0.5 + 0.5) * rect.height;
+      const d = Math.hypot(sx - clientX, sy - clientY);
+      if (d < bestDist) {
+        bestDist = d;
+        best = v.id;
+      }
+    }
+    return best;
+  }
+
+  dispose(): void {
+    this.carRenderer.dispose();
+    this.trackRenderer?.dispose();
+    this.environment.dispose();
+    this.renderer.dispose();
+  }
+}
