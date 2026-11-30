@@ -85,7 +85,7 @@ function nameTexture(name: string, accentHex: number, local: boolean): THREE.Can
   return tex;
 }
 
-function extrudeProfile(pts: [number, number][], width: number, bevel = 0.05): THREE.ExtrudeGeometry {
+export function extrudeProfile(pts: [number, number][], width: number, bevel = 0.05): THREE.ExtrudeGeometry {
   const shape = new THREE.Shape();
   pts.forEach(([x, y], i) => {
     if (i === 0) shape.moveTo(x, y);
@@ -105,6 +105,29 @@ function extrudeProfile(pts: [number, number][], width: number, bevel = 0.05): T
   geo.computeVertexNormals();
   return geo;
 }
+
+/**
+ * Placement of the racing-number decals for each body style. The planes
+ * hover a small fixed distance off the bodywork — like the track's flat
+ * decals — instead of touching it: a decal that intersects the sculpted
+ * body z-fights with the paint and flickers as the car drives. The
+ * tilted styles (0 and 2) pitch the roundel to follow the nose slope so
+ * the gap stays small and even along the whole decal, and the side
+ * numbers sit just proud of each style's widest flank panel.
+ */
+export const NUMBER_DECALS: Record<number, {
+  /** Nose/roof roundel: centre x, height y, pitch in radians (+ dips the
+   * nose-ward edge down) and edge length. */
+  top: { x: number; y: number; tilt: number; size: number };
+  /** Flank numbers: centre x/y and |z| just clear of the body side.
+   * Null for the open-wheeler, whose flanks are bare wheels. */
+  side: { x: number; y: number; z: number; size: number } | null;
+}> = {
+  0: { top: { x: 0.70, y: 0.67, tilt: 0.186, size: 0.68 }, side: null },
+  1: { top: { x: -0.20, y: 1.135, tilt: 0, size: 0.68 }, side: { x: -0.08, y: 0.51, z: 0.70, size: 0.42 } },
+  2: { top: { x: 0.85, y: 0.65, tilt: 0.113, size: 0.54 }, side: { x: 0.05, y: 0.42, z: 0.72, size: 0.42 } },
+  3: { top: { x: -0.18, y: 1.17, tilt: 0, size: 0.68 }, side: { x: 0.05, y: 0.48, z: 0.71, size: 0.42 } },
+};
 
 /** Instantiates and positions detailed 3D slot cars with sculpted bodies and details. */
 export class CarRenderer {
@@ -194,9 +217,6 @@ export class CarRenderer {
     addMesh(exhaustGeo, [-1.36, 0.32, 0.24], chromeMat);
     addMesh(exhaustGeo.clone(), [-1.36, 0.32, -0.24], chromeMat);
 
-    let numberY = 0.84;
-    let numberX = 0.12;
-
     if (style === 0) {
       // Style 0: Formula Open-Wheeler — sleek tapered nose, sidepods, airbox & halo
       const monocoque = extrudeProfile([
@@ -238,9 +258,6 @@ export class CarRenderer {
       addBox([0.58, 0.04, 0.04], [-0.08, 0.85, 0.2], carbonMat);
       addBox([0.58, 0.04, 0.04], [-0.08, 0.85, -0.2], carbonMat);
       addBox([0.05, 0.22, 0.04], [0.22, 0.74, 0], carbonMat);
-
-      numberY = 0.62;
-      numberX = 0.58;
     } else if (style === 1) {
       // Style 1: Le Mans GT3 Coupe — sculpted fastback, flared arches & swan-neck wing
       const body = extrudeProfile([
@@ -269,9 +286,6 @@ export class CarRenderer {
       addBox([0.36, 0.05, 1.42], [-1.24, 1.16, 0], carbonMat);
       addBox([0.44, 0.24, 0.04], [-1.24, 1.12, 0.71], bodyDarkMat);
       addBox([0.44, 0.24, 0.04], [-1.24, 1.12, -0.71], bodyDarkMat);
-
-      numberY = 1.11;
-      numberX = -0.2;
     } else if (style === 2) {
       // Style 2: LMP Prototype — low wide fenders, dorsal shark fin & bubble canopy
       const deck = extrudeProfile([
@@ -308,9 +322,6 @@ export class CarRenderer {
       addBox([0.36, 0.05, 1.44], [-1.28, 1.06, 0], carbonMat);
       addBox([0.46, 0.48, 0.04], [-1.26, 0.86, 0.72], bodyMat);
       addBox([0.46, 0.48, 0.04], [-1.26, 0.86, -0.72], bodyMat);
-
-      numberY = 0.61;
-      numberX = 0.85;
     } else {
       // Style 3: Vintage Muscle Stock Car — aggressive long hood, supercharger & ducktail
       const body = extrudeProfile([
@@ -338,9 +349,6 @@ export class CarRenderer {
       addBox([0.12, 0.16, 1.4], [1.38, 0.36, 0], chromeMat);
       addBox([0.12, 0.16, 1.4], [-1.36, 0.36, 0], chromeMat);
       addBox([0.18, 0.2, 1.32], [-1.3, 0.78, 0], carbonMat);
-
-      numberY = 1.14;
-      numberX = -0.18;
     }
 
     // Front splitter & racing stripe across the hood/roof.
@@ -360,22 +368,27 @@ export class CarRenderer {
     const visorGeo = new THREE.BoxGeometry(0.18, 0.1, 0.32);
     addMesh(visorGeo, [-0.05, helmet.position.y + 0.02, 0], carbonMat);
 
-    // Top racing roundel number + side number decals
+    // Top racing roundel number + side number decals, hovering just clear
+    // of the bodywork so they can never clip into it and z-fight.
+    const decal = NUMBER_DECALS[style] ?? NUMBER_DECALS[0];
     const numberTex = numberTexture(colorIndex % CAR_COLORS.length, color);
-    const numberGeo = new THREE.PlaneGeometry(0.68, 0.68);
+    const numberGeo = new THREE.PlaneGeometry(decal.top.size, decal.top.size);
     const numberMat = new THREE.MeshBasicMaterial({ map: numberTex, transparent: true, depthWrite: false });
     const topNumber = new THREE.Mesh(numberGeo, numberMat);
     topNumber.rotation.x = -Math.PI / 2;
+    // Pitch the roundel with the nose slope (styles 0 and 2) so the gap to
+    // the sloped surface stays small along the whole decal.
+    topNumber.rotation.y = decal.top.tilt;
     topNumber.rotation.z = -Math.PI / 2;
-    topNumber.position.set(numberX, numberY, 0);
+    topNumber.position.set(decal.top.x, decal.top.y, 0);
     group.add(topNumber);
     disposables.push(numberGeo, numberMat, numberTex);
 
-    if (style !== 0) {
+    if (decal.side) {
       for (const side of [-1, 1]) {
-        const sideGeo = new THREE.PlaneGeometry(0.48, 0.48);
+        const sideGeo = new THREE.PlaneGeometry(decal.side.size, decal.side.size);
         const sideNum = new THREE.Mesh(sideGeo, numberMat);
-        sideNum.position.set(0.05, 0.48, side * 0.69);
+        sideNum.position.set(decal.side.x, decal.side.y, side * decal.side.z);
         if (side < 0) sideNum.rotation.y = Math.PI;
         group.add(sideNum);
         disposables.push(sideGeo);
