@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { CAR_COLORS } from '../core/types';
+import { CAR_COLORS, clamp } from '../core/types';
 import type { CarVisual, Vec2 } from '../core/types';
+import { PHYSICS } from '../physics/CarPhysics';
 import type { TrackModel } from '../track/TrackModel';
 
 interface CarObject {
@@ -565,9 +566,13 @@ export class CarRenderer {
       const y = visual.deslotted ? (visual.worldY ?? 0) : (sample?.y ?? 0);
       obj.group.position.set(pos.x, y + 0.08, pos.z);
 
-      // Subtle yaw slip angle when sliding through corners
+      // Oversteer slip: the tail steps out, so the nose points INTO the
+      // corner (heading +sign(k)·angle from the tangent — rotation.y is the
+      // negated heading, hence the minus). The angle grows with speed like a
+      // real slot car pivoting on its guide pin at racing pace.
       const slipYaw = !visual.deslotted && sample
-        ? Math.sign(sample.curvature) * visual.slide * 0.22
+        ? -Math.sign(sample.curvature) * visual.slide
+          * (0.1 + 0.22 * clamp(visual.speed / PHYSICS.maxSpeed, 0, 1))
         : 0;
       obj.group.rotation.y = -angle + slipYaw;
       obj.group.rotation.z = visual.deslotted

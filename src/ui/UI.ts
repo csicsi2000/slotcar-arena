@@ -583,7 +583,7 @@ export class UI {
     const pit = $('hud-pit');
     pit.textContent = data.pitTimer > 0
       ? `PIT STOP — ${data.pitTimer.toFixed(1)}s`
-      : data.pitRequest ? 'BOX THIS LAP — stay in the outer lane'
+      : data.pitRequest ? 'BOX THIS LAP — hold lane change at the pit line'
         : data.inPit ? 'BOX LANE — speed limited'
           : needsPit ? 'BOX, BOX — hold lane change at the pit line' : '';
     pit.classList.toggle('urgent', needsPit);
@@ -737,7 +737,7 @@ export class UI {
           <tr><td>Throttle (analog)</td><td>Throttle lever, hold left mouse, W / ↑</td><td>Right trigger (RT / R2)</td></tr>
           <tr><td>Brake (optional)</td><td>Right mouse, S / ↓</td><td>Left trigger (LT / L2)</td></tr>
           <tr><td>Lane change / enter box (hold)</td><td>Space, F, or the LANE CHANGE button</td><td>A / Cross, or RB / R1</td></tr>
-          <tr><td>Enter box lane</td><td>Hold lane change at the painted pit-entry line from the outer lane</td><td>A / Cross or RB / R1 at the pit line</td></tr>
+          <tr><td>Enter box lane</td><td>Hold lane change at the painted pit-entry line — any lane works</td><td>A / Cross or RB / R1 at the pit line</td></tr>
           <tr><td>Follow view (toggle)</td><td>C or the FOLLOW VIEW / CAMERA button</td><td>Y / Triangle</td></tr>
           <tr><td>Zoom / pan camera</td><td>Mouse wheel, + / − keys, pinch or ZOOM buttons; middle-mouse drag to pan</td><td>—</td></tr>
           <tr><td>Reslot / recover</td><td>R or the red RESLOT button; you can also drag the car back</td><td>—</td></tr>
@@ -745,7 +745,7 @@ export class UI {
           <tr><td>Touch screens</td><td>Big pedal and LANE CHANGE button (also the box) · CAMERA · drag a deslotted car</td><td>Two-finger drag = pan overview, pinch = zoom in overview or follow view</td></tr>
         </tbody>
       </table>
-      <p class="hint">Hold the lane-change button: the car switches at the next lane-change point, where a slot branch line crosses between the lanes — a single branch switches one way, a crossed pair switches both ways. The box lane is just another lane: hold the same button at the painted pit-entry line from the outer lane and the branch takes you into the box, even beside another car. It merges back automatically at the end. Cars in the same lane cannot pass each other.</p>
+      <p class="hint">Hold the lane-change button: the car switches at the next lane-change point, where a slot branch line crosses between the lanes — a single branch switches one way, a crossed pair switches both ways. The box lane is just another lane: hold the same button at the painted pit-entry line and the branch takes you into the box — from any lane, even beside another car. It merges back automatically at the end. Cars in the same lane cannot pass each other.</p>
       <p class="hint">Watch the FUEL and TYRES cards on the left — when either runs low a large BOX, BOX! warning appears in the middle of the screen. On a phone or tablet, keep the device in landscape — the portrait view is locked. Press the on-screen pedal and slide up for analog throttle and hold LANE CHANGE at the markers (including the pit-entry line). If you come off, just tap the red RESLOT button. Two fingers pan and pinch to zoom, or tap the on-screen ZOOM + / − buttons.</p>
       <div class="modal-actions"><button class="btn primary" data-modal="close">Got it</button></div>
       <div class="hint" style="margin-top:10px">${gamepadConnected ? '🎮 Controller detected.' : 'No controller detected — connect a gamepad and press a button to enable it.'}</div>`);

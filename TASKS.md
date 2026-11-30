@@ -13,6 +13,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Make deslotting on a bridge look like the car falls off the track.
 - [x] Fix the curvature jitter on the default circuits that deslotted cars on flat track; smoothing now works in metres, not samples.
 - [x] Make deslotting more forgiving: brief grip spikes are forgiven, slide recovers faster, and contact penalties cool off instead of sticking for the rest of the race.
+- [x] Make the car slide the correct way in corners — tail out, nose into the turn — with the slip angle growing with speed like a real slot car.
 
 ## Lane switching
 
@@ -27,6 +28,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Add a dedicated safety-car pit lane that the player cannot enter; the safety car should deploy from it and be faster.
 - [x] Make the safety car an optional feature — automatic reslotting is already enough of a penalty for a deslotting player.
 - [x] Enter the box with the lane-change control at the pit entry line — remove the extra pit button/key.
+- [x] Let players enter the box whenever they want: any road lane works and traffic never locks the door.
 
 ## Tracks
 

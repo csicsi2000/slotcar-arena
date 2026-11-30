@@ -97,15 +97,38 @@ describe('box / pit lane', () => {
     expect(track.forwardDistance(track.pitEntryS, car.s)).toBeLessThan(1);
   });
 
-  it('misses the pit entry from the inner lane', () => {
+  it('enters the box from the inner lane too', () => {
     const track = makeTrack();
-    const car = createCar(0, 'P1', 0, track, track.wrapS(track.pitEntryS - 4), 0);
+    const car = createCar(0, 'P1', 0, track, track.wrapS(track.pitEntryS - 6), 0);
     car.speed = 10;
-    car.pitRequest = true;
     const ctx = makeCtx(track, [car]);
-    for (let i = 0; i < 40; i++) stepCar(car, input({ throttle: 0.3 }), 0.02, ctx);
-    expect(car.inPit).toBe(false);
-    expect(car.pitRequest).toBe(false);
+    let entered = false;
+    for (let i = 0; i < 80 && !entered; i++) {
+      stepCar(car, input({ laneChangeHeld: true, throttle: 0.3 }), 0.02, ctx);
+      entered = car.targetLane === track.pitLane;
+    }
+    expect(entered).toBe(true);
+    expect(car.inPit).toBe(true);
+    // The branch still starts exactly at the painted line.
+    expect(track.forwardDistance(track.pitEntryS, car.s)).toBeLessThan(1);
+  });
+
+  it('is never locked out of the box by a car already in the pit lane', () => {
+    const track = makeTrack();
+    const car = createCar(0, 'P1', 0, track, track.wrapS(track.pitEntryS - 6), 0);
+    car.speed = 10;
+    // A rival in the box lane right by the mouth must not block the door.
+    const rival = createCar(1, 'P2', 1, track, track.wrapS(track.pitEntryS + 2), track.pitLane);
+    rival.speed = 8;
+    const ctx = makeCtx(track, [car, rival]);
+    let entered = false;
+    for (let i = 0; i < 80 && !entered; i++) {
+      stepCar(car, input({ laneChangeHeld: true, throttle: 0.3 }), 0.02, ctx);
+      stepCar(rival, input({ throttle: 0.4 }), 0.02, ctx);
+      entered = car.targetLane === track.pitLane;
+    }
+    expect(entered).toBe(true);
+    expect(car.inPit).toBe(true);
   });
 
   it('merges back into the outer road lane automatically at the end', () => {

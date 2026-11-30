@@ -94,14 +94,13 @@ export class AIDriver {
     }
     input.laneChangeHeld = this.wishTimer > 0;
 
-    // Pit strategy: box for fuel or tyres when approaching the pit entry,
-    // moving to the outer lane in time to take the pit-lane branch.
+    // Pit strategy: box for fuel or tyres when approaching the pit entry.
+    // The box can be taken from any lane now, so arming the request is all
+    // that is needed.
     const needsService = car.fuel < 0.3 || car.wear > 0.65;
     const toEntry = track.forwardDistance(car.s, track.pitEntryS);
     if (needsService && !car.inPit && toEntry < 260) {
       if (!car.pitRequest) input.pitToggle = true;
-      // Only change lanes to get to the outer lane; stay there once in it.
-      input.laneChangeHeld = car.lane !== track.roadEdgeLane;
     }
     return input;
   }

@@ -548,6 +548,16 @@ export class TrackRenderer {
       standardMaterial(true),
     ));
     this.addGroove(track, start, total, groove, 0.04);
+    // The box can be taken from any road lane: the outer-lane groove above is
+    // the classic line, and every inner lane gets its own painted branch that
+    // cuts across to the same pit mouth.
+    for (let lane = 0; lane < track.roadEdgeLane; lane++) {
+      const fromLat = track.laneOffset(lane);
+      this.addGroove(track, start, PIT_BRANCH_LENGTH, (s) => {
+        const into = track.forwardDistance(track.pitEntryS, s);
+        return fromLat + (pitLat - fromLat) * branchProfile(into / PIT_BRANCH_LENGTH);
+      }, 0.04);
+    }
 
     // Solid white pit-entry / pit-exit line, inside of the box-lane car path.
     const lead = 9;

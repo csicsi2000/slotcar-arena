@@ -172,9 +172,11 @@ function startLaneChange(
   targetLane: number,
   ctx: PhysicsContext,
   branchStartS?: number,
+  /** Skip the occupancy check — the box lane always lets cars in. */
+  force = false,
 ): boolean {
   if (targetLane === car.lane || car.laneT > 0.02) return false;
-  if (laneOccupied(car, targetLane, ctx)) return false;
+  if (!force && laneOccupied(car, targetLane, ctx)) return false;
   const track = ctx.track;
   car.targetLane = targetLane;
   // The branch starts exactly at the marker; a car that crossed it part-way
@@ -314,20 +316,18 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   const wasChanging = car.laneT > 0;
 
   // Pit entry uses the same control as a lane change: hold (or briefly tap)
-  // lane change at the painted line while in the outer lane and the branch
-  // leads into the box instead of the adjacent road lane. The AI's pitToggle
-  // request is honoured here too.
+  // lane change at the painted line and the branch leads into the box instead
+  // of the adjacent road lane — from any road lane, and never blocked by
+  // traffic: the box is speed-capped and cars in the same lane cannot pass
+  // each other, so a busy pit simply queues. The AI's pitToggle request is
+  // honoured here too.
   const wantsBox = car.laneWish > 0 || car.pitRequest;
-  if (wantsBox && car.laneT <= 0 && ctx.canDrive && !car.finished && ds > 0) {
-    const entry = track.pitEntryS;
-    if (track.forwardDistance(oldS, entry) < ds) {
-      if (car.lane === edge && startLaneChange(car, pit, ctx, entry)) {
-        car.pitRequest = false;
-        car.serviced = false;
-      } else if (car.lane !== edge && car.pitRequest) {
-        car.pitRequest = false;
-        ctx.emit(`${car.name} missed the pit entry — use the outer lane`, 'warn');
-      }
+  if (wantsBox && car.laneT <= 0 && ctx.canDrive && !car.finished && ds > 0
+      && !track.isPitLane(car.lane)) {
+    if (track.forwardDistance(oldS, track.pitEntryS) < ds
+        && startLaneChange(car, pit, ctx, track.pitEntryS, true)) {
+      car.pitRequest = false;
+      car.serviced = false;
     }
   }
 
