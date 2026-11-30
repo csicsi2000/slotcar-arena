@@ -25,8 +25,8 @@ Then open the URL Vite prints (usually `http://localhost:5173`). Build with `npm
 | --- | --- | --- |
 | Throttle (analog) | Drag the **throttle lever** up, hold **left mouse**, or hold **W / ↑** | **Right trigger (RT / R2)** — fully analog |
 | Brake (optional) | Right mouse or **S / ↓** | **Left trigger (LT / L2)** |
-| Lane change (hold) | **Space**, **F**, or the **LANE CHANGE** button | **A / Cross** or **RB / R1** |
-| Enter / leave the box (pit) lane | **P**, or hold lane change at chevrons inside the pit zone | **B / Circle** |
+| Lane change / enter box (hold) | **Space**, **F**, or the **LANE CHANGE** button | **A / Cross** or **RB / R1** |
+| Enter the box (pit) lane | Hold lane change at the painted pit-entry line from the outer lane — there is no separate pit button | Same lane-change button at the pit line |
 | Follow view (toggle) | **C** or the **FOLLOW VIEW / VIEW** button | **Y / Triangle** |
 | Zoom / pan | Mouse wheel, pinch, on-screen **ZOOM + / −** (also zooms the follow view), middle-mouse drag to pan | — |
 | Reslot a deslotted car | **R** or the red **RESLOT** button; dragging it back still works | — |
@@ -36,11 +36,13 @@ There is always a compact **Controls** card on screen while driving, and a full 
 
 ### Mobile / tablets
 
-Touch devices automatically get a **landscape touch layout**: a large analog throttle pedal (press and slide up), a big hold-to-change **LANE CHANGE** button, a **FOLLOW VIEW** toggle that zooms onto your car, **BOX / PIT**, **MENU** and a red **RESLOT** button that appears when you come off. In portrait, a rotation prompt locks the game until the device is turned sideways — there is simply not enough room otherwise. Use two fingers on the track view to pan and pinch to zoom — this works in the follow view too — or tap the on-screen **ZOOM + / −** buttons. You can preview the touch layout on a desktop by opening the game with `?mobile=1` (the rotation lock only applies to real touch devices).
+Touch devices automatically get a **landscape touch layout**: a large analog throttle pedal (press and slide up), a big hold-to-change **LANE CHANGE** button (also used to enter the box), a **FOLLOW VIEW** toggle, **MENU** and a red **RESLOT** button that appears when you come off. In portrait, a rotation prompt locks the game until the device is turned sideways — there is simply not enough room otherwise. Use two fingers on the track view to pan and pinch to zoom — this works in the follow view too — or tap the on-screen **ZOOM + / −** buttons. You can preview the touch layout on a desktop by opening the game with `?mobile=1` (the rotation lock only applies to real touch devices).
 
 Every built-in circuit has **two parallel lanes** and several lane-change points. Cyan chevrons allow switching either way; amber chevrons are one-way. Silver slot rails, dashed lane dividers, bright chevrons, glowing edge posts and a "next change" HUD readout make upcoming switches easy to see — even in the zoomed follow view. A car cannot switch into a lane already occupied at that point, and **cars in the same lane can never pass each other** — the trailing car is held back and matches the leader's speed.
 
-The **box lane** is modelled as a real extra lane: hold lane change at a marker in the pit zone (or press **P** / **B**) to enter it smoothly, even with a car alongside you in the adjacent road lane. It is limited to pit speed and services your tyres; at the end it **merges back into the outer lane automatically**, queueing if that lane is occupied.
+The **box lane** is modelled as a real extra lane: hold lane change at the painted pit-entry line from the outer lane to enter it smoothly, just like any other lane-change branch — even with a car alongside you in the adjacent road lane. It is limited to pit speed and refuels/changes tyres; at the end it **merges back into the outer lane automatically**, queueing if that lane is occupied. Big **FUEL** and **TYRES** cards with icons stay on screen, and a flashing **BOX, BOX!** warning appears in the middle of the display when you need to stop.
+
+The camera starts in **follow view** behind your car; press **C** / **Y** or the view button to switch to the tabletop overview.
 
 ### Physics
 

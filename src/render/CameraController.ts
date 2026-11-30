@@ -6,7 +6,7 @@ import type { TrackModel } from '../track/TrackModel';
 /** Tabletop overview plus a genuinely close follow camera that tracks your car. */
 export class CameraController {
   readonly camera: THREE.PerspectiveCamera;
-  mode: CameraMode = 'overview';
+  mode: CameraMode = 'follow';
 
   private track: TrackModel | null = null;
   private center = new THREE.Vector3();
@@ -103,7 +103,7 @@ export class CameraController {
       const angle = focus.deslotted ? focus.worldAngle : this.track.headingAt(focus.s);
       const fx = Math.cos(angle);
       const fz = Math.sin(angle);
-      const ground = sample?.y ?? 0;
+      const ground = focus.deslotted ? (focus.worldY ?? 0) : (sample?.y ?? 0);
       const behind = 9.5 * this.followZoom;
       const height = 4.8 * this.followZoom;
       desired = new THREE.Vector3(pos.x - fx * behind, ground + height, pos.z - fz * behind);

@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { CameraController } from '../src/render/CameraController';
 
-describe('CameraController zoom', () => {
+describe('CameraController', () => {
+  it('starts in follow mode', () => {
+    expect(new CameraController(1.6).mode).toBe('follow');
+  });
+
   it('zooms the overview and the follow camera independently', () => {
     const cam = new CameraController(1.6);
+    cam.setMode('overview');
     const initial = cam.zoomLevel;
     cam.zoomByScale(1.25); // spread fingers / "+"
     expect(cam.zoomLevel).toBeLessThan(initial);

@@ -46,7 +46,7 @@ export class Game {
   private touchPoints = new Map<number, { x: number; y: number }>();
   private gesture: { dist: number; mx: number; my: number } | null = null;
   private dragWorld: Vec2 | null = null;
-  private cameraMode: CameraMode = 'overview';
+  private cameraMode: CameraMode = 'follow';
 
   private menuOpen = true;
   private resultShown = false;
@@ -174,6 +174,7 @@ export class Game {
       local ? this.localInput().throttle : 0,
       local?.slide ?? 0,
       this.snapshot?.safety.active ?? false,
+      local?.gripLoad ?? 0,
     );
 
     if (this.snapshot) {
@@ -190,7 +191,7 @@ export class Game {
 
   private localInputOneShot: CarInput = emptyInput();
 
-  /** Standard gamepad: RT/LT analog pedals, A or RB lane change, B pit, Y camera. */
+  /** Standard gamepad: RT/LT analog pedals, A or RB lane change (also the box), Y camera. */
   private pollGamepad(active: boolean): void {
     const pads = typeof navigator !== 'undefined' && navigator.getGamepads
       ? navigator.getGamepads() : null;
@@ -213,7 +214,6 @@ export class Game {
       connected: true,
     };
     if (active) {
-      if (pressed(1) && !this.gamepadPrev.has(1)) this.requestPit();
       if (pressed(3) && !this.gamepadPrev.has(3)) this.toggleCamera();
       if (pressed(9) && !this.gamepadPrev.has(9)) this.openMenu();
     }
@@ -455,7 +455,6 @@ export class Game {
       if (key === 'c') this.toggleCamera();
       if (key === 'r') this.reslot();
       if (key === 'escape') this.handleAction('open-menu');
-      if (key === 'p') this.requestPit();
       if (key === '+' || key === '=') this.renderer.camera.zoomByScale(1.25);
       if (key === '-' || key === '_') this.renderer.camera.zoomByScale(0.8);
     });
@@ -474,11 +473,6 @@ export class Game {
 
   private toggleCamera(): void {
     this.cameraMode = this.cameraMode === 'overview' ? 'follow' : 'overview';
-  }
-
-  private requestPit(): void {
-    if (this.role === 'guest') this.p2p?.sendToHost({ type: 'pit', seq: ++this.seq });
-    else this.localInputOneShot.pitToggle = true;
   }
 
   /** One-tap reslot: snap the deslotted car to the nearest rail with a penalty. */
@@ -717,9 +711,6 @@ export class Game {
         return;
       case 'controls':
         this.ui.showControls(this.gamepad.connected);
-        return;
-      case 'pit':
-        this.requestPit();
         return;
       case 'laptimes':
         if (this.snapshot) this.ui.showLapTimes(this.snapshot.cars, this.localId);

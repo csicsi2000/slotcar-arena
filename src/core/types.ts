@@ -77,7 +77,8 @@ export interface CarInput {
   /** Hold to switch lanes at the next lane-change point (Carrera style).
    * Works for the pit ("box") lane too — it is just another lane. */
   laneChangeHeld: boolean;
-  /** One-shot pit toggle request. */
+  /** Internal/AI pit request. Human players enter the box with laneChangeHeld
+   * at the painted pit-entry line — there is no separate pit control. */
   pitToggle: boolean;
   /** World position of the pointer while recovering a deslotted car. */
   recoverAt: Vec2 | null;
@@ -125,6 +126,11 @@ export interface CarState {
   /** Free 2D state while deslotted. */
   world: Vec2;
   worldVel: Vec2;
+  /** Height above the table while deslotted — a car falling off a bridge
+   * keeps its elevation until gravity brings it down to the table. */
+  worldY: number;
+  worldVelY: number;
+  falling: boolean;
   worldAngle: number;
   spin: number;
   lap: number;
@@ -153,7 +159,7 @@ export interface CarState {
   offCount: number;
   /** 0..1 fuel left in the tank. An empty tank limits power. */
   fuel: number;
-  /** Armed by the pit button: the car turns into the box lane at the pit entry. */
+  /** Armed at the pit-entry line by a lane-change press (or by an AI pit call). */
   pitRequest: boolean;
   /** Seconds of pit service left while stationary in the box. */
   pitTimer: number;
@@ -173,7 +179,11 @@ export interface CarVisual {
   inPit: boolean;
   deslotted: boolean;
   world: Vec2;
+  worldY: number;
+  falling: boolean;
   worldAngle: number;
+  /** Normalised grip demand / available grip (1 = at the deslot threshold). */
+  gripLoad: number;
   lane: number;
   lap: number;
   position: number;
@@ -263,6 +273,10 @@ export type Difficulty = 'easy' | 'medium' | 'hard';
 export interface LocalInputState extends CarInput {
   cameraMode: CameraMode;
 }
+
+/** Base magnet-downforce grip in g. Shared by the physics model, the HUD
+ * corner warnings and the AI so re-tuning one cannot desync the others. */
+export const BASE_GRIP = 5.3;
 
 export const CAR_COLORS = [
   0xff3b5c, 0x3ba7ff, 0xffd23b, 0x4ee36a, 0xb46bff, 0xff8a3b, 0x00d8c8, 0xff5fb0,

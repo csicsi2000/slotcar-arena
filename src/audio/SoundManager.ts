@@ -1,5 +1,20 @@
 /** Fully synthesised audio — no external sound files or network requests. */
+import { clamp, smoothstep } from '../core/types';
 import { PHYSICS } from '../physics/CarPhysics';
+
+/**
+ * How loud the tyres should squeal, 0..1. The squeal no longer waits for an
+ * actual slide: it starts building as soon as the corner uses ~60% of the
+ * available grip, so the player hears the car approaching its limit before it
+ * deslots. `gripLoad` is demand / available grip (1 = the slide threshold).
+ */
+export function skidIntensity(slide: number, gripLoad: number, speed: number): number {
+  if (speed < 5) return 0;
+  const speedFade = clamp(speed / 12, 0, 1);
+  const strain = smoothstep((gripLoad - 0.58) / 0.37);
+  const slip = clamp(slide, 0, 1);
+  return Math.min(1, Math.max(slip, strain * 0.9)) * speedFade;
+}
 
 export class SoundManager {
   enabled = true;
@@ -8,7 +23,12 @@ export class SoundManager {
   private engineGain?: GainNode;
   private engineOsc?: OscillatorNode;
   private engineFilter?: BiquadFilterNode;
+  private engineSub?: OscillatorNode;
+  private subGain?: GainNode;
+  private engineWhine?: OscillatorNode;
+  private whineGain?: GainNode;
   private squealGain?: GainNode;
+  private squealFilter?: BiquadFilterNode;
   private sirenGain?: GainNode;
   private sirenOsc?: OscillatorNode;
   private noiseBuffer?: AudioBuffer;
@@ -27,22 +47,50 @@ export class SoundManager {
       master.connect(ctx.destination);
       this.master = master;
 
-      // Engine: sawtooth through a low-pass filter, pitch tracks speed.
-      const engineOsc = ctx.createOscillator();
-      engineOsc.type = 'sawtooth';
-      engineOsc.frequency.value = 70;
+      // A single sawtooth buzzed like a lawnmower. Layer a square sub-octave
+      // for low-end punch, a resonant low-pass for the "electric motor" body,
+      // and a quiet high whine that rises with revs like a slot-car motor.
       const engineFilter = ctx.createBiquadFilter();
       engineFilter.type = 'lowpass';
       engineFilter.frequency.value = 800;
+      engineFilter.Q.value = 3.2;
+
+      const engineOsc = ctx.createOscillator();
+      engineOsc.type = 'sawtooth';
+      engineOsc.frequency.value = 70;
       const engineGain = ctx.createGain();
       engineGain.gain.value = 0;
-      engineOsc.connect(engineFilter).connect(engineGain).connect(master);
+      engineOsc.connect(engineFilter);
+      engineFilter.connect(engineGain);
+      engineGain.connect(master);
+
+      const engineSub = ctx.createOscillator();
+      engineSub.type = 'square';
+      engineSub.frequency.value = 35;
+      const subGain = ctx.createGain();
+      subGain.gain.value = 0;
+      engineSub.connect(subGain).connect(engineFilter);
+
+      const engineWhine = ctx.createOscillator();
+      engineWhine.type = 'sine';
+      engineWhine.frequency.value = 200;
+      const whineGain = ctx.createGain();
+      whineGain.gain.value = 0;
+      engineWhine.connect(whineGain).connect(master);
+
       engineOsc.start();
+      engineSub.start();
+      engineWhine.start();
       this.engineOsc = engineOsc;
       this.engineFilter = engineFilter;
       this.engineGain = engineGain;
+      this.engineSub = engineSub;
+      this.subGain = subGain;
+      this.engineWhine = engineWhine;
+      this.whineGain = whineGain;
 
-      // Tyre squeal: filtered looping white noise.
+      // Tyre squeal: filtered looping white noise. Its centre frequency rises
+      // with grip load so the strain reads as a rising, scrubby scream.
       const buffer = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
       const data = buffer.getChannelData(0);
       for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
@@ -59,6 +107,7 @@ export class SoundManager {
       squealSource.connect(squealFilter).connect(squealGain).connect(master);
       squealSource.start();
       this.squealGain = squealGain;
+      this.squealFilter = squealFilter;
 
       // Safety-car siren.
       const sirenOsc = ctx.createOscillator();
@@ -82,18 +131,32 @@ export class SoundManager {
     }
   }
 
-  update(speed: number, throttle: number, slide: number, safetyActive: boolean): void {
+  /** `gripLoad` is demand / available grip — passed in by the game each frame. */
+  update(speed: number, throttle: number, slide: number, safetyActive: boolean, gripLoad = 0): void {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running') return;
     const t = ctx.currentTime;
+    const speedFrac = clamp(speed / PHYSICS.maxSpeed, 0, 1);
+    const revs = 52 + speed * 5.9 + throttle * 20;
+
     if (this.engineOsc && this.engineGain && this.engineFilter) {
-      this.engineOsc.frequency.setTargetAtTime(62 + speed * 5.6 + throttle * 24, t, 0.08);
-      this.engineFilter.frequency.setTargetAtTime(560 + speed * 24, t, 0.1);
-      this.engineGain.gain.setTargetAtTime(0.035 + throttle * 0.075 + Math.min(speed / PHYSICS.maxSpeed, 1) * 0.025, t, 0.08);
+      this.engineOsc.frequency.setTargetAtTime(revs, t, 0.07);
+      this.engineFilter.frequency.setTargetAtTime(380 + speed * 30 + throttle * 260, t, 0.09);
+      this.engineGain.gain.setTargetAtTime(0.045 + throttle * 0.085 + speedFrac * 0.03, t, 0.08);
     }
-    if (this.squealGain) {
-      this.squealGain.gain.setTargetAtTime(Math.min(0.16, slide * 0.18), t, 0.05);
+    if (this.engineSub && this.subGain) {
+      this.engineSub.frequency.setTargetAtTime(revs * 0.5, t, 0.07);
+      this.subGain.gain.setTargetAtTime(0.014 + throttle * 0.024, t, 0.08);
     }
+    if (this.engineWhine && this.whineGain) {
+      this.engineWhine.frequency.setTargetAtTime(revs * 2.4 + 120, t, 0.06);
+      this.whineGain.gain.setTargetAtTime((0.004 + throttle * 0.012) * (0.3 + speedFrac * 0.7), t, 0.08);
+    }
+
+    const squeal = skidIntensity(slide, gripLoad, speed);
+    if (this.squealGain) this.squealGain.gain.setTargetAtTime(Math.min(0.2, squeal * 0.17), t, 0.04);
+    if (this.squealFilter) this.squealFilter.frequency.setTargetAtTime(1400 + squeal * 900, t, 0.06);
+
     if (this.sirenOsc && this.sirenGain) {
       this.sirenOsc.frequency.setTargetAtTime(safetyActive ? 700 + Math.sin(t * 9) * 230 : 700, t, 0.02);
       this.sirenGain.gain.setTargetAtTime(safetyActive ? 0.10 : 0, t, 0.1);
@@ -118,6 +181,17 @@ export class SoundManager {
       source.connect(filter).connect(gain).connect(this.master!);
       source.start(now);
       source.stop(now + 0.42);
+      // Low thud under the noise so a deslot feels like a physical impact.
+      const thud = ctx.createOscillator();
+      thud.type = 'sine';
+      thud.frequency.setValueAtTime(150, now);
+      thud.frequency.exponentialRampToValueAtTime(48, now + 0.22);
+      const thudGain = ctx.createGain();
+      thudGain.gain.setValueAtTime(0.32, now);
+      thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+      thud.connect(thudGain).connect(this.master!);
+      thud.start(now);
+      thud.stop(now + 0.28);
       return;
     }
 

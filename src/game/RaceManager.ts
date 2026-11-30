@@ -9,7 +9,8 @@ const SAFETY_PACE = 26;
 const SAFETY_RUN = 38;
 import { branchProfile, PIT_BRANCH_LENGTH, type TrackModel } from '../track/TrackModel';
 import {
-  createCar, nearestTrackPosition, penaltyTime, recoverDeslotted, resolveCarContacts, stepCar,
+  createCar, gripAvailable, gripDemand, nearestTrackPosition, penaltyTime, recoverDeslotted,
+  resolveCarContacts, stepCar,
   type PhysicsContext,
 } from '../physics/CarPhysics';
 import type { Vec2 } from '../core/types';
@@ -443,7 +444,10 @@ export class RaceManager {
       inPit: car.inPit,
       deslotted: car.deslotted,
       world: { ...car.world },
+      worldY: car.worldY,
+      falling: car.falling,
       worldAngle: car.worldAngle,
+      gripLoad: car.deslotted ? 0 : gripDemand(this.track, car) / Math.max(0.001, gripAvailable(car)),
       lane: car.lane,
       lap: car.lap,
       position: car.position,

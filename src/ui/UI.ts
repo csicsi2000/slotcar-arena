@@ -130,7 +130,7 @@ export class UI {
         </div>
         <div class="hud-top-right">
           <div class="hud-chip"><div class="small">Network</div><div class="big" id="hud-net" style="font-size:14px">Offline</div></div>
-          <button class="btn small" data-hud="camera">View: Overview</button>
+          <button class="btn small" data-hud="camera">View: Follow</button>
           <button class="btn small danger reslot-button" data-hud="reslot" style="display:none">Reslot (R)</button>
           <button class="btn small" data-hud="safety">Safety Car</button>
           <button class="btn small" data-hud="practice">Practice</button>
@@ -147,10 +147,10 @@ export class UI {
         <div class="controls-card" id="hud-controls-card">
           <button class="btn small ghost" data-hud="controls">Controls ?</button>
           <div class="ctrl-line"><span>Throttle</span><b id="ctrl-throttle">Lever / W / RT</b></div>
-          <div class="ctrl-line"><span>Lane change</span><b id="ctrl-lane">Space / F / A</b></div>
+          <div class="ctrl-line"><span>Lane change / box</span><b id="ctrl-lane">Space / F / A</b></div>
           <div class="ctrl-line"><span>Brake</span><b>S / LT</b></div>
-          <div class="ctrl-line"><span>Box lane</span><b>P / B</b></div>
-          <div class="ctrl-line"><span>Follow view</span><b>C / Y</b></div>
+          <div class="ctrl-line"><span>Enter box</span><b>Hold lane change at pit line</b></div>
+          <div class="ctrl-line"><span>Camera view</span><b>C / Y</b></div>
           <div class="ctrl-pad" id="ctrl-pad">⌨ Keyboard + mouse</div>
         </div>
         <div class="throttle" id="throttle">
@@ -177,7 +177,6 @@ export class UI {
           </div>
           <button class="mobile-lane lane-hold" id="mobile-lane" data-hud="lanechange">LANE<br />CHANGE<small>hold</small></button>
           <div class="mobile-small-row">
-            <button class="mobile-small" data-hud="pit">BOX / PIT</button>
             <button class="mobile-small danger reslot-button" data-hud="reslot" style="display:none">RESLOT</button>
             <button class="mobile-small" data-hud="menu">MENU</button>
           </div>
@@ -185,6 +184,32 @@ export class UI {
       </div>
       <div class="countdown" id="hud-countdown" style="display:none"></div>
       <div class="safety-banner" id="hud-safety-banner" style="display:none">Safety Car — no overtaking</div>
+      <div class="consumables" id="hud-consumables">
+        <div class="consumable" id="hud-fuel-card">
+          <div class="consumable-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M4 21V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v16"/><path d="M3 21h12"/><path d="M6 8h6"/><path d="M14 8h3a2 2 0 0 1 2 2v6a2 2 0 0 0 4 0v-5"/><path d="M19 10l2 2-2 2"/></svg>
+          </div>
+          <div class="consumable-info">
+            <div class="consumable-label">FUEL</div>
+            <div class="consumable-value" id="hud-fuel">100%</div>
+            <div class="consumable-bar"><div id="hud-fuel-bar"></div></div>
+          </div>
+        </div>
+        <div class="consumable" id="hud-tyre-card">
+          <div class="consumable-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.5"/><path d="M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4M6 6l2.8 2.8M15.2 15.2L18 18M18 6l-2.8 2.8M8.8 15.2L6 18"/></svg>
+          </div>
+          <div class="consumable-info">
+            <div class="consumable-label">TYRES</div>
+            <div class="consumable-value" id="hud-tyres">100%</div>
+            <div class="consumable-bar"><div id="hud-tyre-bar"></div></div>
+          </div>
+        </div>
+      </div>
+      <div class="pit-alert" id="hud-pit-alert" style="display:none">
+        <span class="pit-alert-flag" aria-hidden="true">⚑</span>
+        <span class="pit-alert-text"><strong>BOX, BOX!</strong><span id="hud-pit-alert-detail">Pit this lap</span></span>
+      </div>
       <div class="speed-card">
         <div class="speed" id="hud-speed">0</div>
         <div class="unit">KM/H</div>
@@ -193,9 +218,6 @@ export class UI {
         <div class="row"><span>Best lap</span><b id="hud-best">--:--.---</b></div>
         <div class="row"><span>Position</span><b id="hud-pos">P1</b></div>
         <div class="row"><span>Lane</span><b id="hud-lane">1</b></div>
-        <div class="row"><span>Tyres</span><b id="hud-tyres">100%</b></div>
-        <div class="row"><span>Fuel</span><b id="hud-fuel">100%</b></div>
-        <div class="fuel-bar"><div id="hud-fuel-bar"></div></div>
         <div class="pit-status" id="hud-pit"></div>
         <div class="row"><span>Next change</span><b id="hud-next-change">—</b></div>
         <div class="corner-warn" id="hud-corner"></div>
@@ -521,24 +543,50 @@ export class UI {
     $('hud-pos').textContent = `P${data.position} / ${data.carCount}`;
     $('hud-lane').textContent = data.inPit ? 'PIT' : String(data.lane + 1);
     const tyreHealth = Math.round(Math.max(0, 1 - data.wear) * 100);
+    const tyreColor = tyreHealth < 35 ? 'var(--red)' : tyreHealth < 65 ? 'var(--amber)' : 'var(--green)';
     const tyresEl = $('hud-tyres');
     tyresEl.textContent = `${tyreHealth}%`;
-    tyresEl.style.color = tyreHealth < 35 ? 'var(--red)' : tyreHealth < 65 ? 'var(--amber)' : 'var(--green)';
+    tyresEl.style.color = tyreColor;
+    const tyreBar = $('hud-tyre-bar');
+    tyreBar.style.width = `${tyreHealth}%`;
+    tyreBar.style.background = tyreColor;
+
     const fuel = Math.round(Math.max(0, data.fuel) * 100);
+    const fuelColor = fuel < 22 ? 'var(--red)' : fuel < 45 ? 'var(--amber)' : 'var(--green)';
     const fuelEl = $('hud-fuel');
     fuelEl.textContent = fuel <= 0 ? 'EMPTY' : `${fuel}%`;
-    const fuelColor = fuel < 22 ? 'var(--red)' : fuel < 45 ? 'var(--amber)' : 'var(--green)';
     fuelEl.style.color = fuelColor;
     const fuelBar = $('hud-fuel-bar');
     fuelBar.style.width = `${fuel}%`;
     fuelBar.style.background = fuelColor;
+
+    // Big, colour-coded cards stay on screen all the time so players actually
+    // watch the consumables instead of discovering them in the standings.
+    const fuelCard = $('hud-fuel-card');
+    fuelCard.classList.toggle('warn', fuel < 45 && fuel >= 22);
+    fuelCard.classList.toggle('urgent', fuel < 22);
+    const tyreCard = $('hud-tyre-card');
+    tyreCard.classList.toggle('warn', tyreHealth < 65 && tyreHealth >= 35);
+    tyreCard.classList.toggle('urgent', tyreHealth < 35);
+
+    const lowFuel = fuel < 22;
+    const wornTyres = tyreHealth < 35;
+    const needsPit = !data.inPit && data.pitTimer <= 0 && !data.pitRequest && (lowFuel || wornTyres);
+    const alert = $('hud-pit-alert');
+    alert.style.display = needsPit ? '' : 'none';
+    if (needsPit) {
+      $('hud-pit-alert-detail').textContent = lowFuel && wornTyres
+        ? 'Fuel and tyres are gone — pit NOW!'
+        : lowFuel ? 'Fuel is critical — pit this lap!' : 'Tyres are worn — pit this lap!';
+    }
+
     const pit = $('hud-pit');
     pit.textContent = data.pitTimer > 0
       ? `PIT STOP — ${data.pitTimer.toFixed(1)}s`
       : data.pitRequest ? 'BOX THIS LAP — stay in the outer lane'
         : data.inPit ? 'BOX LANE — speed limited'
-          : fuel < 22 || tyreHealth < 35 ? 'BOX, BOX — press P / B / BOX' : '';
-    pit.classList.toggle('urgent', !data.pitRequest && !data.inPit && (fuel < 22 || tyreHealth < 35));
+          : needsPit ? 'BOX, BOX — hold lane change at the pit line' : '';
+    pit.classList.toggle('urgent', needsPit);
     $('hud-net').textContent = data.netStatus;
 
     const corner = $('hud-corner');
@@ -688,17 +736,17 @@ export class UI {
         <tbody>
           <tr><td>Throttle (analog)</td><td>Throttle lever, hold left mouse, W / ↑</td><td>Right trigger (RT / R2)</td></tr>
           <tr><td>Brake (optional)</td><td>Right mouse, S / ↓</td><td>Left trigger (LT / L2)</td></tr>
-          <tr><td>Lane change (hold)</td><td>Space, F, or the LANE CHANGE button</td><td>A / Cross, or RB / R1</td></tr>
-          <tr><td>Enter / leave box lane</td><td>P (or hold lane change at a lane-change point in the pit zone)</td><td>B / Circle</td></tr>
+          <tr><td>Lane change / enter box (hold)</td><td>Space, F, or the LANE CHANGE button</td><td>A / Cross, or RB / R1</td></tr>
+          <tr><td>Enter box lane</td><td>Hold lane change at the painted pit-entry line from the outer lane</td><td>A / Cross or RB / R1 at the pit line</td></tr>
           <tr><td>Follow view (toggle)</td><td>C or the FOLLOW VIEW / CAMERA button</td><td>Y / Triangle</td></tr>
           <tr><td>Zoom / pan camera</td><td>Mouse wheel, + / − keys, pinch or ZOOM buttons; middle-mouse drag to pan</td><td>—</td></tr>
           <tr><td>Reslot / recover</td><td>R or the red RESLOT button; you can also drag the car back</td><td>—</td></tr>
           <tr><td>Menu</td><td>Esc</td><td>Start</td></tr>
-          <tr><td>Touch screens</td><td>Big pedal and LANE CHANGE button · BOX / PIT · CAMERA · drag a deslotted car</td><td>Two-finger drag = pan overview, pinch = zoom in overview or follow view</td></tr>
+          <tr><td>Touch screens</td><td>Big pedal and LANE CHANGE button (also the box) · CAMERA · drag a deslotted car</td><td>Two-finger drag = pan overview, pinch = zoom in overview or follow view</td></tr>
         </tbody>
       </table>
-      <p class="hint">Hold the lane-change button: the car switches at the next lane-change point, where a slot branch line crosses between the lanes — a single branch switches one way, a crossed pair switches both ways. The box lane is just another lane — you can enter it beside another car and it merges back automatically at the end. Cars in the same lane cannot pass each other.</p>
-      <p class="hint">On a phone or tablet, keep the device in landscape — the portrait view is locked. Press the on-screen pedal and slide up for analog throttle, hold LANE CHANGE at the lane-change points, use BOX / PIT for the box lane and FOLLOW VIEW to chase your car. If you come off, just tap the red RESLOT button. Two fingers pan and pinch to zoom (overview or follow view), or tap the on-screen ZOOM + / − buttons.</p>
+      <p class="hint">Hold the lane-change button: the car switches at the next lane-change point, where a slot branch line crosses between the lanes — a single branch switches one way, a crossed pair switches both ways. The box lane is just another lane: hold the same button at the painted pit-entry line from the outer lane and the branch takes you into the box, even beside another car. It merges back automatically at the end. Cars in the same lane cannot pass each other.</p>
+      <p class="hint">Watch the FUEL and TYRES cards on the left — when either runs low a large BOX, BOX! warning appears in the middle of the screen. On a phone or tablet, keep the device in landscape — the portrait view is locked. Press the on-screen pedal and slide up for analog throttle and hold LANE CHANGE at the markers (including the pit-entry line). If you come off, just tap the red RESLOT button. Two fingers pan and pinch to zoom, or tap the on-screen ZOOM + / − buttons.</p>
       <div class="modal-actions"><button class="btn primary" data-modal="close">Got it</button></div>
       <div class="hint" style="margin-top:10px">${gamepadConnected ? '🎮 Controller detected.' : 'No controller detected — connect a gamepad and press a button to enable it.'}</div>`);
     modal.querySelectorAll<HTMLButtonElement>('[data-modal]').forEach((b) => { b.onclick = () => this.closeModal(); });

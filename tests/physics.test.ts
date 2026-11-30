@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { emptyInput } from '../src/core/types';
 import { createCar, deslot, PHYSICS, recoverDeslotted, resolveCarContacts, stepCar } from '../src/physics/CarPhysics';
 import { branchProfile, LANE_CHANGE_LENGTH } from '../src/track/TrackModel';
-import { disableDeslots, makeCtx, makeTrack } from './helpers';
+import { disableDeslots, makeCtx, makeTrack, testMap } from './helpers';
 
 beforeEach(() => disableDeslots());
 
@@ -79,6 +79,21 @@ describe('box / pit lane', () => {
     expect(entered).toBe(true);
     expect(car.inPit).toBe(true);
     // The branch starts exactly at the painted line.
+    expect(track.forwardDistance(track.pitEntryS, car.s)).toBeLessThan(1);
+  });
+
+  it('enters the box with the lane-change control and no pit button', () => {
+    const track = makeTrack();
+    const car = createCar(0, 'P1', 0, track, track.wrapS(track.pitEntryS - 6), track.roadEdgeLane);
+    car.speed = 10;
+    const ctx = makeCtx(track, [car]);
+    let entered = false;
+    for (let i = 0; i < 80 && !entered; i++) {
+      stepCar(car, input({ laneChangeHeld: true, throttle: 0.3 }), 0.02, ctx);
+      entered = car.targetLane === track.pitLane;
+    }
+    expect(entered).toBe(true);
+    expect(car.inPit).toBe(true);
     expect(track.forwardDistance(track.pitEntryS, car.s)).toBeLessThan(1);
   });
 
@@ -284,6 +299,34 @@ describe('deslot and recovery', () => {
     expect(car.deslotted).toBe(false);
     expect(car.lane).toBe(1);
     expect(Math.abs(track.signedDistance(car.s, 0.3 * track.length))).toBeLessThan(0.01);
+  });
+
+  it('falls from a bridge to the table before the marshal reslots it', () => {
+    const track = makeTrack({
+      ...testMap(),
+      elevations: [
+        { at: 0, height: 0 }, { at: 0.35, height: 0 }, { at: 0.4, height: 6 },
+        { at: 0.6, height: 6 }, { at: 0.65, height: 0 },
+      ],
+    });
+    const s = 0.5 * track.length;
+    const car = createCar(0, 'P1', 0, track, s, 0);
+    car.speed = 30;
+    const ctx = makeCtx(track, [car]);
+    deslot(car, ctx, 'test');
+    expect(car.worldY).toBeCloseTo(track.sampleAt(s).y, 3);
+    expect(car.falling).toBe(true);
+
+    let landed = false;
+    for (let i = 0; i < 200 && !landed; i++) {
+      stepCar(car, input(), 0.02, ctx);
+      if (car.deslotted) expect(car.worldY).toBeGreaterThanOrEqual(0);
+      if (!car.falling) landed = true;
+    }
+    expect(landed).toBe(true);
+    expect(car.worldY).toBe(0);
+    for (let i = 0; i < 100 && car.deslotted; i++) stepCar(car, input(), 0.02, ctx);
+    expect(car.deslotted).toBe(false);
   });
 
   it('recovers a deslotted car onto the road with a penalty', () => {

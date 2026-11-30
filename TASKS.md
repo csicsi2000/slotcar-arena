@@ -9,6 +9,8 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Make the car decelerate faster when no power is detected, like a real slot car.
 - [x] Automatically reslot the player's car after it falls out (instead of requiring manual recovery).
 - [x] Overall: give the game the feel of real slot-car racing.
+- [x] Raise cornering speed, acceleration and deceleration a bit further.
+- [x] Make deslotting on a bridge look like the car falls off the track.
 
 ## Lane switching
 
@@ -22,12 +24,23 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Give the pit lane real functionality: tyre-wear and fuel simulation that forces players to pit during a run.
 - [x] Add a dedicated safety-car pit lane that the player cannot enter; the safety car should deploy from it and be faster.
 - [x] Make the safety car an optional feature — automatic reslotting is already enough of a penalty for a deslotting player.
+- [x] Enter the box with the lane-change control at the pit entry line — remove the extra pit button/key.
 
 ## Tracks
 
 - [x] Create more interesting circuits instead of just ovals — use real F1 tracks as references.
 - [x] Have the track editor automatically generate bridges where track parts overlap; allow setting each crossing as a bridge or a flat crossing.
 - [x] Fix track generation so props do not clip into each other.
+
+## Sound
+
+- [x] Improve the engine sound with a richer, layered motor note.
+- [x] Start the tyre-squeal / drift sound sooner, as the car approaches its grip limit, so players get feedback before deslotting.
+
+## HUD & camera
+
+- [x] Make fuel and tyres prominent HUD elements with icons, plus a clear on-screen "pit now" alert when they run out.
+- [x] Default the camera to follow view.
 
 ## Multiplayer
 

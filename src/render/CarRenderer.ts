@@ -562,7 +562,7 @@ export class CarRenderer {
         : track.pointAt(visual.s, visual.lateral);
       // On a lane-change branch the car yaws to follow the moulded slot.
       const angle = visual.deslotted ? visual.worldAngle : track.headingAt(visual.s) + (visual.yawOffset ?? 0);
-      const y = sample ? sample.y : 0.1;
+      const y = visual.deslotted ? (visual.worldY ?? 0) : (sample?.y ?? 0);
       obj.group.position.set(pos.x, y + 0.08, pos.z);
 
       // Subtle yaw slip angle when sliding through corners
@@ -570,7 +570,9 @@ export class CarRenderer {
         ? Math.sign(sample.curvature) * visual.slide * 0.22
         : 0;
       obj.group.rotation.y = -angle + slipYaw;
-      obj.group.rotation.z = visual.deslotted ? Math.sin(time * 6) * 0.1 : visual.slide * 0.07;
+      obj.group.rotation.z = visual.deslotted
+        ? Math.sin(time * 6) * 0.1 + (visual.falling ? Math.sin(time * 11) * 0.22 : 0)
+        : visual.slide * 0.07;
 
       obj.ring.visible = visual.id === localId;
 

@@ -4,6 +4,13 @@ import { createCar, PHYSICS, stepCar } from '../src/physics/CarPhysics';
 import { makeCtx, makeTrack } from './helpers';
 
 describe('speed tuning', () => {
+  it('uses the faster acceleration, braking and cornering tuning', () => {
+    expect(PHYSICS.acceleration).toBeGreaterThan(30);
+    expect(PHYSICS.brakeForce).toBeGreaterThan(45);
+    expect(PHYSICS.motorBrake).toBeGreaterThan(20);
+    expect(PHYSICS.grip).toBeGreaterThan(5);
+  });
+
   it('switches lanes at racing speed without deslotting', () => {
     const track = makeTrack();
     const zone = track.laneChangeZones[0];

@@ -178,11 +178,47 @@ textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12px; resi
 .speed-card .row b { color: var(--text); }
 .corner-warn { color: var(--amber); font-size: 12px; font-weight: 600; margin-top: 10px; min-height: 16px; }
 .deslot-warn { color: var(--red); font-size: 13px; font-weight: 700; margin-top: 8px; line-height: 1.4; }
-.fuel-bar { height: 4px; border-radius: 3px; background: rgba(255,255,255,.1); margin-top: 4px; overflow: hidden; }
-.fuel-bar > div { height: 100%; width: 100%; background: var(--green); transition: width .2s linear; }
 .pit-status { color: var(--accent); font-size: 12px; font-weight: 700; margin-top: 6px; min-height: 0; letter-spacing: .04em; }
-.pit-status.urgent { color: var(--amber); animation: pit-blink 0.9s steps(2, start) infinite; }
+.pit-status.urgent { color: var(--red); animation: pit-blink 0.9s steps(2, start) infinite; }
 @keyframes pit-blink { to { visibility: hidden; } }
+
+/* Fuel and tyres get their own always-visible, colour-coded cards with icons. */
+.consumables { position: absolute; top: 152px; left: 18px; z-index: 2; display: flex; gap: 10px; pointer-events: none; }
+.consumable {
+  display: flex; align-items: center; gap: 9px; min-width: 142px;
+  padding: 8px 11px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 12px; backdrop-filter: blur(8px); box-shadow: 0 10px 30px rgba(0,0,0,.35);
+  transition: border-color .2s, transform .2s;
+}
+.consumable-icon {
+  width: 32px; height: 32px; flex: none; display: grid; place-items: center;
+  border-radius: 9px; background: rgba(46,230,255,.12); color: var(--accent);
+}
+.consumable-icon svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.consumable-info { flex: 1; min-width: 0; }
+.consumable-label { font-size: 9px; letter-spacing: .16em; color: var(--muted); }
+.consumable-value { font-family: 'Rajdhani'; font-size: 23px; font-weight: 700; line-height: 1.05; }
+.consumable-bar { height: 5px; margin-top: 4px; border-radius: 3px; background: rgba(255,255,255,.12); overflow: hidden; }
+.consumable-bar > div { height: 100%; width: 100%; transition: width .2s linear, background .2s; }
+.consumable.warn { border-color: var(--amber); }
+.consumable.warn .consumable-icon { background: rgba(255,176,46,.16); color: var(--amber); }
+.consumable.urgent { border-color: var(--red); animation: consumable-pulse 1s ease-in-out infinite; }
+.consumable.urgent .consumable-icon { background: rgba(255,59,92,.18); color: var(--red); }
+@keyframes consumable-pulse { 50% { transform: scale(1.05); box-shadow: 0 0 0 4px rgba(255,59,92,.22); } }
+
+/* Unmistakable centre-screen prompt when a stop is overdue. */
+.pit-alert {
+  position: absolute; top: 172px; left: 50%; transform: translateX(-50%); z-index: 3;
+  display: flex; align-items: center; gap: 12px; padding: 9px 20px; pointer-events: none;
+  background: linear-gradient(100deg, rgba(255,59,92,.96), rgba(255,138,59,.96));
+  border: 2px solid rgba(255,255,255,.4); border-radius: 14px;
+  box-shadow: 0 10px 45px rgba(255,59,92,.45); animation: pit-alert-flash .8s steps(2, start) infinite;
+}
+.pit-alert-flag { font-size: 30px; line-height: 1; }
+.pit-alert-text { display: block; }
+.pit-alert strong { display: block; font-family: 'Rajdhani'; font-size: 27px; line-height: 1; letter-spacing: .08em; }
+.pit-alert-text > span { display: block; font-size: 12px; opacity: .95; }
+@keyframes pit-alert-flash { 50% { opacity: .55; } }
 .standings {
   position: absolute; right: 18px; bottom: 18px; width: 260px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
@@ -405,6 +441,17 @@ html.mobile-ui .speed-card .unit { font-size: 10px; }
 html.mobile-ui .speed-card .corner-warn,
 html.mobile-ui .speed-card .pit-status,
 html.mobile-ui .speed-card .deslot-warn { font-size: 11px; }
+html.mobile-ui .consumables { top: 112px; left: 10px; gap: 6px; }
+html.mobile-ui .consumable { min-width: 0; padding: 5px 7px; gap: 6px; border-radius: 9px; }
+html.mobile-ui .consumable-icon { width: 24px; height: 24px; border-radius: 6px; }
+html.mobile-ui .consumable-icon svg { width: 16px; height: 16px; }
+html.mobile-ui .consumable-label { font-size: 8px; letter-spacing: .1em; }
+html.mobile-ui .consumable-value { font-size: 17px; }
+html.mobile-ui .consumable-bar { height: 4px; margin-top: 3px; }
+html.mobile-ui .pit-alert { top: 126px; padding: 6px 14px; gap: 9px; border-radius: 10px; }
+html.mobile-ui .pit-alert-flag { font-size: 22px; }
+html.mobile-ui .pit-alert strong { font-size: 20px; }
+html.mobile-ui .pit-alert-text > span { font-size: 10px; }
 html.mobile-ui .standings { display: none; }
 html.mobile-ui .hud-top { top: calc(6px + env(safe-area-inset-top)); left: 10px; right: 10px; gap: 6px; }
 html.mobile-ui .hud-chip { padding: 5px 8px; }
@@ -453,6 +500,8 @@ html.mobile-ui .controls-table th { padding: 6px; }
   html.mobile-ui .session-bar { top: calc(62px + env(safe-area-inset-top)); padding: 3px 9px; }
   html.mobile-ui .session-bar .clock { font-size: 17px; }
   html.mobile-ui .safety-banner { top: 104px; font-size: 11px; padding: 4px 9px; }
+  html.mobile-ui .consumables { top: 104px; }
+  html.mobile-ui .pit-alert { top: 106px; }
   html.mobile-ui .toasts { top: 110px; }
   html.mobile-ui .menu-footer .hint { display: none; }
 }

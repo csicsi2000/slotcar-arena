@@ -1,5 +1,5 @@
 import type { ElevationPoint, LaneChangeZone, MapDefinition, Projection, TrackSample, Vec2 } from '../core/types';
-import { lerp, smoothstep, wrapAngle } from '../core/types';
+import { BASE_GRIP, lerp, smoothstep, wrapAngle } from '../core/types';
 import { findCrossings, type Crossing } from './Crossings';
 
 const SAMPLES_PER_SEGMENT = 48;
@@ -312,7 +312,7 @@ export class TrackModel {
   }
 
   /** Maximum safe speed through the corner at s, in m/s. */
-  cornerSpeedLimit(s: number, grip = 4.6): number {
+  cornerSpeedLimit(s: number, grip = BASE_GRIP): number {
     const k = Math.abs(this.curvatureAt(s));
     if (k < 1e-4) return Infinity;
     return Math.sqrt((grip * 9.81) / k);

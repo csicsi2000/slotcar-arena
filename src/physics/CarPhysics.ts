@@ -1,17 +1,17 @@
 import type { CarInput, CarState, GameEvent, Penalty, Vec2 } from '../core/types';
-import { clamp, lerp, smoothstep, wrapAngle } from '../core/types';
+import { BASE_GRIP, clamp, lerp, smoothstep, wrapAngle } from '../core/types';
 import { branchProfile, branchSlope, type TrackModel } from '../track/TrackModel';
 
 export const PHYSICS = {
   maxSpeed: 66,
-  acceleration: 26,
-  brakeForce: 40,
+  acceleration: 32,
+  brakeForce: 50,
   /** Rolling resistance and gearing drag, always present. */
-  coastDrag: 4.6,
+  coastDrag: 5.4,
   quadraticDrag: 0.0034,
   /** Electric motor brake when the controller is released. A real slot-car
    * controller shorts the motor on lift-off, so the car scrubs speed hard. */
-  motorBrake: 16,
+  motorBrake: 22,
   /** Throttle below which the motor brake starts to engage. */
   motorBrakeBand: 0.18,
   /** Speed drops back toward what the controller voltage allows (back-EMF). */
@@ -28,7 +28,7 @@ export const PHYSICS = {
    * the exception, not the routine. Raising this raises the deslot threshold,
    * letting cars carry more speed through corners. Keep in sync with the
    * default grip in TrackModel.cornerSpeedLimit (HUD warnings and AI targets). */
-  grip: 4.6,
+  grip: BASE_GRIP,
   /** Demand/grip ratio above which the car starts to slide. */
   slideRatio: 1.05,
   /** Ratio that throws the car out of the slot immediately. */
@@ -37,6 +37,8 @@ export const PHYSICS = {
   slideDeslotRatio: 1.6,
   /** Sliding friction (m/s²) of a car skating across the table off the slot. */
   offSlotFriction: 9,
+  /** Gravity used when a car drops off an elevated bridge. */
+  gravity: 24,
   /** A marshal puts a deslotted car back after this many seconds. */
   autoReslotDelay: 1.7,
   /** Laps a full tank lasts at full throttle. */
@@ -88,6 +90,9 @@ export function createCar(
     deslotted: false,
     world: pos,
     worldVel: { x: 0, z: 0 },
+    worldY: track.sampleAt(s).y,
+    worldVelY: 0,
+    falling: false,
     worldAngle: track.headingAt(s),
     spin: 0,
     lap: 0,
@@ -218,8 +223,9 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   if (input.laneChangeHeld) car.laneWish = PHYSICS.laneWishTime;
   else car.laneWish = Math.max(0, car.laneWish - dt);
 
-  // The pit button arms (or cancels) a box request; the car turns in at the
-  // painted pit-entry line, exactly like a Carrera Digital pit-lane changer.
+  // AI drivers (and older network clients) can still arm a box request with
+  // pitToggle. Human players only hold the lane-change control at the painted
+  // entry line, so there is no separate pit button to learn.
   if (input.pitToggle && !car.finished && !track.isPitLane(car.lane) && !track.isPitLane(car.targetLane)) {
     car.pitRequest = !car.pitRequest;
     ctx.emit(car.pitRequest ? `${car.name}: box, box — pit this lap` : `${car.name} cancels the pit stop`, 'info');
@@ -306,14 +312,18 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   // marker, so only changes that were under way before advance below.
   const wasChanging = car.laneT > 0;
 
-  // Pit entry: a dedicated branch at the painted line, from the outer lane.
-  if (car.pitRequest && car.laneT <= 0 && ctx.canDrive && !car.finished && ds > 0) {
+  // Pit entry uses the same control as a lane change: hold (or briefly tap)
+  // lane change at the painted line while in the outer lane and the branch
+  // leads into the box instead of the adjacent road lane. The AI's pitToggle
+  // request is honoured here too.
+  const wantsBox = car.laneWish > 0 || car.pitRequest;
+  if (wantsBox && car.laneT <= 0 && ctx.canDrive && !car.finished && ds > 0) {
     const entry = track.pitEntryS;
     if (track.forwardDistance(oldS, entry) < ds) {
       if (car.lane === edge && startLaneChange(car, pit, ctx, entry)) {
         car.pitRequest = false;
         car.serviced = false;
-      } else if (car.lane !== edge) {
+      } else if (car.lane !== edge && car.pitRequest) {
         car.pitRequest = false;
         ctx.emit(`${car.name} missed the pit entry — use the outer lane`, 'warn');
       }
@@ -464,6 +474,9 @@ function stepDeslotted(car: CarState, input: CarInput, dt: number, ctx: PhysicsC
   if (input.dragActive && input.recoverAt) {
     car.world = clampToTable(input.recoverAt);
     car.worldVel = { x: 0, z: 0 };
+    car.worldY = 0;
+    car.worldVelY = 0;
+    car.falling = false;
     car.spin = 0;
     car.dragging = true;
     return;
@@ -483,8 +496,30 @@ function stepDeslotted(car: CarState, input: CarInput, dt: number, ctx: PhysicsC
   car.worldAngle = wrapAngle(car.worldAngle + car.spin * dt);
   car.spin *= Math.exp(-2.6 * dt);
 
-  // A marshal puts the car back in the slot where it came off.
-  if (car.deslotTime >= PHYSICS.autoReslotDelay) {
+  // A car that came off an elevated bridge drops to the table, bounces once
+  // and skids to a halt. Horizontal friction above keeps working meanwhile.
+  if (car.falling) {
+    car.worldVelY -= PHYSICS.gravity * dt;
+    car.worldY += car.worldVelY * dt;
+    if (car.worldY <= 0) {
+      car.worldY = 0;
+      if (car.worldVelY < -7) {
+        car.worldVelY = -car.worldVelY * 0.22;
+        car.worldVel.x *= 0.5;
+        car.worldVel.z *= 0.5;
+        car.spin *= 0.6;
+      } else {
+        car.worldVelY = 0;
+        car.falling = false;
+        car.worldVel.x *= 0.35;
+        car.worldVel.z *= 0.35;
+      }
+    }
+  }
+
+  // A marshal puts the car back in the slot where it came off — but not while
+  // it is still in mid-air.
+  if (!car.falling && car.deslotTime >= PHYSICS.autoReslotDelay) {
     placeOnTrack(car, ctx.track, car.s, car.lane);
     ctx.emit(`${car.name} reslotted by the marshal`, 'good');
   }
@@ -504,6 +539,9 @@ export function placeOnTrack(car: CarState, track: TrackModel, s: number, lane: 
   car.laneCooldown = 0.5;
   car.recoverGrace = 0.5;
   car.worldVel = { x: 0, z: 0 };
+  car.worldY = track.sampleAt(s).y;
+  car.worldVelY = 0;
+  car.falling = false;
   car.spin = 0;
   car.lane = lane;
   car.targetLane = lane;
@@ -581,6 +619,11 @@ export function deslot(car: CarState, ctx: PhysicsContext, reason: string): void
   const runWide = clamp(Math.abs(k) * speed * 0.5, 0.06, 0.3) * speed;
 
   car.world = track.pointAt(car.s, car.lateral);
+  // On a bridge the car leaves the viaduct at its elevation and falls to the
+  // table instead of instantly teleporting down to floor level.
+  car.worldY = sample.y;
+  car.falling = sample.y > 0.15;
+  car.worldVelY = car.falling ? 1.2 + speed * 0.03 : 0;
   car.worldVel = {
     x: Math.cos(heading) * speed * 0.92 + sample.normal.x * (outward * runWide + latVel * 0.6),
     z: Math.sin(heading) * speed * 0.92 + sample.normal.z * (outward * runWide + latVel * 0.6),
