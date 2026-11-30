@@ -11,6 +11,8 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Overall: give the game the feel of real slot-car racing.
 - [x] Raise cornering speed, acceleration and deceleration a bit further.
 - [x] Make deslotting on a bridge look like the car falls off the track.
+- [x] Fix the curvature jitter on the default circuits that deslotted cars on flat track; smoothing now works in metres, not samples.
+- [x] Make deslotting more forgiving: brief grip spikes are forgiven, slide recovers faster, and contact penalties cool off instead of sticking for the rest of the race.
 
 ## Lane switching
 
@@ -36,11 +38,13 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 
 - [x] Improve the engine sound with a richer, layered motor note.
 - [x] Start the tyre-squeal / drift sound sooner, as the car approaches its grip limit, so players get feedback before deslotting.
+- [x] Make the screech louder and kick in from half the grip budget so "almost too fast" is always audible.
 
 ## HUD & camera
 
 - [x] Make fuel and tyres prominent HUD elements with icons, plus a clear on-screen "pit now" alert when they run out.
 - [x] Default the camera to follow view.
+- [x] Move the fuel and tyre cards to the bottom-right corner and make them bigger.
 
 ## Multiplayer
 

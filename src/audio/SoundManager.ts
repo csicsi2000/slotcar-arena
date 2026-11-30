@@ -4,14 +4,15 @@ import { PHYSICS } from '../physics/CarPhysics';
 
 /**
  * How loud the tyres should squeal, 0..1. The squeal no longer waits for an
- * actual slide: it starts building as soon as the corner uses ~60% of the
- * available grip, so the player hears the car approaching its limit before it
- * deslots. `gripLoad` is demand / available grip (1 = the slide threshold).
+ * actual slide: it starts building as soon as the corner uses ~42% of the
+ * available grip, so the player hears the car approaching its limit long
+ * before it is in danger. `gripLoad` is demand / available grip (1 = the slide
+ * threshold).
  */
 export function skidIntensity(slide: number, gripLoad: number, speed: number): number {
   if (speed < 5) return 0;
   const speedFade = clamp(speed / 12, 0, 1);
-  const strain = smoothstep((gripLoad - 0.58) / 0.37);
+  const strain = smoothstep((gripLoad - 0.42) / 0.43);
   const slip = clamp(slide, 0, 1);
   return Math.min(1, Math.max(slip, strain * 0.9)) * speedFade;
 }
@@ -154,8 +155,10 @@ export class SoundManager {
     }
 
     const squeal = skidIntensity(slide, gripLoad, speed);
-    if (this.squealGain) this.squealGain.gain.setTargetAtTime(Math.min(0.2, squeal * 0.17), t, 0.04);
-    if (this.squealFilter) this.squealFilter.frequency.setTargetAtTime(1400 + squeal * 900, t, 0.06);
+    // Louder overall with a wider frequency sweep: the screech should be an
+    // unmissable, rising scream as the corner eats up the grip budget.
+    if (this.squealGain) this.squealGain.gain.setTargetAtTime(Math.min(0.23, squeal * 0.21), t, 0.04);
+    if (this.squealFilter) this.squealFilter.frequency.setTargetAtTime(1250 + squeal * 1150, t, 0.06);
 
     if (this.sirenOsc && this.sirenGain) {
       this.sirenOsc.frequency.setTargetAtTime(safetyActive ? 700 + Math.sin(t * 9) * 230 : 700, t, 0.02);

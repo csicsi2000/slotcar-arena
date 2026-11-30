@@ -30,11 +30,12 @@ export const PHYSICS = {
    * default grip in TrackModel.cornerSpeedLimit (HUD warnings and AI targets). */
   grip: BASE_GRIP,
   /** Demand/grip ratio above which the car starts to slide. */
-  slideRatio: 1.05,
-  /** Ratio that throws the car out of the slot immediately. */
-  deslotRatio: 2.15,
+  slideRatio: 1.08,
+  /** Ratio that throws the car out of the slot immediately. Brief spikes
+   * below this are forgiven — deslotting needs sustained abuse, not jitter. */
+  deslotRatio: 2.6,
   /** Ratio that deslots a car that is already sliding hard. */
-  slideDeslotRatio: 1.6,
+  slideDeslotRatio: 1.95,
   /** Sliding friction (m/s²) of a car skating across the table off the slot. */
   offSlotFriction: 9,
   /** Gravity used when a car drops off an elevated bridge. */
@@ -381,14 +382,19 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   const available = gripAvailable(car);
   const ratio = demand / available;
   if (ratio > PHYSICS.slideRatio && !car.inPit) {
-    car.slide = clamp(car.slide + (ratio - PHYSICS.slideRatio) * dt * 2.4, 0, 1);
+    // Slower to build, quicker to shed: a momentary spike (a spline wiggle,
+    // a brush with a rival) should fade before it can throw the car out.
+    car.slide = clamp(car.slide + (ratio - PHYSICS.slideRatio) * dt * 2.0, 0, 1);
   } else {
-    car.slide = Math.max(0, car.slide - dt * 2.4);
+    car.slide = Math.max(0, car.slide - dt * 3.2);
   }
   if (ctx.canDrive && !car.finished) {
     car.wear = clamp(car.wear + (ds / track.length) * PHYSICS.wearPerLap + car.slide * dt * 0.012, 0, 1);
   }
-  car.gripPenalty = Math.max(0, car.gripPenalty + car.slide * dt * 0.4);
+  // Sliding heats the tyres, clean laps cool them back down. The decay is
+  // essential: without it a single bump (gripPenalty 2.4) cut grip for the
+  // rest of the race and caused "random" deslots laps later.
+  car.gripPenalty = clamp(car.gripPenalty + (car.slide > 0.05 ? car.slide * 0.15 : -0.5) * dt, 0, 3);
 
   if ((ratio > PHYSICS.deslotRatio || (car.slide > 0.85 && ratio > PHYSICS.slideDeslotRatio)) && !car.inPit) {
     deslot(car, ctx, ratio > PHYSICS.deslotRatio ? 'Too fast for the corner' : 'Lost grip mid-corner');

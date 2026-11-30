@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { validateMap } from '../src/track/MapFormat';
+import { BUILTIN_MAPS } from '../src/track/builtinMaps';
+import { TrackModel } from '../src/track/TrackModel';
 import { makeTrack, testMap } from './helpers';
 
 describe('TrackModel', () => {
@@ -50,5 +52,31 @@ describe('TrackModel', () => {
       expect(Math.abs(proj.s - s)).toBeLessThan(2);
       expect(proj.lateral).toBeCloseTo(lateral, 1);
     }
+  });
+
+  it('keeps every built-in circuit free of sample-to-sample curvature wiggle', () => {
+    // Spline wiggle between unevenly spaced control points used to survive
+    // sampling and turned into fake grip demand at speed, deslotting cars on
+    // flat straights. Smoothing must remove fast oscillation while genuine
+    // direction changes pass through a smooth zero crossing.
+    for (const map of BUILTIN_MAPS) {
+      const track = new TrackModel(map);
+      const k = track.samples.map((s) => s.curvature);
+      for (let i = 0; i < k.length; i++) {
+        const a = k[i];
+        const b = k[(i + 1) % k.length];
+        if (Math.sign(a) !== Math.sign(b) && Math.abs(a) > 5e-3 && Math.abs(b) > 5e-3) {
+          throw new Error(`${map.name}: curvature oscillates between samples ${i} and ${i + 1}`);
+        }
+      }
+    }
+  });
+
+  it('still preserves genuine alternating corners on the esses circuit', () => {
+    const map = BUILTIN_MAPS.find((m) => m.id === 'builtin_esses_eight')!;
+    const track = new TrackModel(map);
+    const k = track.samples.map((s) => s.curvature);
+    expect(Math.max(...k)).toBeGreaterThan(0.02);
+    expect(Math.min(...k)).toBeLessThan(-0.02);
   });
 });

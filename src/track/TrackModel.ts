@@ -216,7 +216,13 @@ export class TrackModel {
       });
     }
 
-    // Signed curvature from the final tangents, lightly smoothed.
+    // Signed curvature from the final tangents, smoothed by arc length. The
+    // raw spline wiggles between unevenly spaced control points, and any
+    // wiggle that survives here turns into fake grip demand at speed — the
+    // invisible "bump" that deslots a car on a flat straight. Sample spacing
+    // varies tenfold between short chicanes and long straights, so the kernel
+    // must be metres wide, not a fixed sample count. Two box passes crush the
+    // wiggle without blurring real corner apexes, which are far wider.
     const count = this.samples.length;
     const curvatures: number[] = new Array(count).fill(0);
     for (let i = 0; i < count; i++) {
@@ -228,11 +234,38 @@ export class TrackModel {
         curvatures[i] = delta / ds;
       }
     }
+    const steps = new Array<number>(count);
     for (let i = 0; i < count; i++) {
-      let sum = 0;
-      for (let k = -4; k <= 4; k++) sum += curvatures[(i + k + count * 2) % count];
-      this.samples[i].curvature = sum / 9;
+      const a = this.samples[i];
+      const b = this.samples[(i + 1) % count];
+      steps[i] = Math.hypot(b.pos.x - a.pos.x, b.pos.z - a.pos.z) || 1e-4;
     }
+    const SMOOTH_RADIUS = 4.5; // metres averaged on each side
+    let source = curvatures;
+    for (let pass = 0; pass < 2; pass++) {
+      const smoothed = new Array<number>(count);
+      for (let i = 0; i < count; i++) {
+        let sum = source[i];
+        let weight = 1;
+        for (let d = 0, j = i; d < SMOOTH_RADIUS;) {
+          j = (j + 1) % count;
+          d += steps[(j - 1 + count) % count];
+          if (d > SMOOTH_RADIUS) break;
+          sum += source[j];
+          weight += 1;
+        }
+        for (let d = 0, j = i; d < SMOOTH_RADIUS;) {
+          j = (j - 1 + count) % count;
+          d += steps[j];
+          if (d > SMOOTH_RADIUS) break;
+          sum += source[j];
+          weight += 1;
+        }
+        smoothed[i] = sum / weight;
+      }
+      source = smoothed;
+    }
+    for (let i = 0; i < count; i++) this.samples[i].curvature = source[i];
   }
 
   private segmentLength(index: number): number {

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { emptyInput } from '../src/core/types';
+import { BASE_GRIP, emptyInput } from '../src/core/types';
 import { createCar, deslot, PHYSICS, recoverDeslotted, resolveCarContacts, stepCar } from '../src/physics/CarPhysics';
 import { branchProfile, LANE_CHANGE_LENGTH } from '../src/track/TrackModel';
 import { disableDeslots, makeCtx, makeTrack, testMap } from './helpers';
@@ -345,5 +345,41 @@ describe('deslot and recovery', () => {
     expect(car.lane).toBe(0);
     expect(car.recoverGrace).toBeGreaterThan(0);
     expect(car.penalties.length).toBeGreaterThan(0);
+  });
+
+  it('cools the tyre penalty off after a contact instead of keeping it forever', () => {
+    const track = makeTrack();
+    const car = createCar(0, 'P1', 0, track, 60, 0);
+    car.speed = 20;
+    // What a car-to-car bump sets: without decay this cut grip for good and
+    // caused "random" deslots long after the contact.
+    car.gripPenalty = 2.4;
+    const ctx = makeCtx(track, [car]);
+    for (let i = 0; i < 400; i++) stepCar(car, input({ throttle: 0.2 }), 1 / 60, ctx);
+    expect(car.gripPenalty).toBeLessThan(0.1);
+  });
+
+  it('forgives a brief grip spike without deslotting', () => {
+    // This test needs the real grip, not the blanket disableDeslots() above.
+    PHYSICS.grip = BASE_GRIP;
+    const track = makeTrack();
+    let bendS = 0;
+    for (const sample of track.samples) {
+      if (Math.abs(sample.curvature) > Math.abs(track.sampleAt(bendS).curvature)) bendS = sample.s;
+    }
+    const car = createCar(0, 'P1', 0, track, bendS, 0);
+    // A quarter of a second at 1.55x the corner target is under the
+    // instant-deslot threshold and builds less slide than the mid-slide
+    // deslot needs — spikes that short are forgiven.
+    car.speed = track.cornerSpeedLimit(bendS) * 1.55;
+    const ctx = makeCtx(track, [car]);
+    for (let i = 0; i < 15; i++) stepCar(car, input(), 1 / 60, ctx);
+    expect(car.deslotted).toBe(false);
+    expect(car.slide).toBeGreaterThan(0);
+    // Lifting off recovers the slide quickly.
+    car.speed = track.cornerSpeedLimit(bendS) * 0.8;
+    for (let i = 0; i < 30; i++) stepCar(car, input({ brake: true }), 1 / 60, ctx);
+    expect(car.deslotted).toBe(false);
+    expect(car.slide).toBeLessThan(0.5);
   });
 });

@@ -13,4 +13,11 @@ describe('tyre-squeal feedback', () => {
     expect(skidIntensity(0, 0.95, 40)).toBeGreaterThan(early);
     expect(skidIntensity(1, 1.5, 40)).toBe(1);
   });
+
+  it('kicks in from half the grip budget so the limit is heard early', () => {
+    // Half the available grip already whispers — the warning must precede
+    // the slide, not arrive with it.
+    expect(skidIntensity(0, 0.5, 40)).toBeGreaterThan(0);
+    expect(skidIntensity(0, 0.5, 40)).toBeLessThan(skidIntensity(0, 0.7, 40));
+  });
 });
