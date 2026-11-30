@@ -5,9 +5,9 @@ import { readMapFile, downloadMap } from '../track/MapFormat';
 import { RaceManager } from '../game/RaceManager';
 import {
   clamp, emptyInput, CAR_COLORS, type CameraMode, type CarInput, type CarVisual,
-  type Difficulty, type MapDefinition, type RaceSnapshot, type Vec2,
+  type Difficulty, type MapDefinition, type RaceSnapshot,
 } from './types';
-import { nearestTrackPosition, PHYSICS } from '../physics/CarPhysics';
+import { PHYSICS } from '../physics/CarPhysics';
 import { GameRenderer } from '../render/GameRenderer';
 import { codeToLink, inviteCodeFromLocation, P2P, type NetMessage } from '../net/P2P';
 import { UI } from '../ui/UI';
@@ -40,12 +40,10 @@ export class Game {
   private gamepadPrev = new Set<number>();
   private pointerDown = false;
   private rightDown = false;
-  private dragging = false;
   private panning = false;
   private lastPointer = { x: 0, y: 0 };
   private touchPoints = new Map<number, { x: number; y: number }>();
   private gesture: { dist: number; mx: number; my: number } | null = null;
-  private dragWorld: Vec2 | null = null;
   private cameraMode: CameraMode = 'follow';
 
   private menuOpen = true;
@@ -234,8 +232,6 @@ export class Game {
     input.brake = this.rightDown || this.keys.has('s') || this.keys.has('arrowdown') || this.gamepad.brake;
     input.laneChangeHeld = this.ui.laneChangeHeld || this.keys.has(' ')
       || this.keys.has('f') || this.gamepad.lane;
-    input.dragActive = this.dragging;
-    input.recoverAt = this.dragging ? this.dragWorld : null;
     this.ui.setDriverFeedback(input.throttle, input.laneChangeHeld, input.brake);
     return input;
   }
@@ -379,22 +375,13 @@ export class Game {
         this.touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (this.touchPoints.size >= 2) {
           this.pointerDown = false;
-          this.dragging = false;
           this.panning = false;
           this.gesture = this.gestureState();
           e.preventDefault();
           return;
         }
       }
-      const picked = this.renderer.pickCar(e.clientX, e.clientY, this.snapshot?.cars ?? []);
-      const local = this.localCar();
-      if (picked === this.localId && local?.deslotted) {
-        this.dragging = true;
-        this.dragWorld = this.renderer.screenToWorld(e.clientX, e.clientY);
-        this.sendDrag(true);
-      } else if (!touch) {
-        this.pointerDown = true;
-      }
+      if (!touch) this.pointerDown = true;
     });
 
     canvas.addEventListener('pointermove', (e) => {
@@ -417,20 +404,12 @@ export class Game {
         this.renderer.camera.panBy(e.clientX - this.lastPointer.x, e.clientY - this.lastPointer.y);
         this.lastPointer = { x: e.clientX, y: e.clientY };
       }
-      if (!this.dragging) return;
-      this.dragWorld = this.renderer.screenToWorld(e.clientX, e.clientY);
-      this.sendDrag(true);
     });
 
     const release = (e: PointerEvent) => {
       if (e.pointerType === 'touch') {
         this.touchPoints.delete(e.pointerId);
         if (this.touchPoints.size < 2) this.gesture = null;
-      }
-      if (this.dragging) {
-        this.dragging = false;
-        if (this.dragWorld) this.recoverLocal(this.dragWorld);
-        this.sendDrag(false);
       }
       if (e.button === 1) this.panning = false;
       if (e.button === 2) this.rightDown = false;
@@ -441,7 +420,6 @@ export class Game {
     window.addEventListener('blur', () => {
       this.pointerDown = false;
       this.rightDown = false;
-      this.dragging = false;
       this.touchPoints.clear();
       this.gesture = null;
       this.keys.clear();
@@ -457,7 +435,6 @@ export class Game {
       this.keys.add(key);
       if (this.ui.hasOverlay || this.menuOpen) return;
       if (key === 'c') this.toggleCamera();
-      if (key === 'r') this.reslot();
       if (key === 'escape') this.handleAction('open-menu');
       if (key === '+' || key === '=') this.renderer.camera.zoomByScale(1.25);
       if (key === '-' || key === '_') this.renderer.camera.zoomByScale(0.8);
@@ -477,39 +454,6 @@ export class Game {
 
   private toggleCamera(): void {
     this.cameraMode = this.cameraMode === 'overview' ? 'follow' : 'overview';
-  }
-
-  /** One-tap reslot: snap the deslotted car to the nearest rail with a penalty. */
-  private reslot(): void {
-    const car = this.localCar();
-    if (!car?.deslotted) return;
-    if (this.role === 'guest') {
-      this.p2p?.sendToHost({
-        type: 'recover', carId: this.localId, pos: nearestTrackPosition(this.track, car.world),
-      });
-      return;
-    }
-    if (this.race?.reslotCar(this.localId)) {
-      this.snapshot = this.race.snapshot();
-      this.ui.toast('Car reslotted — back on track (+3s)', 'good');
-    }
-  }
-
-  private sendDrag(active: boolean): void {
-    if (this.role !== 'guest' || !this.p2p) return;
-    this.p2p.sendToHost({
-      type: 'drag', seq: ++this.seq, active,
-      carId: this.localId, pos: active ? this.dragWorld : null,
-    });
-  }
-
-  private recoverLocal(pos: Vec2): void {
-    if (this.role === 'guest') {
-      this.p2p?.sendToHost({ type: 'recover', carId: this.localId, pos });
-    } else if (this.race) {
-      this.race.recoverCar(this.localId, pos);
-      this.snapshot = this.race.snapshot();
-    }
   }
 
   private remoteInput(carId: number): CarInput {
@@ -609,19 +553,6 @@ export class Game {
         this.remoteInput(carId).pitToggle = true;
         break;
       }
-      case 'drag': {
-        const carId = this.peerCars.get(peerId);
-        if (carId === undefined || msg.carId !== carId) return;
-        const input = this.remoteInput(carId);
-        input.dragActive = msg.active;
-        input.recoverAt = msg.active ? msg.pos : null;
-        break;
-      }
-      case 'recover': {
-        const carId = this.peerCars.get(peerId);
-        if (carId !== undefined && carId === msg.carId) this.race?.recoverCar(carId, msg.pos);
-        break;
-      }
       case 'chat':
         this.ui.toast(msg.text);
         break;
@@ -697,9 +628,6 @@ export class Game {
         return;
       case 'zoom-out':
         this.renderer.camera.zoomByScale(0.8);
-        return;
-      case 'reslot':
-        this.reslot();
         return;
       case 'toggle-safety':
         if (this.role === 'guest') { this.ui.toast('The host decides on the safety car', 'warn'); return; }

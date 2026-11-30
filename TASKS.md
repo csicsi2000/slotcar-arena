@@ -8,6 +8,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Make deslotting physics look realistic — especially which direction the car flies out.
 - [x] Make the car decelerate faster when no power is detected, like a real slot car.
 - [x] Automatically reslot the player's car after it falls out (instead of requiring manual recovery).
+- [x] Remove manual reslotting entirely — a deslotted car can only wait for the marshal, so coming off always costs the same fixed time.
 - [x] Overall: give the game the feel of real slot-car racing.
 - [x] Raise cornering speed, acceleration and deceleration a bit further.
 - [x] Make deslotting on a bridge look like the car falls off the track.

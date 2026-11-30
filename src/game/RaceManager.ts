@@ -9,7 +9,7 @@ const SAFETY_PACE = 26;
 const SAFETY_RUN = 38;
 import { branchProfile, PIT_BRANCH_LENGTH, type TrackModel } from '../track/TrackModel';
 import {
-  createCar, gripAvailable, gripDemand, nearestTrackPosition, penaltyTime, recoverDeslotted,
+  createCar, gripAvailable, gripDemand, penaltyTime,
   resolveCarContacts, stepCar,
   type PhysicsContext,
 } from '../physics/CarPhysics';
@@ -83,26 +83,6 @@ export class RaceManager {
     return this.cars.find((c) => c.id === id);
   }
 
-  /** Drop a deslotted car at a world position and try to place it back on the track. */
-  recoverCar(id: number, pos: Vec2): boolean {
-    const car = this.getCar(id);
-    if (!car || !car.deslotted) return false;
-    const result = recoverDeslotted(
-      car, this.track, pos,
-      (c, seconds, reason) => this.addPenalty(c, seconds, reason),
-      (text, kind) => this.emit(text, kind),
-    );
-    this.updatePositions();
-    return result;
-  }
-
-  /** One-tap recovery: snap the car to the nearest rail and rejoin the race. */
-  reslotCar(id: number): boolean {
-    const car = this.getCar(id);
-    if (!car || !car.deslotted) return false;
-    return this.recoverCar(id, nearestTrackPosition(this.track, car.world));
-  }
-
   startSession(type: SessionType): void {
     const cfg = SESSION_CONFIG[type];
     this.session = {
@@ -143,7 +123,6 @@ export class RaceManager {
       car.lateral = this.track.laneOffset(car.lane);
       car.inPit = false;
       car.deslotted = false;
-      car.dragging = false;
       car.world = this.track.pointAt(gridS, car.lateral);
       car.worldVel = { x: 0, z: 0 };
       car.worldAngle = this.track.headingAt(gridS);

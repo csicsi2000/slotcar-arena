@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { CameraMode, CarVisual, Vec2 } from '../core/types';
+import type { CameraMode, CarVisual } from '../core/types';
 import { clamp, lerp } from '../core/types';
 import type { TrackModel } from '../track/TrackModel';
 
@@ -15,8 +15,6 @@ export class CameraController {
   private followZoom = 1;
   private pan = new THREE.Vector2();
   private look = new THREE.Vector3();
-  private raycaster = new THREE.Raycaster();
-  private plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(48, aspect, 0.1, 1200);
@@ -141,17 +139,5 @@ export class CameraController {
   resize(aspect: number): void {
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
-  }
-
-  /** Convert a pointer position to a world point on the table plane. */
-  screenToWorld(clientX: number, clientY: number, rect: DOMRect): Vec2 | null {
-    const ndc = new THREE.Vector2(
-      ((clientX - rect.left) / rect.width) * 2 - 1,
-      -((clientY - rect.top) / rect.height) * 2 + 1,
-    );
-    this.raycaster.setFromCamera(ndc, this.camera);
-    const hit = new THREE.Vector3();
-    if (!this.raycaster.ray.intersectPlane(this.plane, hit)) return null;
-    return { x: hit.x, z: hit.z };
   }
 }

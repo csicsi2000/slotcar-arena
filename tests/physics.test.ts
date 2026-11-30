@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { BASE_GRIP, emptyInput } from '../src/core/types';
-import { createCar, deslot, PHYSICS, recoverDeslotted, resolveCarContacts, stepCar } from '../src/physics/CarPhysics';
+import { createCar, deslot, PHYSICS, resolveCarContacts, stepCar } from '../src/physics/CarPhysics';
 import { branchProfile, LANE_CHANGE_LENGTH } from '../src/track/TrackModel';
 import { disableDeslots, makeCtx, makeTrack, testMap } from './helpers';
 
@@ -352,22 +352,21 @@ describe('deslot and recovery', () => {
     expect(car.deslotted).toBe(false);
   });
 
-  it('recovers a deslotted car onto the road with a penalty', () => {
+  it('stays off until the marshal reslots it — no early way back', () => {
     const track = makeTrack();
     const car = createCar(0, 'P1', 0, track, 0.3 * track.length, 0);
     car.speed = 20;
     const ctx = makeCtx(track, [car]);
     deslot(car, ctx, 'test');
+    // Nothing the player tries shortens the wait; there is no manual reslot.
+    for (let i = 0; i < 70; i++) {
+      stepCar(car, input({ throttle: 1, laneChangeHeld: true, brake: true }), 0.02, ctx);
+    }
     expect(car.deslotted).toBe(true);
-    const recovered = recoverDeslotted(
-      car, track, track.pointAt(0.3 * track.length, track.laneOffset(0)),
-      ctx.addPenalty, ctx.emit,
-    );
-    expect(recovered).toBe(true);
+    // The marshal then puts it back exactly where it came off.
+    for (let i = 0; i < 100 && car.deslotted; i++) stepCar(car, input(), 0.02, ctx);
     expect(car.deslotted).toBe(false);
-    expect(car.lane).toBe(0);
-    expect(car.recoverGrace).toBeGreaterThan(0);
-    expect(car.penalties.length).toBeGreaterThan(0);
+    expect(Math.abs(track.signedDistance(car.s, 0.3 * track.length))).toBeLessThan(0.01);
   });
 
   it('cools the tyre penalty off after a contact instead of keeping it forever', () => {

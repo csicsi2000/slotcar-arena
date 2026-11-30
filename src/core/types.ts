@@ -80,16 +80,11 @@ export interface CarInput {
   /** Internal/AI pit request. Human players enter the box with laneChangeHeld
    * at the painted pit-entry line — there is no separate pit control. */
   pitToggle: boolean;
-  /** World position of the pointer while recovering a deslotted car. */
-  recoverAt: Vec2 | null;
-  /** True while the pointer is held down on a deslotted car. */
-  dragActive: boolean;
 }
 
 export function emptyInput(): CarInput {
   return {
     throttle: 0, brake: false, laneChangeHeld: false, pitToggle: false,
-    recoverAt: null, dragActive: false,
   };
 }
 
@@ -143,8 +138,6 @@ export interface CarState {
   finished: boolean;
   finishTime: number;
   position: number;
-  /** Set while the player is actively dragging a deslotted car. */
-  dragging: boolean;
   /** Prevents the same contact from firing penalties every frame. */
   contactCooldown: number;
   /** 0..1 accumulated tyre/mechanical wear; reduces grip. */

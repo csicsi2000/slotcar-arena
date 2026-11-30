@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { CameraMode, CarVisual, SafetyCarState, Vec2 } from '../core/types';
+import type { CameraMode, CarVisual, SafetyCarState } from '../core/types';
 import { skidIntensity, wrapAngle } from '../core/types';
 import { TrackModel } from '../track/TrackModel';
 import { CameraController } from './CameraController';
@@ -14,7 +14,6 @@ export class GameRenderer {
   readonly scene = new THREE.Scene();
   readonly camera: CameraController;
 
-  private canvas: HTMLCanvasElement;
   private track: TrackModel | null = null;
   private trackRenderer: TrackRenderer | null = null;
   private environment: Environment;
@@ -29,7 +28,6 @@ export class GameRenderer {
   private scYaw = 0;
 
   constructor(canvas: HTMLCanvasElement) {
-    this.canvas = canvas;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -192,37 +190,6 @@ export class GameRenderer {
     const h = Math.max(1, window.innerHeight);
     this.renderer.setSize(w, h, false);
     this.camera.resize(w / h);
-  }
-
-  screenToWorld(clientX: number, clientY: number): Vec2 | null {
-    return this.camera.screenToWorld(clientX, clientY, this.canvas.getBoundingClientRect());
-  }
-
-  /** Find the car whose screen-space position is closest to the pointer. */
-  pickCar(clientX: number, clientY: number, visuals: CarVisual[]): number | null {
-    if (!this.track) return null;
-    const rect = this.canvas.getBoundingClientRect();
-    let best: number | null = null;
-    let bestDist = 56;
-    const p = new THREE.Vector3();
-    for (const raw of visuals) {
-      // Pick the car the player actually sees: the smoothed, extrapolated
-      // position, not the lagging network snapshot.
-      const v = this.smooth.get(raw.id) ?? raw;
-      const world = v.deslotted ? v.world : this.track.pointAt(v.s, v.lateral);
-      // Include elevation so cars on bridges can be picked in the close view.
-      const y = v.deslotted ? 0.1 : this.track.sampleAt(v.s).y + 0.6;
-      p.set(world.x, y, world.z).project(this.camera.camera);
-      if (p.z > 1) continue;
-      const sx = rect.left + (p.x * 0.5 + 0.5) * rect.width;
-      const sy = rect.top + (-p.y * 0.5 + 0.5) * rect.height;
-      const d = Math.hypot(sx - clientX, sy - clientY);
-      if (d < bestDist) {
-        bestDist = d;
-        best = v.id;
-      }
-    }
-    return best;
   }
 
   dispose(): void {

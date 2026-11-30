@@ -1,4 +1,4 @@
-import type { MapDefinition, RaceSnapshot, Vec2 } from '../core/types';
+import type { MapDefinition, RaceSnapshot } from '../core/types';
 import { uid } from '../core/types';
 
 export type P2PRole = 'host' | 'guest';
@@ -10,8 +10,6 @@ export type NetMessage =
   | { type: 'input'; seq: number; throttle: number; brake: boolean; laneChangeHeld: boolean }
   | { type: 'lane'; seq: number; delta: number }
   | { type: 'pit'; seq: number }
-  | { type: 'drag'; seq: number; active: boolean; carId: number; pos: Vec2 | null }
-  | { type: 'recover'; carId: number; pos: Vec2 }
   | { type: 'state'; snapshot: RaceSnapshot }
   | { type: 'command'; cmd: 'practice' | 'qualifying' | 'race' | 'safety' | 'skip' }
   | { type: 'chat'; text: string }

@@ -131,7 +131,6 @@ export class UI {
         <div class="hud-top-right">
           <div class="hud-chip"><div class="small">Network</div><div class="big" id="hud-net" style="font-size:14px">Offline</div></div>
           <button class="btn small" data-hud="camera">View: Follow</button>
-          <button class="btn small danger reslot-button" data-hud="reslot" style="display:none">Reslot (R)</button>
           <button class="btn small" data-hud="safety">Safety Car</button>
           <button class="btn small" data-hud="practice">Practice</button>
           <button class="btn small" data-hud="qualifying">Qualify</button>
@@ -177,7 +176,6 @@ export class UI {
           </div>
           <button class="mobile-lane lane-hold" id="mobile-lane" data-hud="lanechange">LANE<br />CHANGE<small>hold</small></button>
           <div class="mobile-small-row">
-            <button class="mobile-small danger reslot-button" data-hud="reslot" style="display:none">RESLOT</button>
             <button class="mobile-small" data-hud="menu">MENU</button>
           </div>
         </div>
@@ -474,7 +472,7 @@ export class UI {
         <div class="menu-section-title">Select circuit</div>
         <div class="map-grid">${cards}</div>
         <div class="menu-footer">
-          <div class="hint"><b>Throttle:</b> drag the lever up / hold W / right trigger · <b>Lane change:</b> hold Space, F, LANE CHANGE button or controller A/RB at the lane-change points (works for the box/pit lane too) · <b>Box lane:</b> P or B · <b>Brake:</b> S or left trigger · <b>Follow view:</b> C / Y / FOLLOW VIEW button zooms onto your car · <b>Zoom:</b> wheel, pinch or + / − buttons · <b>Reslot:</b> R or the red RESLOT button when you come off · <b>On touch screens:</b> use the big pedal and LANE CHANGE button; two-finger drag pans and pinch or ZOOM +/− zooms (also in follow view); keep the phone in landscape</div>
+          <div class="hint"><b>Throttle:</b> drag the lever up / hold W / right trigger · <b>Lane change:</b> hold Space, F, LANE CHANGE button or controller A/RB at the lane-change points (works for the box/pit lane too) · <b>Box lane:</b> P or B · <b>Brake:</b> S or left trigger · <b>Follow view:</b> C / Y / FOLLOW VIEW button zooms onto your car · <b>Zoom:</b> wheel, pinch or + / − buttons · <b>If you come off:</b> the marshal puts you back on after a moment · <b>On touch screens:</b> use the big pedal and LANE CHANGE button; two-finger drag pans and pinch or ZOOM +/− zooms (also in follow view); keep the phone in landscape</div>
           <div class="hud-chip"><div class="small">Session</div><div class="big" style="font-size:14px">${esc(data.netStatus)} · ${data.peerCount} rival(s)</div></div>
         </div>
       </div>`;
@@ -597,7 +595,7 @@ export class UI {
 
     const deslot = $('hud-deslot');
     deslot.textContent = data.deslotted
-      ? 'DESLOTTED — the marshal reslots you (or press R).'
+      ? 'DESLOTTED — hold on, the marshal is coming…'
       : data.penalties > 0 ? `Penalties +${data.penalties.toFixed(0)}s` : '';
 
     const next = $('hud-next-change');
@@ -610,9 +608,6 @@ export class UI {
       next.style.color = '';
     }
 
-    this.hud.querySelectorAll<HTMLButtonElement>('.reslot-button').forEach((btn) => {
-      btn.style.display = data.deslotted ? '' : 'none';
-    });
     const following = data.cameraMode === 'follow';
     this.hud.querySelectorAll<HTMLButtonElement>('[data-hud="camera"]').forEach((btn) => {
       btn.textContent = btn.classList.contains('mobile-follow')
@@ -740,13 +735,12 @@ export class UI {
           <tr><td>Enter box lane</td><td>Hold lane change at the painted pit-entry line — any lane works</td><td>A / Cross or RB / R1 at the pit line</td></tr>
           <tr><td>Follow view (toggle)</td><td>C or the FOLLOW VIEW / CAMERA button</td><td>Y / Triangle</td></tr>
           <tr><td>Zoom / pan camera</td><td>Mouse wheel, + / − keys, pinch or ZOOM buttons; middle-mouse drag to pan</td><td>—</td></tr>
-          <tr><td>Reslot / recover</td><td>R or the red RESLOT button; you can also drag the car back</td><td>—</td></tr>
           <tr><td>Menu</td><td>Esc</td><td>Start</td></tr>
-          <tr><td>Touch screens</td><td>Big pedal and LANE CHANGE button (also the box) · CAMERA · drag a deslotted car</td><td>Two-finger drag = pan overview, pinch = zoom in overview or follow view</td></tr>
+          <tr><td>Touch screens</td><td>Big pedal and LANE CHANGE button (also the box) · CAMERA</td><td>Two-finger drag = pan overview, pinch = zoom in overview or follow view</td></tr>
         </tbody>
       </table>
       <p class="hint">Hold the lane-change button: the car switches at the next lane-change point, where a slot branch line crosses between the lanes — a single branch switches one way, a crossed pair switches both ways. The box lane is just another lane: hold the same button at the painted pit-entry line and the branch takes you into the box — from any lane, even beside another car. It merges back automatically at the end. Cars in the same lane cannot pass each other.</p>
-      <p class="hint">Watch the FUEL and TYRES cards on the left — when either runs low a large BOX, BOX! warning appears in the middle of the screen. On a phone or tablet, keep the device in landscape — the portrait view is locked. Press the on-screen pedal and slide up for analog throttle and hold LANE CHANGE at the markers (including the pit-entry line). If you come off, just tap the red RESLOT button. Two fingers pan and pinch to zoom, or tap the on-screen ZOOM + / − buttons.</p>
+      <p class="hint">Watch the FUEL and TYRES cards on the left — when either runs low a large BOX, BOX! warning appears in the middle of the screen. On a phone or tablet, keep the device in landscape — the portrait view is locked. Press the on-screen pedal and slide up for analog throttle and hold LANE CHANGE at the markers (including the pit-entry line). If you come off, the marshal puts you back on after a moment — just wait. Two fingers pan and pinch to zoom, or tap the on-screen ZOOM + / − buttons.</p>
       <div class="modal-actions"><button class="btn primary" data-modal="close">Got it</button></div>
       <div class="hint" style="margin-top:10px">${gamepadConnected ? '🎮 Controller detected.' : 'No controller detected — connect a gamepad and press a button to enable it.'}</div>`);
     modal.querySelectorAll<HTMLButtonElement>('[data-modal]').forEach((b) => { b.onclick = () => this.closeModal(); });

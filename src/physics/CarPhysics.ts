@@ -42,6 +42,9 @@ export const PHYSICS = {
   gravity: 24,
   /** A marshal puts a deslotted car back after this many seconds. */
   autoReslotDelay: 1.7,
+  /** Seconds added to race time when a car deslots. The marshal delay and the
+   * lost momentum already cost real time, so keep this modest. */
+  deslotPenalty: 1,
   /** Laps a full tank lasts at full throttle. */
   fuelLaps: 4.5,
   /** Tyre wear accumulated per lap of driving (0..1). */
@@ -106,7 +109,6 @@ export function createCar(
     finished: false,
     finishTime: 0,
     position: id + 1,
-    dragging: false,
     contactCooldown: 0,
     wear: 0,
     gripPenalty: 0,
@@ -235,7 +237,7 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   }
 
   if (car.deslotted) {
-    stepDeslotted(car, input, dt, ctx);
+    stepDeslotted(car, dt, ctx);
     return;
   }
 
@@ -475,20 +477,8 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
   }
 }
 
-function stepDeslotted(car: CarState, input: CarInput, dt: number, ctx: PhysicsContext): void {
+function stepDeslotted(car: CarState, dt: number, ctx: PhysicsContext): void {
   car.deslotTime += dt;
-  if (input.dragActive && input.recoverAt) {
-    car.world = clampToTable(input.recoverAt);
-    car.worldVel = { x: 0, z: 0 };
-    car.worldY = 0;
-    car.worldVelY = 0;
-    car.falling = false;
-    car.spin = 0;
-    car.dragging = true;
-    return;
-  }
-  if (car.dragging) attemptRecovery(car, ctx);
-  if (!car.deslotted) return;
 
   // Off the slot the car skates across the plastic on its tyres and body:
   // sliding friction scrubs speed quickly and the spin dies out.
@@ -534,7 +524,6 @@ function stepDeslotted(car: CarState, input: CarInput, dt: number, ctx: PhysicsC
 /** Put a deslotted car straight back into a given lane at arc length s. */
 export function placeOnTrack(car: CarState, track: TrackModel, s: number, lane: number): void {
   car.deslotted = false;
-  car.dragging = false;
   car.deslotTime = 0;
   car.s = track.wrapS(s);
   car.prevS = car.s;
@@ -555,47 +544,6 @@ export function placeOnTrack(car: CarState, track: TrackModel, s: number, lane: 
   car.lateral = track.laneOffset(lane);
   car.world = track.pointAt(car.s, car.lateral);
   car.worldAngle = track.headingAt(car.s);
-}
-
-/** Explicit recovery used when the pointer is released on a deslotted car. */
-export function recoverDeslotted(
-  car: CarState,
-  track: TrackModel,
-  pos: Vec2,
-  addPenalty: (car: CarState, seconds: number, reason: string) => void,
-  emit: (text: string, kind: GameEvent['kind']) => void,
-): boolean {
-  if (!car.deslotted) return false;
-  car.world = clampToTable(pos);
-  car.dragging = false;
-  const ctx: PhysicsContext = {
-    track, cars: [car], canDrive: true, safetyActive: false, safetySpeed: 0,
-    addPenalty, emit, random: Math.random,
-  };
-  attemptRecovery(car, ctx);
-  return !car.deslotted;
-}
-
-function attemptRecovery(car: CarState, ctx: PhysicsContext): void {
-  car.dragging = false;
-  const track = ctx.track;
-  const proj = track.project(car.world);
-  const onPit = track.inPitZone(proj.s) && Math.abs(proj.lateral - track.pitOffset) < 3.4;
-  const onRoad = Math.abs(proj.lateral) <= track.map.width / 2 + 1.2;
-
-  if (!onPit && !onRoad) return;
-
-  if (onPit) {
-    placeOnTrack(car, track, proj.s, track.pitLane);
-    ctx.addPenalty(car, 2, 'Recovered in the pit lane');
-    ctx.emit(`${car.name} recovered in the pits (+2s)`, 'good');
-  } else {
-    // On-road recovery must stay on the road: nearestLane() can otherwise pick
-    // the pit lane for a lateral near the outside edge even outside the pits.
-    placeOnTrack(car, track, proj.s, Math.min(nearestLane(track, proj.lateral), track.roadEdgeLane));
-    ctx.addPenalty(car, 3, 'Off-track recovery');
-    ctx.emit(`${car.name} back on track (+3s)`, 'good');
-  }
 }
 
 /**
@@ -642,7 +590,6 @@ export function deslot(car: CarState, ctx: PhysicsContext, reason: string): void
 
   car.deslotted = true;
   car.deslotTime = 0;
-  car.dragging = false;
   car.offCount++;
   car.speed = 0;
   car.slide = 1;
@@ -650,27 +597,8 @@ export function deslot(car: CarState, ctx: PhysicsContext, reason: string): void
   car.targetLane = car.lane;
   car.contactCooldown = 0.5;
   car.pitRequest = false;
-  ctx.addPenalty(car, 2, reason);
+  ctx.addPenalty(car, PHYSICS.deslotPenalty, reason);
   ctx.emit(`${car.name} DESLOTTED — ${reason}!`, 'warn');
-}
-
-function nearestLane(track: TrackModel, lateral: number): number {
-  const edge = track.roadEdgeLane;
-  if (lateral > track.laneOffset(edge) + track.laneWidth * 0.6) return track.pitLane;
-  return clamp(Math.round(lateral / track.laneWidth + (track.map.laneCount - 1) / 2), 0, edge);
-}
-
-/**
- * Snap an arbitrary world position to the closest point on the rail network.
- * Used by the one-tap RESLOT button: the car rejoins on the nearest lane (or
- * the pit lane when it is close to the pits) instead of needing a drag.
- */
-export function nearestTrackPosition(track: TrackModel, pos: Vec2): Vec2 {
-  const proj = track.project(pos);
-  const onPit = track.inPitZone(proj.s) && Math.abs(proj.lateral - track.pitOffset) < 3.4;
-  if (onPit) return track.pointAt(proj.s, track.pitOffset);
-  const lane = clamp(nearestLane(track, proj.lateral), 0, track.roadEdgeLane);
-  return track.pointAt(proj.s, track.laneOffset(lane));
 }
 
 function clampToTable(p: Vec2): Vec2 {

@@ -34,35 +34,6 @@ describe('RaceManager', () => {
     expect(race.session.results.length).toBe(1);
   });
 
-  it('places recovering cars into the pit lane when dropped there', () => {
-    const track = makeTrack();
-    const race = new RaceManager(track);
-    const car = race.addCar(0, 'P1', 0);
-    car.deslotted = true;
-    const s = 0.1 * track.length;
-    const recovered = race.recoverCar(0, track.pointAt(s, track.pitOffset));
-    expect(recovered).toBe(true);
-    expect(car.lane).toBe(track.pitLane);
-    expect(car.inPit).toBe(true);
-  });
-
-  it('reslots a deslotted car onto the nearest lane with a penalty', () => {
-    const track = makeTrack();
-    const race = new RaceManager(track);
-    const car = race.addCar(0, 'P1', 0);
-    const s = 0.4 * track.length;
-    car.s = s;
-    car.lateral = track.laneOffset(1);
-    car.deslotted = true;
-    car.world = track.pointAt(s, track.laneOffset(1) + 30);
-    const recovered = race.reslotCar(0);
-    expect(recovered).toBe(true);
-    expect(car.deslotted).toBe(false);
-    expect(car.lane).toBe(1);
-    expect(car.penalties.length).toBeGreaterThan(0);
-    expect(car.recoverGrace).toBeGreaterThan(0);
-  });
-
   it('enforces the auto safety-car cooldown even after events are pruned', () => {
     const track = makeTrack();
     const race = new RaceManager(track);
@@ -113,18 +84,6 @@ describe('RaceManager', () => {
     b.finishTime = 100;
     race.skipSession();
     expect(race.session.results[0].carId).toBe(1);
-  });
-
-  it('does not recover an on-road car into the pit lane outside the pit zone', () => {
-    const track = makeTrack();
-    const race = new RaceManager(track);
-    const car = race.addCar(0, 'P1', 0);
-    const s = 0.5 * track.length;
-    const lateral = track.laneOffset(track.roadEdgeLane) + track.laneWidth * 0.7;
-    car.deslotted = true;
-    expect(race.recoverCar(0, track.pointAt(s, lateral))).toBe(true);
-    expect(car.lane).toBe(track.roadEdgeLane);
-    expect(car.inPit).toBe(false);
   });
 
   it('runs a full race simulation without cars passing in the same lane', () => {
