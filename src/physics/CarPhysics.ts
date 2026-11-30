@@ -73,11 +73,14 @@ export function createCar(
   track: TrackModel,
   s: number,
   lane: number,
+  robot = false,
 ): CarState {
   const lateral = track.laneOffset(lane);
   const pos = track.pointAt(s, lateral);
   return {
     id, name, colorIndex,
+    robot,
+    jumpStart: false,
     s: track.wrapS(s),
     prevS: track.wrapS(s),
     speed: 0,

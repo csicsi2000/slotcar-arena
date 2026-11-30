@@ -40,7 +40,8 @@ describe('RaceManager', () => {
     const car = race.addCar(0, 'P1', 0);
     race.setSafetyCarEnabled(true);
     race.startSession('race');
-    race.update(4, new Map());
+    // The F1 start (five lights + a random hold) can run up to 7 s.
+    race.update(8, new Map());
 
     // Force a real physics deslot on the tightest corner.
     let bendS = 0;
@@ -151,7 +152,8 @@ describe('RaceManager', () => {
     race.addCar(0, 'P1', 0);
     race.setSafetyCarEnabled(true);
     race.startSession('race');
-    race.update(4, new Map());
+    // The F1 start (five lights + a random hold) can run up to 7 s.
+    race.update(8, new Map());
     race.triggerSafetyCar('test');
     expect(race.safety.active).toBe(true);
     expect(race.safety.lateral).toBeCloseTo(track.safetyOffset, 6);
@@ -177,7 +179,8 @@ describe('RaceManager', () => {
     for (let id = 0; id < 2; id++) race.addCar(100 + id, `AI ${id}`, id);
     const drivers = race.cars.map((c) => new AIDriver(c.id, 'hard'));
     race.startSession('race');
-    race.update(4, new Map());
+    // The F1 start (five lights + a random hold) can run up to 7 s.
+    race.update(8, new Map());
     let serviced = false;
     for (let frame = 0; frame < 60 * 400 && race.session.phase === 'running'; frame++) {
       const inputs = new Map();

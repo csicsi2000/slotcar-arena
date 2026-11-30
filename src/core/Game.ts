@@ -10,7 +10,8 @@ import {
 import { PHYSICS } from '../physics/CarPhysics';
 import { GameRenderer } from '../render/GameRenderer';
 import { codeToLink, inviteCodeFromLocation, P2P, type NetMessage } from '../net/P2P';
-import { UI } from '../ui/UI';
+import { SnapshotBuffer } from '../net/SnapshotBuffer';
+import { UI, type MenuData } from '../ui/UI';
 import { AIDriver } from '../game/AIDriver';
 import { SoundManager } from '../audio/SoundManager';
 
@@ -33,6 +34,8 @@ export class Game {
   private playerName = 'Player 1';
   private localId = 0;
   private snapshot: RaceSnapshot | null = null;
+  /** Guest-side buffer: turns the host's periodic snapshots into smooth motion. */
+  private netBuffer = new SnapshotBuffer();
 
   private keys = new Set<string>();
   /** Polled once per frame: right trigger = throttle, A/RB = lane change. */
@@ -56,6 +59,8 @@ export class Game {
 
   private peerCars = new Map<number, number>();
   private peerNames = new Map<number, string>();
+  /** The host's racer name, learned from the welcome message on guests. */
+  private hostName = '';
   private remoteInputs = new Map<number, CarInput>();
   private aiDrivers = new Map<number, AIDriver>();
   private aiCount = 2;
@@ -63,6 +68,8 @@ export class Game {
   private difficulty: Difficulty = 'medium';
   private sound = new SoundManager();
   private lastCountdownBeep = -1;
+  /** Last F1 start light that has beeped, so each pod chimes once. */
+  private lastLightsBeep = 0;
   private lastEventId = 0;
   private wasSafetyActive = false;
 
@@ -100,7 +107,7 @@ export class Game {
     if (this.role !== 'guest') {
       for (let i = 0; i < this.aiCount; i++) {
         const id = AI_BASE + i;
-        this.race.addCar(id, `AI ${i + 1}`, id % CAR_COLORS.length);
+        this.race.addCar(id, `AI ${i + 1}`, id % CAR_COLORS.length, true);
         this.aiDrivers.set(id, new AIDriver(id, this.difficulty));
       }
     }
@@ -116,24 +123,39 @@ export class Game {
       this.createAuthority();
     }
     this.snapshot = null;
+    this.netBuffer.clear();
     this.resultShown = false;
     if (this.role !== 'guest' && this.p2p) this.p2p.send(null, { type: 'map', map });
   }
 
-  private menuData() {
+  private menuData(): MenuData {
     return {
       maps: BUILTIN_MAPS,
       customMaps: this.store.list(),
       activeMapId: this.map.id,
       playerName: this.playerName,
       netStatus: this.role === 'host' ? 'Hosting' : this.role === 'guest' ? 'Connected' : 'Offline',
-      peerCount: this.peerCars.size,
+      players: this.playersInfo(),
       isMultiplayer: this.role !== 'solo',
       aiCount: this.aiCount,
       difficulty: this.difficulty,
       soundEnabled: this.sound.enabled,
       safetyCarEnabled: this.safetyCarEnabled,
     };
+  }
+
+  /** Human drivers for the menu's session players panel. */
+  private playersInfo(): MenuData['players'] {
+    const players = [{ name: this.playerName, carId: this.localId, isLocal: true }];
+    if (this.role === 'guest') {
+      // The guest only knows the host; the rest of the grid arrives via snapshots.
+      players.push({ name: this.hostName || 'Host', carId: 0, isLocal: false });
+    } else {
+      for (const [peerId, carId] of this.peerCars) {
+        players.push({ name: this.peerNames.get(peerId) ?? `Player ${carId}`, carId, isLocal: false });
+      }
+    }
+    return players;
   }
 
   private refreshMenu(): void {
@@ -154,14 +176,16 @@ export class Game {
       for (const input of inputs.values()) input.pitToggle = false;
       this.localInputOneShot.pitToggle = false;
       this.snapshot = this.race.snapshot();
-      if (this.p2p && now - this.lastBroadcast > 50) {
+      // 33 ms snapshots (30 Hz) feed the guests' interpolation buffers with
+      // fine enough steps that the render delay can stay under ~100 ms.
+      if (this.p2p && now - this.lastBroadcast > 33) {
         this.p2p.send(null, { type: 'state', snapshot: this.snapshot });
         this.lastBroadcast = now;
       }
       this.playSessionSounds(this.snapshot);
     }
 
-    if (active && this.role === 'guest' && this.p2p && now - this.lastInputSend > 50) {
+    if (active && this.role === 'guest' && this.p2p && now - this.lastInputSend > 33) {
       const input = this.localInput();
       this.p2p.sendToHost({
         type: 'input', seq: ++this.seq, throttle: input.throttle,
@@ -183,7 +207,21 @@ export class Game {
       if (this.role === 'guest') this.playSessionSounds(this.snapshot);
       this.checkResults(this.snapshot);
       this.updateHUD(this.snapshot);
-      this.renderer.update(dt, this.snapshot.cars, this.localId, this.cameraMode, this.snapshot.safety);
+      // Guests render from the interpolation buffer on a clock delayed past
+      // the snapshot cadence, so cars glide between arrivals instead of
+      // stepping at them. HUD and sounds still use the newest snapshot.
+      const view = this.role === 'guest' ? this.netBuffer.sample(now, this.track) : null;
+      // The F1 start lights are slow-changing, so they always come from the
+      // newest snapshot rather than the delayed view.
+      const startLights = this.snapshot.session.phase === 'countdown'
+        && this.snapshot.session.type === 'race'
+        ? this.snapshot.session.startLights
+        : 0;
+      if (view) {
+        this.renderer.update(dt, view.cars, this.localId, this.cameraMode, view.safety, startLights);
+      } else {
+        this.renderer.update(dt, this.snapshot.cars, this.localId, this.cameraMode, this.snapshot.safety, startLights);
+      }
     } else {
       this.renderer.update(dt, [], this.localId, this.cameraMode);
     }
@@ -252,13 +290,26 @@ export class Game {
   private playSessionSounds(snap: RaceSnapshot): void {
     const session = snap.session;
     if (session.phase === 'countdown') {
-      const n = Math.ceil(session.countdown);
-      if (n !== this.lastCountdownBeep && n > 0) {
-        this.lastCountdownBeep = n;
-        this.sound.play('countdown');
+      if (session.type === 'race') {
+        // F1 start: one low beep as each red light comes on, then GO at the
+        // (random) lights-out moment.
+        this.lastCountdownBeep = 0;
+        if (session.startLights > this.lastLightsBeep) {
+          this.lastLightsBeep = session.startLights;
+          this.sound.play('light');
+        }
+      } else {
+        const n = Math.ceil(session.countdown);
+        if (n !== this.lastCountdownBeep && n > 0) {
+          this.lastCountdownBeep = n;
+          this.sound.play('countdown');
+        }
       }
     } else if (session.phase === 'running') {
-      if (this.lastCountdownBeep > 0) {
+      if (this.lastLightsBeep > 0) {
+        this.lastLightsBeep = 0;
+        this.sound.play('go');
+      } else if (this.lastCountdownBeep > 0) {
         this.lastCountdownBeep = 0;
         this.sound.play('go');
       }
@@ -282,9 +333,26 @@ export class Game {
   }
 
   private checkResults(snap: RaceSnapshot): void {
+    // A session that has just gone live (countdown) closes any open modal on
+    // the host as well — guests already do this in the state handler. The
+    // weekend can auto-start the race while the qualifying results are open.
+    if (snap.session.phase === 'countdown' && this.ui.hasOverlay && !this.menuOpen) {
+      this.ui.closeModal();
+    }
     if (snap.session.phase === 'finished' && !this.resultShown && !this.menuOpen) {
       this.resultShown = true;
-      this.ui.showResults(snap.session.results, snap.session.type, this.localId);
+      const wk = snap.weekend;
+      this.ui.showResults(
+        snap.session.results, snap.session.type, this.localId,
+        wk.active && wk.stage === 'grid'
+          ? {
+            readyCount: wk.readyCarIds.length,
+            humans: wk.humanCarIds.length,
+            youReady: wk.readyCarIds.includes(this.localId),
+            autoIn: wk.autoIn,
+          }
+          : undefined,
+      );
     } else if (snap.session.phase !== 'finished') {
       this.resultShown = false;
     }
@@ -310,6 +378,7 @@ export class Game {
       position: c.position, lap: c.lap, bestLap: c.bestLap, lastLap: c.lastLap,
       prefix: c.id === this.localId ? 'me' : 'other',
     }));
+    const wk = snap.weekend;
     this.ui.updateHUD({
       mapName: this.map.name,
       theme: this.map.theme,
@@ -342,6 +411,18 @@ export class Game {
       nextLaneChange,
       events: snap.events,
       standings,
+      weekend: {
+        active: wk.active,
+        stage: wk.stage,
+        ready: wk.active && (wk.stage === 'practice' || wk.stage === 'grid')
+          ? {
+            youReady: wk.readyCarIds.includes(this.localId),
+            readyCount: wk.readyCarIds.length,
+            humans: wk.humanCarIds.length,
+            autoIn: wk.autoIn,
+          }
+          : null,
+      },
     });
   }
 
@@ -435,6 +516,8 @@ export class Game {
       this.keys.add(key);
       if (this.ui.hasOverlay || this.menuOpen) return;
       if (key === 'c') this.toggleCamera();
+      // R readies up during a weekend practice or grid stage.
+      if (key === 'r') this.handleAction('ready');
       if (key === 'escape') this.handleAction('open-menu');
       if (key === '+' || key === '=') this.renderer.camera.zoomByScale(1.25);
       if (key === '-' || key === '_') this.renderer.camera.zoomByScale(0.8);
@@ -472,6 +555,7 @@ export class Game {
     this.role = role;
     this.peerCars.clear();
     this.peerNames.clear();
+    this.hostName = '';
     this.remoteInputs.clear();
     this.localId = 0;
     this.p2p = new P2P({
@@ -502,9 +586,16 @@ export class Game {
     const carId = this.peerCars.get(peerId);
     this.peerCars.delete(peerId);
     this.peerNames.delete(peerId);
-    if (carId !== undefined) this.remoteInputs.delete(carId);
+    if (carId !== undefined) {
+      this.remoteInputs.delete(carId);
+      // Their car stays on the grid but no longer counts as a waiting human,
+      // otherwise the weekend's READY gate could never complete.
+      const car = this.race?.getCar(carId);
+      if (car) car.robot = true;
+    }
     this.ui.setNetPeers([...this.peerNames.values()]);
     this.ui.toast(`Player ${peerId} left`, 'warn');
+    this.ui.updateMenuPlayers(this.menuData());
   }
 
   private onNetMessage(peerId: number, msg: NetMessage): void {
@@ -519,12 +610,15 @@ export class Game {
         this.p2p.send(peerId, { type: 'map', map: this.map });
         this.ui.setNetPeers([...this.peerNames.values()]);
         this.ui.toast(`${msg.name} joined as car ${carId + 1}`, 'good');
+        this.ui.updateMenuPlayers(this.menuData());
         break;
       }
       case 'welcome':
         if (this.role === 'guest') {
           this.localId = msg.carId;
+          this.hostName = msg.hostName;
           this.ui.setNetLog(`You are racing as car ${msg.carId + 1}.`);
+          this.ui.updateMenuPlayers(this.menuData());
         }
         break;
       case 'map':
@@ -533,6 +627,7 @@ export class Game {
       case 'state':
         if (this.role === 'guest') {
           this.snapshot = msg.snapshot;
+          this.netBuffer.push(msg.snapshot, performance.now());
           if (msg.snapshot.session.phase !== 'idle' && this.ui.hasOverlay) this.ui.closeModal();
         }
         break;
@@ -553,6 +648,14 @@ export class Game {
         this.remoteInput(carId).pitToggle = true;
         break;
       }
+      case 'ready': {
+        // Guest READY toggles arrive here; the host owns the weekend state.
+        const carId = this.peerCars.get(peerId);
+        if (carId === undefined) return;
+        this.race?.setReady(carId, msg.ready);
+        this.closeOverlayForLaunch();
+        break;
+      }
       case 'chat':
         this.ui.toast(msg.text);
         break;
@@ -568,6 +671,7 @@ export class Game {
     this.localId = 0;
     this.peerCars.clear();
     this.peerNames.clear();
+    this.hostName = '';
     this.remoteInputs.clear();
     this.loadMap(this.map);
     this.ui.toast('Left the multiplayer session');
@@ -582,21 +686,65 @@ export class Game {
     this.ui.showMenu(this.menuData());
   }
 
+  /** Host/solo: begin one of the classic single sessions. A manual start
+   * always opts out of a running weekend. */
   private startSession(type: 'practice' | 'qualifying' | 'race'): void {
     if (this.role === 'guest') {
       this.ui.toast('Only the host can control the session', 'warn');
       return;
     }
     if (!this.race) return;
+    if (this.race.weekendActive) this.race.cancelWeekend();
     this.race.startSession(type);
+    this.afterSessionBegin();
+  }
+
+  /** Host/solo: begin the chained F1-style weekend (practice → qualifying → race). */
+  private startWeekend(): void {
+    if (this.role === 'guest') {
+      this.ui.toast('Only the host can start the race weekend', 'warn');
+      return;
+    }
+    if (!this.race) return;
+    this.race.startWeekend();
+    this.afterSessionBegin();
+  }
+
+  /** Shared post-begin bookkeeping for every session start. */
+  private afterSessionBegin(): void {
     // A fresh session restarts event ids at 1; reset the sound cursor so its
     // first countdown and events are not swallowed by the previous session.
     this.lastEventId = 0;
     this.lastCountdownBeep = -1;
+    this.lastLightsBeep = 0;
     this.wasSafetyActive = false;
     this.menuOpen = false;
     this.ui.hideMenu();
     this.ui.closeModal();
+  }
+
+  /** READY in a gated weekend stage. The host records it directly; a guest
+   * sends it to the host, who owns the weekend state. */
+  private toggleReady(): void {
+    if (!this.snapshot?.weekend.active) return;
+    if (this.role === 'guest') {
+      const youReady = this.snapshot.weekend.readyCarIds.includes(this.localId);
+      this.p2p?.sendToHost({ type: 'ready', ready: !youReady });
+      return;
+    }
+    const youReady = this.race?.readyCarIds.includes(this.localId) ?? false;
+    this.race?.setReady(this.localId, !youReady);
+    this.closeOverlayForLaunch();
+  }
+
+  /** A weekend gate can launch the next session from outside the frame loop
+   * (a guest's READY arriving over the network, the host's own READY click).
+   * If an overlay was open, the paused sim would never refresh the snapshot
+   * that would have closed it — so close it here, at the source. */
+  private closeOverlayForLaunch(): void {
+    if (!this.menuOpen && this.ui.hasOverlay && this.race?.session.phase === 'countdown') {
+      this.ui.closeModal();
+    }
   }
 
   private async handleAction(action: string, payload?: any): Promise<any> {
@@ -606,6 +754,12 @@ export class Game {
     switch (action) {
       case 'quick':
         this.startSession('race');
+        return;
+      case 'weekend':
+        this.startWeekend();
+        return;
+      case 'ready':
+        this.toggleReady();
         return;
       case 'practice':
       case 'qualifying':

@@ -98,6 +98,10 @@ export interface CarState {
   id: number;
   name: string;
   colorIndex: number;
+  /** True for AI drivers: they never ready up and never jump the start. */
+  robot: boolean;
+  /** Set once this car is penalised for a false start at the race lights. */
+  jumpStart: boolean;
   /** Arc length along the centreline. */
   s: number;
   prevS: number;
@@ -207,6 +211,9 @@ export interface SessionState {
   totalLaps: number;
   results: ResultRow[];
   startTime: number;
+  /** F1 start: how many of the five red lights are lit (0–5). For races in
+   * the countdown phase; 0 again once the lights have gone out. */
+  startLights: number;
 }
 
 export interface ResultRow {
@@ -250,6 +257,22 @@ export interface GameEvent {
   time: number;
 }
 
+/** The stages of an F1-style race weekend, run back to back. */
+export type WeekendStage = 'practice' | 'qualifying' | 'grid' | 'race' | 'done';
+
+/** Race-weekend progress broadcast in every snapshot so every client shows
+ * the same stage, ready count and auto-advance countdown. */
+export interface WeekendInfo {
+  active: boolean;
+  stage: WeekendStage | null;
+  /** Car ids of drivers that have pressed READY in the current gated stage. */
+  readyCarIds: number[];
+  /** Car ids of every human driver (AI never readies up). */
+  humanCarIds: number[];
+  /** Seconds until the grid stage starts the race by itself (null elsewhere). */
+  autoIn: number | null;
+}
+
 export interface RaceSnapshot {
   t: number;
   cars: CarVisual[];
@@ -258,6 +281,7 @@ export interface RaceSnapshot {
   events: GameEvent[];
   grid: number[];
   mapId: string;
+  weekend: WeekendInfo;
 }
 
 export type CameraMode = 'overview' | 'follow';

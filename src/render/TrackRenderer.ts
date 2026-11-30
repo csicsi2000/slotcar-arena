@@ -269,12 +269,19 @@ function checkerTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/** F1 start gantry: a lit red pod and an unlit one. */
+const LIT_RED = 0xff2e4c;
+const DARK_RED = 0x2a0f16;
 
 /** Builds the complete static track mesh for a map. */
 export class TrackRenderer {
   readonly group = new THREE.Group();
   /** Ground already taken by the track and props; shared with the environment. */
   readonly props: PropSpace;
+  /** The gantry's five red start-light lens meshes, in lighting order. */
+  private startLenses: THREE.Mesh[] = [];
+  /** Lens state cache so the F1 lights only repaint on real changes. */
+  private litLights = -1;
   private disposables: { dispose(): void }[] = [];
 
   constructor(track: TrackModel, theme: Theme) {
@@ -672,8 +679,10 @@ export class TrackRenderer {
     const frameMat = new THREE.MeshStandardMaterial({ color: 0x242b3a, roughness: 0.45, metalness: 0.65 });
     const trimMat = new THREE.MeshStandardMaterial({ color: 0xe63953, roughness: 0.4, metalness: 0.3 });
     const lightBoxMat = new THREE.MeshStandardMaterial({ color: 0x10131a, roughness: 0.6 });
-    const redLightMat = new THREE.MeshBasicMaterial({ color: 0xff2e4c });
-    const greenLightMat = new THREE.MeshBasicMaterial({ color: 0x4ee36a });
+    // The green lens stays dark: the modern F1 start has no green — the lights
+    // simply go out. The red pods light one by one from session state.
+    const greenLightMat = new THREE.MeshBasicMaterial({ color: 0x16301f });
+    this.startLenses = [];
 
     const pillarGeo = new THREE.BoxGeometry(0.48, height, 0.48);
     const baseGeo = new THREE.BoxGeometry(0.9, 0.45, 0.9);
@@ -708,23 +717,38 @@ export class TrackRenderer {
     // 5-pod F1-style starting light cluster under the gantry
     const podGeo = new THREE.BoxGeometry(0.28, 0.62, 0.34);
     const lensGeo = new THREE.SphereGeometry(0.09, 10, 8);
+    this.disposables.push(podGeo, lensGeo);
     for (let i = -2; i <= 2; i++) {
       const z = i * 0.55;
       const pod = new THREE.Mesh(podGeo, lightBoxMat);
       pod.position.set(-0.25, height - 0.5, z);
       gantry.add(pod);
-      const redLens = new THREE.Mesh(lensGeo, redLightMat);
+      // One material per pod so the procedure can light them individually.
+      const redMat = new THREE.MeshBasicMaterial({ color: DARK_RED });
+      const redLens = new THREE.Mesh(lensGeo, redMat);
       redLens.position.set(-0.4, height - 0.38, z);
       const greenLens = new THREE.Mesh(lensGeo, greenLightMat);
       greenLens.position.set(-0.4, height - 0.62, z);
       gantry.add(redLens, greenLens);
+      this.startLenses.push(redLens);
+      this.disposables.push(redMat);
     }
 
     this.group.add(gantry);
     this.disposables.push(
-      frameMat, trimMat, lightBoxMat, redLightMat, greenLightMat,
-      pillarGeo, baseGeo, beamGeo, bannerTex, bannerGeo, bannerMat, podGeo, lensGeo,
+      frameMat, trimMat, lightBoxMat, greenLightMat,
+      pillarGeo, baseGeo, beamGeo, bannerTex, bannerGeo, bannerMat,
     );
+  }
+
+  /** Light the first `lit` of the five F1 start pods; 0 = lights out. */
+  setStartLights(lit: number): void {
+    const n = Math.max(0, Math.min(5, Math.floor(lit)));
+    if (n === this.litLights) return;
+    this.litLights = n;
+    this.startLenses.forEach((lens, i) => {
+      (lens.material as THREE.MeshBasicMaterial).color.setHex(i < n ? LIT_RED : DARK_RED);
+    });
   }
 
 

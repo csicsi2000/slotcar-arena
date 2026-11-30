@@ -151,7 +151,7 @@ export class SoundManager {
     }
   }
 
-  play(name: 'click' | 'countdown' | 'go' | 'crash' | 'penalty' | 'lane' | 'finish'): void {
+  play(name: 'click' | 'countdown' | 'light' | 'go' | 'crash' | 'penalty' | 'lane' | 'finish'): void {
     const ctx = this.ctx;
     if (!ctx || !this.enabled || ctx.state !== 'running') return;
     const now = ctx.currentTime;
@@ -184,7 +184,7 @@ export class SoundManager {
     }
 
     const notes: Record<typeof name, number[]> = {
-      click: [680], countdown: [880], go: [1180], penalty: [230, 180],
+      click: [680], countdown: [880], light: [540], go: [1180], penalty: [230, 180],
       lane: [520, 760], finish: [660, 880, 1180],
     };
     notes[name].forEach((freq, i) => {

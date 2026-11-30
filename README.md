@@ -27,6 +27,7 @@ Then open the URL Vite prints (usually `http://localhost:5173`). Build with `npm
 | Brake (optional) | Right mouse or **S / ↓** | **Left trigger (LT / L2)** |
 | Lane change / enter box (hold) | **Space**, **F**, or the **LANE CHANGE** button | **A / Cross** or **RB / R1** |
 | Enter the box (pit) lane | Hold lane change at the painted pit-entry line — any lane works, no separate pit button | Same lane-change button at the pit line |
+| Ready up (race weekend) | **R** or the **READY** button | — |
 | Follow view (toggle) | **C** or the **FOLLOW VIEW / VIEW** button | **Y / Triangle** |
 | Zoom / pan | Mouse wheel, pinch, on-screen **ZOOM + / −** (also zooms the follow view), middle-mouse drag to pan | — |
 | Menu | **Esc** | **Start** |
@@ -55,11 +56,14 @@ Run `npm test` (Vitest) for the track, physics, pit-lane, contact and race-direc
 
 ## Race format and AI
 
-The HUD has **Practice**, **Qualify** and **Race** controls:
+Play single sessions, or run a full **Race Weekend** F1-style:
 
+- **Race Weekend** (menu button) chains the three sessions automatically. It opens with **Practice**, where every driver gets a **READY** button (or presses **R**) — the moment all human drivers are ready, the weekend moves to **Qualifying** (practice time running out does the same). Qualifying sets the **starting grid**, parks the field on its grid boxes and opens a second READY gate; when everyone readies up (or the countdown timer expires), the race begins.
 - **Practice** – free running with a time limit.
 - **Qualifying** – hot laps set the starting grid, ordered by best lap.
-- **Race** – a 3-lap race from that grid with a countdown, live positions, per-driver lap times (the **Lap Times** panel) and a final classification including penalties.
+- **Race** – an 8-lap race from that grid with live positions, per-driver lap times (the **Lap Times** panel) and a final classification including penalties. Started directly (Quick Race or the Race button) it uses the last known grid.
+
+**Every race start is the full F1 procedure.** Five red lights come on one a second — on the overhead gantry in the 3D world and on the big start panel — and then go out together after a **random hold of up to three seconds**. The grid is live the whole time: throttle works while the lights are on, so anticipating the start is a skill — but a car that moves before the lights go out gets a **+5 s jump-start penalty**. AI drivers never jump and react to lights-out with a human-like delay.
 
 Before a session you can add **0–7 AI opponents** and choose **Easy / Medium / Hard**. AI drivers brake for corners, use lane-change points, defend their line, pit when worn and occasionally make mistakes; the difficulty changes their pace, reaction time and error rate.
 

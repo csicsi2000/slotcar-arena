@@ -10,6 +10,7 @@ export type NetMessage =
   | { type: 'input'; seq: number; throttle: number; brake: boolean; laneChangeHeld: boolean }
   | { type: 'lane'; seq: number; delta: number }
   | { type: 'pit'; seq: number }
+  | { type: 'ready'; ready: boolean }
   | { type: 'state'; snapshot: RaceSnapshot }
   | { type: 'command'; cmd: 'practice' | 'qualifying' | 'race' | 'safety' | 'skip' }
   | { type: 'chat'; text: string }

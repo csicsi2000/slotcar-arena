@@ -57,3 +57,13 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 
 - [x] Show each player's name on their car so players can tell who they are racing against.
 - [x] Simplify joining: the host shares one link, opening or pasting it joins automatically and the guest's reply link is generated and copied for them.
+- [x] Make remote cars glide for guests instead of glitching: render from a buffered, delayed-clock interpolation of the host's 33 ms snapshots rather than chasing each arrival.
+
+## F1 race weekend
+
+- [x] Add a proper F1-style race weekend: Practice → Qualifying → Race, chained automatically from one menu button.
+- [x] Let players press READY during practice (button or R key); when every human driver is ready the weekend switches to qualifying by itself.
+- [x] Gate the race the same way: qualifying sets the grid, parks the field on its grid boxes and waits for everyone to ready up (with a timer so one absent driver cannot stall the weekend).
+- [x] Give every race start the real F1 procedure: five red lights at one-second intervals on the 3D gantry and a HUD panel, then lights out after a random hold so the start cannot be timed.
+- [x] Add jump-start detection: the grid is live while the lights are on, and a car that moves before lights out takes a +5 s penalty; AI drivers wait and launch with a human-like reaction delay.
+- [x] Base the starting grid on the qualifying classification — pole ahead, staggered rows, everyone else at the back.

@@ -159,6 +159,49 @@ textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12px; resi
   font-family: 'Rajdhani'; font-size: 120px; font-weight: 700; color: white;
   text-shadow: 0 0 40px rgba(46,230,255,.6); pointer-events: none;
 }
+/* F1 start lights: five red pods light one by one, then all go out. */
+.start-lights {
+  position: absolute; top: 19%; left: 50%; transform: translateX(-50%);
+  display: flex; gap: 12px; padding: 12px 16px;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 16px;
+  box-shadow: 0 14px 44px rgba(0,0,0,.5); pointer-events: none; z-index: 6;
+}
+.start-lights .light-pod {
+  width: 38px; height: 38px; border-radius: 50%;
+  background: radial-gradient(circle at 50% 34%, #221c2a, #0d0b11 78%);
+  border: 2px solid #2b2436; display: grid; place-items: center;
+}
+.start-lights .lens {
+  width: 22px; height: 22px; border-radius: 50%;
+  background: radial-gradient(circle at 50% 38%, #3d1723, #1c0a10 80%);
+  transition: background .06s, box-shadow .06s;
+}
+.start-lights .light-pod.lit .lens {
+  background: radial-gradient(circle at 50% 38%, #ff7d92, #e11231 62%);
+  box-shadow: 0 0 18px 4px rgba(255,46,76,.8), 0 0 52px 14px rgba(255,46,76,.32);
+}
+/* READY gate of the weekend's practice and grid stages. */
+.ready-bar {
+  position: absolute; top: 148px; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 12px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+  padding: 8px 14px; backdrop-filter: blur(8px); box-shadow: 0 10px 32px rgba(0,0,0,.4);
+}
+.ready-bar .ready-count { font-family: 'Rajdhani'; font-size: 16px; font-weight: 700; letter-spacing: .06em; }
+.btn.armed { background: linear-gradient(180deg, #6fe98c, #2fae4e); color: #06170b; border-color: transparent; }
+.ready-bar .ready-auto { font-size: 11px; color: var(--amber); font-weight: 600; min-width: 64px; }
+/* Weekend progress chips under the session clock. */
+.weekend-chips { display: flex; gap: 5px; justify-content: center; margin-top: 6px; flex-wrap: wrap; }
+.weekend-chips span {
+  font-size: 9px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase;
+  padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted);
+}
+.weekend-chips span.active { color: var(--accent); border-color: rgba(46,230,255,.5); }
+.weekend-chips span.done { color: var(--green); border-color: rgba(78,227,106,.4); }
+.weekend-chips span.done::before { content: '✓ '; }
+/* Grid-stage results modal: READY gate instead of a host-only start button. */
+.weekend-ready { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: flex-end; flex: 1; }
+.modal-ready-status { font-size: 12px; color: var(--muted); font-weight: 600; }
 .speed-card {
   position: absolute; left: 18px; bottom: 18px; width: 220px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
@@ -289,6 +332,45 @@ textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12px; resi
 
 .ai-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: -4px 0 18px; }
 .ai-row select { padding: 6px 9px; }
+
+/* ---------- Menu: session players panel ---------- */
+.players-panel {
+  display: grid; grid-template-columns: 176px 1fr;
+  border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+  background: rgba(28,36,52,.55); margin: 0 0 18px;
+}
+.players-count {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 3px; padding: 14px 12px; border-right: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(46,230,255,.08), rgba(46,230,255,0) 72%);
+}
+.players-num { font-family: 'Rajdhani'; font-size: 56px; font-weight: 700; line-height: 1; color: var(--accent); }
+.players-num-sub { font-size: 10px; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); }
+.players-status {
+  margin-top: 8px; font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase;
+  padding: 3px 10px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted);
+}
+.players-status::before {
+  content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  margin-right: 6px; background: currentColor; vertical-align: 1px;
+}
+.players-status.host { color: var(--green); border-color: rgba(78,227,106,.4); }
+.players-status.host::before { animation: status-pulse 1.6s ease-in-out infinite; }
+.players-status.online { color: var(--accent); border-color: rgba(46,230,255,.4); }
+@keyframes status-pulse { 50% { opacity: .35; } }
+.players-list { padding: 12px 16px; display: flex; flex-direction: column; gap: 7px; justify-content: center; min-height: 112px; }
+.player-row { display: flex; align-items: center; gap: 9px; font-size: 13px; min-width: 0; }
+.player-row .dot { width: 10px; height: 10px; border-radius: 3px; flex: none; box-shadow: 0 0 8px rgba(0,0,0,.4); }
+.player-row .dot.ai { background: repeating-linear-gradient(45deg, #55617a 0 3px, #2b3448 3px 6px); }
+.player-row .nm { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.player-row .tag {
+  font-size: 9px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; flex: none;
+  padding: 2px 8px; border-radius: 99px; background: rgba(255,255,255,.08); color: var(--muted);
+}
+.player-row.me { color: var(--accent); font-weight: 700; }
+.player-row.me .tag { background: rgba(46,230,255,.16); color: var(--accent); }
+.player-row.ai { color: var(--muted); }
+.players-hint { font-size: 11px; color: var(--muted); line-height: 1.5; border-top: 1px dashed rgba(140,170,215,.25); padding-top: 8px; }
 
 .driver-controls {
   position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%);
@@ -465,6 +547,13 @@ html.mobile-ui .safety-banner { top: 108px; font-size: 13px; padding: 6px 12px; 
 html.mobile-ui .toasts { top: 110px; right: 10px; width: 200px; }
 html.mobile-ui .toast { font-size: 11px; padding: 6px 9px; }
 html.mobile-ui .countdown { font-size: 76px; top: 38%; }
+html.mobile-ui .start-lights { top: 15%; gap: 7px; padding: 8px 10px; transform: translateX(-50%) scale(.82); }
+html.mobile-ui .start-lights .light-pod { width: 32px; height: 32px; }
+html.mobile-ui .start-lights .lens { width: 18px; height: 18px; }
+html.mobile-ui .ready-bar { top: calc(102px + env(safe-area-inset-top)); padding: 5px 9px; gap: 8px; }
+html.mobile-ui .ready-bar .ready-count { font-size: 13px; }
+html.mobile-ui .ready-bar .btn { padding: 7px 11px; font-size: 12px; }
+html.mobile-ui .weekend-chips span { font-size: 8px; padding: 1px 6px; }
 html.mobile-ui .menu { padding: 14px 16px; max-height: 94vh; }
 html.mobile-ui .menu-head { flex-wrap: wrap; gap: 10px; }
 html.mobile-ui .brand h1 { font-size: 26px; }
@@ -475,6 +564,14 @@ html.mobile-ui .map-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap
 html.mobile-ui .map-card { padding: 10px; }
 html.mobile-ui .map-card h3 { font-size: 15px; }
 html.mobile-ui .map-card .desc { display: none; }
+html.mobile-ui .players-panel { grid-template-columns: 118px 1fr; }
+html.mobile-ui .players-num { font-size: 38px; }
+html.mobile-ui .players-num-sub { font-size: 8px; letter-spacing: .1em; }
+html.mobile-ui .players-count { padding: 8px 6px; }
+html.mobile-ui .players-status { margin-top: 5px; font-size: 8px; padding: 2px 7px; }
+html.mobile-ui .players-list { min-height: 0; padding: 9px 12px; gap: 5px; }
+html.mobile-ui .player-row { font-size: 12px; }
+html.mobile-ui .players-hint { font-size: 10px; }
 html.mobile-ui .modal { padding: 15px 17px; max-height: 94vh; }
 html.mobile-ui .modal h2 { font-size: 22px; }
 html.mobile-ui .controls-table { font-size: 11px; }
@@ -509,4 +606,5 @@ html.mobile-ui .controls-table th { padding: 6px; }
   .speed-card { width: 156px; }
   .controls-card { display: none; }
   .session-bar { top: 68px; }
+  .players-panel { grid-template-columns: 138px 1fr; }
 }

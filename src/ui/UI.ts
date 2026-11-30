@@ -1,7 +1,7 @@
 import {
   CAR_COLORS, formatTime,
   type CameraMode, type GameEvent, type MapDefinition, type ResultRow,
-  type SessionState, type SafetyCarState, type Theme,
+  type SessionState, type SafetyCarState, type Theme, type WeekendStage,
 } from '../core/types';
 import { MapEditor } from './MapEditor';
 
@@ -11,7 +11,8 @@ export interface MenuData {
   activeMapId: string;
   playerName: string;
   netStatus: string;
-  peerCount: number;
+  /** Human drivers on this grid: you first, then connected peers (host view) or the host (guest view). */
+  players: { name: string; carId: number; isLocal: boolean }[];
   isMultiplayer: boolean;
   aiCount: number;
   difficulty: string;
@@ -49,6 +50,17 @@ export interface HUDData {
   nextLaneChange: { distance: number; dir: -1 | 0 | 1 } | null;
   gamepadConnected: boolean;
   events: GameEvent[];
+  /** Race-weekend progress; `ready` is non-null while the READY gate is open. */
+  weekend: {
+    active: boolean;
+    stage: WeekendStage | null;
+    ready: {
+      youReady: boolean;
+      readyCount: number;
+      humans: number;
+      autoIn: number | null;
+    } | null;
+  };
   standings: {
     id: number; name: string; colorIndex: number; position: number; lap: number;
     bestLap: number; lastLap: number; prefix: string;
@@ -61,6 +73,14 @@ function esc(s: string): string {
 
 function hex(n: number): string {
   return '#' + n.toString(16).padStart(6, '0');
+}
+
+/** Ready-gate status carried into the results modal on the weekend's grid stage. */
+export interface WeekendReadyInfo {
+  readyCount: number;
+  humans: number;
+  youReady: boolean;
+  autoIn: number | null;
 }
 
 function mapPreviewSvg(map: MapDefinition): string {
@@ -127,6 +147,9 @@ export class UI {
           <div class="label" id="hud-session">Practice</div>
           <div class="clock" id="hud-clock">00:00.000</div>
           <div class="sub" id="hud-sub">—</div>
+          <div class="weekend-chips" id="hud-weekend" style="display:none">
+            <span data-stage="practice">Practice</span><span data-stage="qualifying">Qualifying</span><span data-stage="grid">Grid</span><span data-stage="race">Race</span>
+          </div>
         </div>
         <div class="hud-top-right">
           <div class="hud-chip"><div class="small">Network</div><div class="big" id="hud-net" style="font-size:14px">Offline</div></div>
@@ -181,6 +204,18 @@ export class UI {
         </div>
       </div>
       <div class="countdown" id="hud-countdown" style="display:none"></div>
+      <div class="start-lights" id="hud-start-lights" style="display:none" aria-hidden="true">
+        <div class="light-pod"><span class="lens"></span></div>
+        <div class="light-pod"><span class="lens"></span></div>
+        <div class="light-pod"><span class="lens"></span></div>
+        <div class="light-pod"><span class="lens"></span></div>
+        <div class="light-pod"><span class="lens"></span></div>
+      </div>
+      <div class="ready-bar" id="hud-ready" style="display:none">
+        <span class="ready-count" id="hud-ready-count">0/1 READY</span>
+        <button class="btn primary" id="hud-ready-btn" data-hud="ready">READY</button>
+        <span class="ready-auto" id="hud-ready-auto"></span>
+      </div>
       <div class="safety-banner" id="hud-safety-banner" style="display:none">Safety Car — no overtaking</div>
       <div class="consumables" id="hud-consumables">
         <div class="consumable" id="hud-fuel-card">
@@ -412,6 +447,38 @@ export class UI {
 
   // ---------- Menu ----------
 
+  /** Inner HTML of the session players panel: big count, status pill, driver list. */
+  private playersPanelHtml(data: MenuData): string {
+    const statusClass = data.netStatus === 'Hosting' ? 'host'
+      : data.netStatus === 'Connected' ? 'online' : 'offline';
+    const rows = data.players.map((p) => `
+      <div class="player-row ${p.isLocal ? 'me' : ''}">
+        <span class="dot" style="background:${hex(CAR_COLORS[p.carId % CAR_COLORS.length])}"></span>
+        <span class="nm">${esc(p.name)}${p.isLocal ? ' (you)' : ''}</span>
+        ${p.isLocal && data.netStatus === 'Hosting' ? '<span class="tag">host</span>' : ''}
+      </div>`).join('');
+    // Guests race the host's grid; their own AI setting is irrelevant.
+    const aiRow = data.aiCount > 0 && data.netStatus !== 'Connected'
+      ? `<div class="player-row ai"><span class="dot ai"></span><span class="nm">${data.aiCount} AI driver${data.aiCount === 1 ? '' : 's'}</span><span class="tag">${esc(data.difficulty)}</span></div>`
+      : '';
+    const hint = data.netStatus === 'Hosting' && data.players.length < 2
+      ? '<div class="players-hint">No rivals connected yet — open “Host Multiplayer” to create an invite link and send it to a friend.</div>'
+      : '';
+    return `
+      <div class="players-count">
+        <div class="players-num">${data.players.length}</div>
+        <div class="players-num-sub">players joined</div>
+        <div class="players-status ${statusClass}">${esc(data.netStatus)}</div>
+      </div>
+      <div class="players-list">${rows}${aiRow}${hint}</div>`;
+  }
+
+  /** Live-refresh of the players panel while the menu stays open (peer join/leave). */
+  updateMenuPlayers(data: MenuData): void {
+    const panel = this.menu?.querySelector<HTMLElement>('#menu-players');
+    if (panel) panel.innerHTML = this.playersPanelHtml(data);
+  }
+
   showMenu(data: MenuData): void {
     this.closeModal();
     this.destroyEditor();
@@ -448,6 +515,7 @@ export class UI {
         </div>
         <div class="menu-actions">
           <button class="btn primary" data-menu="quick">Quick Race</button>
+          <button class="btn red" data-menu="weekend" title="Practice → Qualifying → Race, chained automatically">Race Weekend</button>
           <button class="btn" data-menu="host">Host Multiplayer</button>
           <button class="btn" data-menu="join">Join Multiplayer</button>
           <button class="btn" data-menu="editor">Track Editor</button>
@@ -455,6 +523,8 @@ export class UI {
           <button class="btn ghost" data-menu="controls">Controls</button>
           ${data.isMultiplayer ? '<button class="btn danger" data-menu="leave-net">Leave Session</button>' : ''}
         </div>
+        <div class="menu-section-title">Session players</div>
+        <div class="players-panel" id="menu-players">${this.playersPanelHtml(data)}</div>
         <div class="ai-row">
           <span class="muted">AI opponents</span>
           <button class="btn small" data-menu="ai-minus">−</button>
@@ -473,7 +543,6 @@ export class UI {
         <div class="map-grid">${cards}</div>
         <div class="menu-footer">
           <div class="hint"><b>Throttle:</b> drag the lever up / hold W / right trigger · <b>Lane change:</b> hold Space, F, LANE CHANGE button or controller A/RB at the lane-change points (works for the box/pit lane too) · <b>Box lane:</b> P or B · <b>Brake:</b> S or left trigger · <b>Follow view:</b> C / Y / FOLLOW VIEW button zooms onto your car · <b>Zoom:</b> wheel, pinch or + / − buttons · <b>If you come off:</b> the marshal puts you back on after a moment · <b>On touch screens:</b> use the big pedal and LANE CHANGE button; two-finger drag pans and pinch or ZOOM +/− zooms (also in follow view); keep the phone in landscape</div>
-          <div class="hud-chip"><div class="small">Session</div><div class="big" style="font-size:14px">${esc(data.netStatus)} · ${data.peerCount} rival(s)</div></div>
         </div>
       </div>`;
     this.root.appendChild(menu);
@@ -511,10 +580,13 @@ export class UI {
     if (this.hud.style.display === 'none') return;
     const $ = (id: string) => this.hud.querySelector<HTMLElement>(`#${id}`)!;
     $('hud-map').textContent = data.mapName;
-    $('hud-session').textContent = data.session.type.toUpperCase();
+    const gridStage = data.weekend.active && data.weekend.stage === 'grid';
+    $('hud-session').textContent = gridStage ? 'GRID' : data.session.type.toUpperCase();
 
     if (data.session.phase === 'countdown') {
-      $('hud-clock').textContent = Math.ceil(data.session.countdown).toString();
+      $('hud-clock').textContent = data.session.type === 'race'
+        ? 'LIGHTS'
+        : Math.ceil(data.session.countdown).toString();
     } else if (data.session.type === 'race') {
       $('hud-clock').textContent = formatTime(data.session.clock);
     } else {
@@ -522,14 +594,41 @@ export class UI {
       $('hud-clock').textContent = formatTime(remaining);
     }
     $('hud-sub').textContent = data.session.phase === 'countdown'
-      ? 'Grid forming'
-      : data.session.type === 'race'
-        ? `Lap ${Math.min(data.lap + 1, Math.max(1, data.totalLaps))} of ${data.totalLaps}`
-        : data.session.phase === 'running' ? 'Session running' : 'Session complete';
+      ? data.session.type === 'race' ? 'Watch the lights — do not jump it' : 'Grid forming'
+      : gridStage
+        ? 'On the grid — ready up for the race'
+        : data.session.type === 'race'
+          ? `Lap ${Math.min(data.lap + 1, Math.max(1, data.totalLaps))} of ${data.totalLaps}`
+          : data.session.phase === 'running' ? 'Session running' : 'Session complete';
 
+    // F1 start lights for races; the plain 3-2-1 number for other sessions.
+    const raceCountdown = data.session.phase === 'countdown' && data.session.type === 'race';
     const countdown = $('hud-countdown');
-    countdown.style.display = data.session.phase === 'countdown' ? '' : 'none';
-    if (data.session.phase === 'countdown') countdown.textContent = String(Math.max(1, Math.ceil(data.session.countdown)));
+    countdown.style.display = data.session.phase === 'countdown' && !raceCountdown ? '' : 'none';
+    if (data.session.phase === 'countdown' && !raceCountdown) {
+      countdown.textContent = String(Math.max(1, Math.ceil(data.session.countdown)));
+    }
+    const lights = $('hud-start-lights');
+    lights.style.display = raceCountdown ? '' : 'none';
+    if (raceCountdown) {
+      lights.querySelectorAll<HTMLElement>('.light-pod').forEach((pod, i) => {
+        pod.classList.toggle('lit', i < data.session.startLights);
+      });
+    }
+
+    // Race-weekend progress: practice → qualifying → grid → race.
+    this.updateWeekendChips(data.weekend);
+    this.updateReadyBar(data.weekend.ready);
+    // The weekend drives its own sessions; manual start buttons step aside.
+    const manual = !data.weekend.active;
+    this.hud.querySelectorAll<HTMLButtonElement>('[data-hud="practice"], [data-hud="qualifying"], [data-hud="race"]').forEach((btn) => {
+      btn.style.display = manual ? '' : 'none';
+    });
+    this.hud.querySelectorAll<HTMLButtonElement>('[data-hud="skip"]').forEach((btn) => {
+      btn.style.display = manual || data.isHost ? '' : 'none';
+    });
+    // While the grid-stage results modal is open, keep its READY state live.
+    if (data.weekend.ready) this.syncWeekendModal(data.weekend.ready);
 
     const banner = $('hud-safety-banner');
     banner.style.display = data.safety.active ? '' : 'none';
@@ -635,6 +734,52 @@ export class UI {
     this.syncToasts(data.events);
   }
 
+  /** Weekend progress chips: the live stage glows, finished stages tick off. */
+  private updateWeekendChips(weekend: HUDData['weekend']): void {
+    const chips = this.hud.querySelector<HTMLElement>('#hud-weekend');
+    if (!chips) return;
+    chips.style.display = weekend.active ? '' : 'none';
+    if (!weekend.active) return;
+    const order: WeekendStage[] = ['practice', 'qualifying', 'grid', 'race'];
+    const current = order.indexOf(weekend.stage ?? 'done');
+    chips.querySelectorAll<HTMLElement>('[data-stage]').forEach((chip) => {
+      const stage = order.indexOf(chip.dataset.stage as WeekendStage);
+      chip.classList.toggle('active', stage === current);
+      chip.classList.toggle('done', stage < current);
+    });
+  }
+
+  /** The READY gate of a weekend practice or grid stage. */
+  private updateReadyBar(ready: HUDData['weekend']['ready']): void {
+    const bar = this.hud.querySelector<HTMLElement>('#hud-ready');
+    if (!bar) return;
+    bar.style.display = ready ? '' : 'none';
+    if (!ready) return;
+    const count = this.hud.querySelector<HTMLElement>('#hud-ready-count');
+    if (count) count.textContent = `${ready.readyCount}/${ready.humans} READY`;
+    const btn = this.hud.querySelector<HTMLButtonElement>('#hud-ready-btn');
+    if (btn) {
+      btn.textContent = ready.youReady ? 'READY ✓' : 'READY';
+      btn.classList.toggle('armed', ready.youReady);
+    }
+    const auto = this.hud.querySelector<HTMLElement>('#hud-ready-auto');
+    if (auto) auto.textContent = ready.autoIn != null ? `auto in ${Math.max(0, Math.ceil(ready.autoIn))}s` : '';
+  }
+
+  /** Keep the grid-stage results modal's READY button and status in sync. */
+  private syncWeekendModal(ready: NonNullable<HUDData['weekend']['ready']>): void {
+    const btn = this.modalHost.querySelector<HTMLButtonElement>('#modal-ready-btn');
+    if (!btn) return;
+    btn.textContent = ready.youReady ? 'READY ✓' : 'READY — LIGHTS ON';
+    btn.classList.toggle('armed', ready.youReady);
+    const status = this.modalHost.querySelector<HTMLElement>('#modal-ready-status');
+    if (status) {
+      status.textContent = ready.readyCount >= ready.humans
+        ? 'All drivers ready — lights coming on!'
+        : `${ready.readyCount}/${ready.humans} drivers ready — the race starts when everyone is ready${ready.autoIn != null ? ` (auto in ${Math.max(0, Math.ceil(ready.autoIn))}s)` : ''}`;
+    }
+  }
+
   private syncToasts(events: GameEvent[]): void {
     const current = new Set(events.map((e) => e.id));
     for (const [id, el] of this.toastEls) {
@@ -673,7 +818,28 @@ export class UI {
     this.modalHost.innerHTML = '';
   }
 
-  showResults(rows: ResultRow[], type: SessionState['type'], localId: number): void {
+  /** Weekend grid-stage ready button + live status for the results modal. */
+  private weekendActions(weekend: WeekendReadyInfo): string {
+    return `
+      <div class="weekend-ready">
+        <div class="modal-ready-status" id="modal-ready-status">${
+          weekend.readyCount >= weekend.humans
+            ? 'All drivers ready — lights coming on!'
+            : `${weekend.readyCount}/${weekend.humans} drivers ready — the race starts when everyone is ready${weekend.autoIn != null ? ` (auto in ${Math.max(0, Math.ceil(weekend.autoIn))}s)` : ''}`
+        }</div>
+        <button class="btn primary ${weekend.youReady ? 'armed' : ''}" id="modal-ready-btn" data-modal="ready">${
+          weekend.youReady ? 'READY ✓' : 'READY — LIGHTS ON'
+        }</button>
+      </div>`;
+  }
+
+  /** Weekend grid-stage ready info shown inside the results modal. */
+  showResults(
+    rows: ResultRow[],
+    type: SessionState['type'],
+    localId: number,
+    weekend?: WeekendReadyInfo,
+  ): void {
     const body = rows.map((r) => `
       <tr class="${r.carId === localId ? 'me' : ''}">
         <td>P${r.position}</td>
@@ -684,20 +850,24 @@ export class UI {
         <td>${r.penaltyTime > 0 ? `+${r.penaltyTime.toFixed(0)}s` : '—'}</td>
       </tr>`).join('');
     const next = type === 'practice' ? 'qualifying' : type === 'qualifying' ? 'race' : null;
+    const title = weekend ? 'Qualifying — the starting grid' : `${type} results`;
     const modal = this.openModal(`
-      <div class="modal-head"><h2>${esc(type)} results</h2><button class="btn ghost small" data-modal="close">Close</button></div>
+      <div class="modal-head"><h2>${esc(title)}</h2><button class="btn ghost small" data-modal="close">Close</button></div>
       <table class="results-table">
         <thead><tr><th>Pos</th><th>Driver</th><th>Laps</th><th>Best lap</th><th>Total</th><th>Penalty</th></tr></thead>
         <tbody>${body}</tbody>
       </table>
       <div class="modal-actions">
-        ${next ? `<button class="btn primary" data-modal="next">Start ${next}</button>` : '<button class="btn primary" data-modal="again">Race again</button>'}
-        <button class="btn" data-modal="menu">Back to menu</button>
+        ${weekend ? this.weekendActions(weekend)
+        : next ? `<button class="btn primary" data-modal="next">Start ${next}</button>`
+        : '<button class="btn primary" data-modal="again">Race again</button>'}
+        ${weekend ? '' : '<button class="btn" data-modal="menu">Back to menu</button>'}
       </div>`);
     modal.querySelectorAll<HTMLButtonElement>('[data-modal]').forEach((btn) => {
       btn.onclick = () => {
         const a = btn.dataset.modal!;
         if (a === 'close') this.closeModal();
+        else if (a === 'ready') this.emit('ready');
         else if (a === 'next') { this.closeModal(); this.emit(next === 'race' ? 'race' : 'qualifying'); }
         else if (a === 'again') { this.closeModal(); this.emit('race'); }
         else { this.closeModal(); this.emit('open-menu'); }

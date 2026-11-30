@@ -1,6 +1,6 @@
 import type {
   CarInput, CarState, CarVisual, GameEvent, RaceSnapshot, ResultRow,
-  SessionState, SessionType, SafetyCarState,
+  SessionState, SessionType, SafetyCarState, WeekendStage,
 } from '../core/types';
 import { emptyInput, formatTime, wrapAngle } from '../core/types';
 
@@ -22,6 +22,24 @@ const SESSION_CONFIG: Record<SessionType, { timeLimit: number; laps: number }> =
   race: { timeLimit: 0, laps: 8 },
 };
 
+// ---------- F1 race weekend ----------
+
+/** Seconds between each of the five red start lights. */
+const LIGHT_INTERVAL = 1.0;
+/** After the fifth light, the lights go out after a random hold in this
+ * window (F1 regulations: the delay is unpredictable so nobody can time the
+ * start). The host picks the value; guests just render the snapshot. */
+const LIGHTS_HOLD_MIN = 0.3;
+const LIGHTS_HOLD_MAX = 3.0;
+/** Seconds added to a driver who moves before the lights go out. */
+const JUMP_START_PENALTY = 5;
+/** A staged car above this speed has physically jumped the start (creeping
+ * below it gains nothing and stays legal). */
+const JUMP_START_SPEED = 0.8;
+/** The grid stage starts the race by itself after this many seconds, so one
+ * absent driver can never stall the whole weekend. */
+const GRID_AUTO_DELAY = 25;
+
 /** Authoritative race simulation. The host always owns one of these. */
 export class RaceManager {
   readonly track: TrackModel;
@@ -31,6 +49,19 @@ export class RaceManager {
   events: GameEvent[] = [];
   grid: number[] = [];
   time = 0;
+
+  // ---------- Race weekend state ----------
+  /** True while a chained PRACTICE → QUALIFYING → RACE weekend is running. */
+  weekendActive = false;
+  weekendStage: WeekendStage | null = null;
+  /** Car ids that have pressed READY in the current gated stage. */
+  readyCarIds: number[] = [];
+  /** Simulation time when the grid stage starts the race by itself. */
+  private gridAutoAt = 0;
+  /** The random lights-out hold chosen for the current race start. */
+  private lightsHold = 0;
+  /** Per-AI launch delay after lights out, so robots react like humans. */
+  private robotLaunch = new Map<number, number>();
 
   private eventId = 0;
   private recentDeslots: number[] = [];
@@ -50,6 +81,7 @@ export class RaceManager {
       totalLaps: 0,
       results: [],
       startTime: 0,
+      startLights: 0,
     };
     this.safety = this.parkedSafetyCar();
   }
@@ -71,9 +103,9 @@ export class RaceManager {
     }
   }
 
-  addCar(id: number, name: string, colorIndex: number): CarState {
+  addCar(id: number, name: string, colorIndex: number, robot = false): CarState {
     const s = this.track.wrapS(this.track.length - 22 - this.cars.length * 7);
-    const car = createCar(id, name, colorIndex, this.track, s, id % this.track.map.laneCount);
+    const car = createCar(id, name, colorIndex, this.track, s, id % this.track.map.laneCount, robot);
     this.cars.push(car);
     if (!this.grid.includes(id)) this.grid.push(id);
     return car;
@@ -85,26 +117,44 @@ export class RaceManager {
 
   startSession(type: SessionType): void {
     const cfg = SESSION_CONFIG[type];
+    // A race start is the full F1 procedure: five red lights at one-second
+    // intervals, then lights out after a random hold. Practice and qualifying
+    // keep the short plain countdown.
+    this.lightsHold = type === 'race'
+      ? LIGHTS_HOLD_MIN + Math.random() * (LIGHTS_HOLD_MAX - LIGHTS_HOLD_MIN)
+      : 0;
+    const countdown = type === 'race' ? LIGHT_INTERVAL * 4 + this.lightsHold : 3.2;
     this.session = {
       type,
       phase: 'countdown',
-      countdown: 3.2,
+      countdown,
       clock: 0,
       timeLimit: cfg.timeLimit,
       totalLaps: cfg.laps,
       results: [],
       startTime: 0,
+      startLights: 0,
     };
     this.safety = this.parkedSafetyCar();
     this.recentDeslots = [];
     this.lastSafetyDeployAt = -Infinity;
     this.events = [];
     this.eventId = 0;
+    this.robotLaunch.clear();
 
+    // The race grid comes from qualifying; everyone else (late joiners, cars
+    // missing from a stale grid) still gets a slot at the back.
     const order = type === 'race' && this.grid.length
-      ? [...this.grid]
+      ? [...this.grid, ...this.cars.filter((c) => !this.grid.includes(c.id)).map((c) => c.id)]
       : this.cars.map((c) => c.id);
+    this.resetCarsToGrid(order);
 
+    this.updatePositions();
+    this.emit(`${type.toUpperCase()} starting — grid set`, 'info');
+  }
+
+  /** Stage every car on the starting grid: pole ahead, staggered per row. */
+  private resetCarsToGrid(order: number[]): void {
     order.forEach((id, index) => {
       const car = this.getCar(id);
       if (!car) return;
@@ -148,14 +198,98 @@ export class RaceManager {
       car.finishTime = 0;
       car.position = index + 1;
       car.contactCooldown = 0;
+      car.jumpStart = false;
       car.inPit = false;
     });
-
-    this.updatePositions();
-    this.emit(`${type.toUpperCase()} starting — grid set`, 'info');
   }
 
+  // ---------- Race weekend (practice → qualifying → race) ----------
+
+  /** Start a chained F1-style weekend: practice (ready-gated), qualifying,
+   * then the race from the qualifying grid. */
+  startWeekend(): void {
+    this.weekendActive = true;
+    this.weekendStage = 'practice';
+    this.readyCarIds = [];
+    this.startSession('practice');
+    this.emit('RACE WEEKEND — practice: press READY when you are set', 'info');
+  }
+
+  cancelWeekend(): void {
+    this.weekendActive = false;
+    this.weekendStage = null;
+    this.readyCarIds = [];
+  }
+
+  /** A driver toggles READY in the practice or grid stage. When every human
+   * is ready, the weekend advances on its own. */
+  setReady(carId: number, ready: boolean): void {
+    if (!this.weekendActive) return;
+    if (this.weekendStage !== 'practice' && this.weekendStage !== 'grid') return;
+    const car = this.getCar(carId);
+    if (!car || car.robot) return;
+    const was = this.readyCarIds.includes(carId);
+    if (ready === was) return;
+    if (ready) this.readyCarIds.push(carId);
+    else this.readyCarIds = this.readyCarIds.filter((id) => id !== carId);
+    this.emit(ready ? `${car.name} is ready` : `${car.name} is no longer ready`, 'info');
+    if (ready && this.allHumansReady()) this.advanceWeekend();
+  }
+
+  private allHumansReady(): boolean {
+    const humans = this.cars.filter((c) => !c.robot);
+    return humans.length > 0 && humans.every((c) => this.readyCarIds.includes(c.id));
+  }
+
+  private advanceWeekend(): void {
+    const stage = this.weekendStage;
+    this.readyCarIds = [];
+    if (stage === 'practice') {
+      this.weekendStage = 'qualifying';
+      this.emit('All drivers ready — QUALIFYING', 'good');
+      this.startSession('qualifying');
+    } else if (stage === 'grid') {
+      this.weekendStage = 'race';
+      this.emit('All drivers ready — forming the grid for the RACE', 'good');
+      this.startSession('race');
+    }
+  }
+
+  /** Qualifying is over: publish the results, stage the field on its grid
+   * boxes and wait for everyone to ready up (or the auto timer). */
+  private enterGridStage(): void {
+    this.buildResults();
+    this.weekendStage = 'grid';
+    this.readyCarIds = [];
+    this.session.phase = 'finished';
+    this.gridAutoAt = this.time + GRID_AUTO_DELAY;
+    this.resetCarsToGrid(this.grid.length ? this.grid : this.cars.map((c) => c.id));
+    this.emit('Qualifying complete — the grid is set. Ready up for the race!', 'good');
+  }
+
+  /** Host shortcut: skip the current weekend stage, or finish a session. */
   skipSession(): void {
+    if (this.weekendActive) {
+      if (this.weekendStage === 'practice') {
+        this.readyCarIds = [];
+        this.weekendStage = 'qualifying';
+        this.emit('Practice skipped — straight into QUALIFYING', 'info');
+        this.startSession('qualifying');
+        return;
+      }
+      if (this.weekendStage === 'qualifying') {
+        this.emit('Qualifying skipped', 'info');
+        this.enterGridStage();
+        return;
+      }
+      if (this.weekendStage === 'grid') {
+        this.readyCarIds = [];
+        this.weekendStage = 'race';
+        this.emit('Grid time skipped — lights on!', 'info');
+        this.startSession('race');
+        return;
+      }
+    }
     if (this.session.phase === 'idle') return;
     this.session.phase = 'finished';
     // Always publish a classification, otherwise the results modal is empty.
@@ -241,13 +375,30 @@ export class RaceManager {
   update(dt: number, inputs: Map<number, CarInput>): void {
     this.time += dt;
 
+    // The race countdown is the F1 start procedure: lights come on while the
+    // cars are already live on the controller, so a driver *can* jump the
+    // start — and pays a penalty for it.
+    const raceCountdown = this.session.phase === 'countdown' && this.session.type === 'race';
+
     if (this.session.phase === 'countdown') {
       this.session.countdown -= dt;
+      if (this.session.type === 'race') {
+        const total = LIGHT_INTERVAL * 4 + this.lightsHold;
+        const elapsed = total - Math.max(0, this.session.countdown);
+        this.session.startLights = Math.min(5, Math.floor(elapsed / LIGHT_INTERVAL) + 1);
+      }
       if (this.session.countdown <= 0) {
         this.session.countdown = 0;
         this.session.phase = 'running';
+        this.session.startLights = 0;
         this.session.startTime = this.time;
-        this.emit(this.session.type === 'race' ? 'LIGHTS OUT — GO!' : 'Session underway', 'good');
+        if (this.session.type === 'race') {
+          // Robots launch with a small human-like reaction time.
+          for (const car of this.cars) {
+            if (car.robot) this.robotLaunch.set(car.id, 0.1 + Math.random() * 0.5);
+          }
+        }
+        this.emit(this.session.type === 'race' ? 'LIGHTS OUT — GO GO GO!' : 'Session underway', 'good');
       }
     }
 
@@ -261,7 +412,7 @@ export class RaceManager {
     const ctx: PhysicsContext = {
       track: this.track,
       cars: this.cars,
-      canDrive: running && !this.safety.active ? true : running,
+      canDrive: running || raceCountdown,
       safetyActive: this.safety.active,
       safetySpeed: SAFETY_PACE,
       addPenalty: (car, seconds, reason) => this.addPenalty(car, seconds, reason),
@@ -271,8 +422,23 @@ export class RaceManager {
 
     for (const car of this.cars) {
       const wasDeslotted = car.deslotted;
-      const input = inputs.get(car.id) ?? emptyInput();
+      let input = inputs.get(car.id) ?? emptyInput();
+      // Robots wait for lights out like every professional; afterwards they
+      // still launch after a short, human-like reaction delay.
+      const launchLeft = this.robotLaunch.get(car.id) ?? 0;
+      if (launchLeft > 0) {
+        this.robotLaunch.set(car.id, Math.max(0, launchLeft - dt));
+        input = emptyInput();
+      } else if (raceCountdown && car.robot) {
+        input = emptyInput();
+      }
       stepCar(car, input, dt, ctx);
+
+      // False start: the car moved before the lights went out.
+      if (raceCountdown && !car.robot && !car.jumpStart && car.speed > JUMP_START_SPEED) {
+        car.jumpStart = true;
+        this.addPenalty(car, JUMP_START_PENALTY, 'Jump start');
+      }
 
       if (running && !wasDeslotted && car.deslotted) {
         this.recentDeslots.push(this.time);
@@ -297,12 +463,30 @@ export class RaceManager {
 
     this.updatePositions();
 
+    // The grid stage starts the race by itself after its grace period, so one
+    // absent driver can never stall the weekend.
+    if (this.weekendActive && this.weekendStage === 'grid' && this.time >= this.gridAutoAt) {
+      this.emit('Grid time is up — lights on!', 'info');
+      this.advanceWeekend();
+    }
+
     if (running) {
       if (this.session.type === 'practice' || this.session.type === 'qualifying') {
         if (this.session.clock >= this.session.timeLimit) {
-          this.session.phase = 'finished';
-          this.buildResults();
-          this.emit('Session complete', 'good');
+          if (this.weekendActive && this.session.type === 'practice' && this.weekendStage === 'practice') {
+            // In the weekend, practice flows straight into qualifying.
+            this.readyCarIds = [];
+            this.weekendStage = 'qualifying';
+            this.emit('Practice time is up — straight into QUALIFYING', 'good');
+            this.startSession('qualifying');
+          } else if (this.weekendActive && this.session.type === 'qualifying' && this.weekendStage === 'qualifying') {
+            this.emit('Qualifying time is up', 'good');
+            this.enterGridStage();
+          } else {
+            this.session.phase = 'finished';
+            this.buildResults();
+            this.emit('Session complete', 'good');
+          }
         }
       } else if (this.session.totalLaps > 0) {
         const leader = this.leader();
@@ -310,6 +494,10 @@ export class RaceManager {
         if (allDone || (leader?.finished && this.time - leader.finishTime > 18)) {
           this.session.phase = 'finished';
           this.buildResults();
+          if (this.weekendActive) {
+            this.weekendStage = 'done';
+            this.weekendActive = false;
+          }
           this.emit('Race complete!', 'good');
         }
       }
@@ -453,6 +641,15 @@ export class RaceManager {
       events: this.events.map((e) => ({ ...e })),
       grid: [...this.grid],
       mapId: this.track.map.id,
+      weekend: {
+        active: this.weekendActive,
+        stage: this.weekendStage,
+        readyCarIds: [...this.readyCarIds],
+        humanCarIds: this.cars.filter((c) => !c.robot).map((c) => c.id),
+        autoIn: this.weekendActive && this.weekendStage === 'grid'
+          ? Math.max(0, this.gridAutoAt - this.time)
+          : null,
+      },
     };
   }
 }

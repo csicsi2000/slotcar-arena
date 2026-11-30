@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { CameraMode, CarVisual, SafetyCarState } from '../core/types';
-import { skidIntensity, wrapAngle } from '../core/types';
+import { skidIntensity } from '../core/types';
 import { TrackModel } from '../track/TrackModel';
 import { CameraController } from './CameraController';
 import { CarRenderer } from './CarRenderer';
@@ -22,7 +22,6 @@ export class GameRenderer {
   /** Per-car emission budget so smoke rate is frame-rate independent. */
   private smokeCarry = new Map<number, number>();
   private safetyCar = CarRenderer.createSafetyCar();
-  private smooth = new Map<number, CarVisual>();
   private time = 0;
   private scPrev = { s: 0, lat: 0 };
   private scYaw = 0;
@@ -68,19 +67,22 @@ export class GameRenderer {
     this.scene.add(this.trackRenderer.group);
     this.environment.rebuild(track, track.map.theme, this.trackRenderer.props);
     this.camera.setTrack(track);
-    this.smooth.clear();
     this.smokeCarry.clear();
   }
 
-  update(dt: number, visuals: CarVisual[], localId: number, mode: CameraMode, safety?: SafetyCarState): void {
+  update(dt: number, visuals: CarVisual[], localId: number, mode: CameraMode, safety?: SafetyCarState, startLights = 0): void {
     this.time += dt;
     this.camera.setMode(mode);
-    const smoothed = this.smoothVisuals(visuals, dt);
-    this.carRenderer.sync(smoothed, localId, this.track!, this.time);
-    this.emitTyreSmoke(smoothed, dt);
+    // Visuals arrive either fresh from the local simulation (host/solo) or
+    // already interpolated between network snapshots (guest), so they are
+    // used exactly as given.
+    this.carRenderer.sync(visuals, localId, this.track!, this.time);
+    this.emitTyreSmoke(visuals, dt);
     this.smoke.update(dt);
     if (safety) this.updateSafetyCar(safety);
-    const focus = smoothed.find((v) => v.id === localId) ?? smoothed[0];
+    // The 3D gantry mirrors the F1 start procedure light for light.
+    this.trackRenderer?.setStartLights(startLights);
+    const focus = visuals.find((v) => v.id === localId) ?? visuals[0];
     this.camera.update(dt, focus);
     if (focus) {
       const pos = focus.deslotted ? focus.world : this.track!.pointAt(focus.s, focus.lateral);
@@ -125,38 +127,6 @@ export class GameRenderer {
         intensity,
       );
     }
-  }
-
-  private smoothVisuals(visuals: CarVisual[], dt: number): CarVisual[] {
-    const alpha = 1 - Math.exp(-13 * dt);
-    const track = this.track;
-    return visuals.map((v) => {
-      const prev = this.smooth.get(v.id);
-      if (!prev || !track) {
-        const copy = { ...v, world: { ...v.world } };
-        this.smooth.set(v.id, copy);
-        return copy;
-      }
-      // Extrapolate along the track between network snapshots, then gently correct.
-      const predicted = prev.deslotted || v.deslotted
-        ? prev.s
-        : track.wrapS(prev.s + prev.speed * dt);
-      const next: CarVisual = {
-        ...v,
-        s: predicted + track.signedDistance(predicted, v.s) * alpha,
-        lateral: prev.lateral + (v.lateral - prev.lateral) * alpha,
-        yawOffset: prev.yawOffset + wrapAngle(v.yawOffset - prev.yawOffset) * alpha,
-        speed: prev.speed + (v.speed - prev.speed) * alpha,
-        worldAngle: prev.worldAngle + wrapAngle(v.worldAngle - prev.worldAngle) * alpha,
-        world: {
-          x: prev.world.x + (v.world.x - prev.world.x) * alpha,
-          z: prev.world.z + (v.world.z - prev.world.z) * alpha,
-        },
-      };
-      next.s = track.wrapS(next.s);
-      this.smooth.set(v.id, next);
-      return next;
-    });
   }
 
   private updateSafetyCar(safety: SafetyCarState): void {
