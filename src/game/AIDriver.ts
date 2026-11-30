@@ -1,5 +1,5 @@
 import { emptyInput, type CarInput, type CarState, type Difficulty } from '../core/types';
-import { gripAvailable, gripDemand, PHYSICS } from '../physics/CarPhysics';
+import { gripAvailable, gripDemand, nearestTrackPosition, PHYSICS } from '../physics/CarPhysics';
 import type { TrackModel } from '../track/TrackModel';
 
 const SETTINGS: Record<Difficulty, {
@@ -31,24 +31,45 @@ export class AIDriver {
 
   update(car: CarState, track: TrackModel, cars: CarState[], dt: number): CarInput {
     const input = emptyInput();
-    if (car.deslotted || car.finished) return input;
+    if (car.deslotted) {
+      if (car.deslotTime > 2.4 && !car.dragging) {
+        input.dragActive = true;
+        input.recoverAt = nearestTrackPosition(track, car.world);
+      }
+      return input;
+    }
+    if (car.finished) return input;
 
     this.thinkTimer -= dt;
     this.wishTimer -= dt;
     this.mistakeTimer -= dt;
 
-    if (this.thinkTimer <= 0) {
+      if (this.thinkTimer <= 0) {
       this.thinkTimer = this.cfg.reaction;
-      const corner = track.cornerSpeedLimit(track.wrapS(car.s + car.speed * 0.55));
-      const target = Math.min(PHYSICS.maxSpeed * this.cfg.speedFactor, corner * 0.88) * this.skill;
+      const sNow = car.s;
+      const s1 = track.wrapS(sNow + car.speed * 0.35);
+      const s2 = track.wrapS(sNow + car.speed * 0.72);
+      const s3 = track.wrapS(sNow + car.speed * 1.15);
+      const corner = Math.min(
+        track.cornerSpeedLimit(sNow),
+        track.cornerSpeedLimit(s1),
+        track.cornerSpeedLimit(s2),
+        track.cornerSpeedLimit(s3),
+      );
+      const wearFactor = 1 - car.wear * 0.14;
+      const target = Math.min(PHYSICS.maxSpeed * this.cfg.speedFactor, corner * 0.88 * wearFactor) * this.skill;
 
-      // Back off when following another car closely in the same lane.
+      // Back off when following another car closely in the same lane, and wish
+      // for a lane change to overtake at the next marker.
       let blocked = false;
       for (const other of cars) {
         if (other.id === car.id || other.deslotted || other.finished) continue;
         const gap = track.forwardDistance(car.s, other.s);
-        if (gap > 0 && gap < 9 && Math.abs(car.lateral - other.lateral) < PHYSICS.carWidth) {
+        if (gap > 0 && gap < 12 && Math.abs(car.lateral - other.lateral) < PHYSICS.carWidth) {
           blocked = true;
+          if (Math.random() < 0.75 + this.cfg.aggression * 0.25) {
+            this.wishTimer = Math.max(this.wishTimer, 1.8);
+          }
           break;
         }
       }
@@ -59,10 +80,13 @@ export class AIDriver {
       }
     }
 
-    if (this.mistakeTimer > 0) this.targetSpeed *= 0.55;
+    // A mistake is a brief hesitation, not a permanent change of target.
+    // Mutating targetSpeed here would compound on every frame (7-25 times per
+    // think tick at 60 fps) and bring the car almost to a standstill.
+    const target = this.mistakeTimer > 0 ? this.targetSpeed * 0.55 : this.targetSpeed;
 
-    if (car.speed > this.targetSpeed * 0.97) input.throttle = 0;
-    else input.throttle = Math.max(0, Math.min(1, 0.3 + (this.targetSpeed - car.speed) * 0.11));
+    if (car.speed > target * 0.97) input.throttle = 0;
+    else input.throttle = Math.max(0, Math.min(1, 0.3 + (target - car.speed) * 0.11));
 
     // Hard safety net: back off before the grip model would spit the car off.
     if (gripDemand(track, car) > gripAvailable(car) * 0.84) input.throttle = 0;

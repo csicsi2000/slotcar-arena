@@ -46,6 +46,86 @@ describe('RaceManager', () => {
     expect(car.inPit).toBe(true);
   });
 
+  it('reslots a deslotted car onto the nearest lane with a penalty', () => {
+    const track = makeTrack();
+    const race = new RaceManager(track);
+    const car = race.addCar(0, 'P1', 0);
+    const s = 0.4 * track.length;
+    car.s = s;
+    car.lateral = track.laneOffset(1);
+    car.deslotted = true;
+    car.world = track.pointAt(s, track.laneOffset(1) + 30);
+    const recovered = race.reslotCar(0);
+    expect(recovered).toBe(true);
+    expect(car.deslotted).toBe(false);
+    expect(car.lane).toBe(1);
+    expect(car.penalties.length).toBeGreaterThan(0);
+    expect(car.recoverGrace).toBeGreaterThan(0);
+  });
+
+  it('enforces the auto safety-car cooldown even after events are pruned', () => {
+    const track = makeTrack();
+    const race = new RaceManager(track);
+    const car = race.addCar(0, 'P1', 0);
+    race.startSession('race');
+    race.update(4, new Map());
+
+    // Force a real physics deslot on the tightest corner.
+    let bendS = 0;
+    for (const sample of track.samples) {
+      if (Math.abs(sample.curvature) > Math.abs(track.sampleAt(bendS).curvature)) bendS = sample.s;
+    }
+    const forceDeslot = () => {
+      car.deslotted = false;
+      car.s = bendS;
+      car.prevS = bendS;
+      car.speed = 40;
+      const savedGrip = PHYSICS.grip;
+      PHYSICS.grip = 0.0001;
+      try { race.update(0.02, new Map()); } finally { PHYSICS.grip = savedGrip; }
+      expect(car.deslotted).toBe(true);
+    };
+
+    // First deslot deploys the safety car.
+    forceDeslot();
+    expect(race.safety.active).toBe(true);
+
+    // Run past the safety period and past the 9 s event-pruning window.
+    for (let i = 0; i < 1000; i++) race.update(0.02, new Map());
+    expect(race.safety.active).toBe(false);
+
+    // A fresh deslot inside the 24 s cooldown must not redeploy.
+    forceDeslot();
+    expect(race.safety.active).toBe(false);
+  });
+
+  it('orders finished cars by their crossing time', () => {
+    const race = new RaceManager(makeTrack());
+    race.addCar(0, 'A', 0);
+    race.addCar(1, 'B', 1);
+    race.startSession('race');
+    const a = race.getCar(0)!;
+    const b = race.getCar(1)!;
+    a.finished = true;
+    a.finishTime = 120;
+    b.finished = true;
+    b.finishTime = 100;
+    race.skipSession();
+    expect(race.session.results[0].carId).toBe(1);
+  });
+
+  it('does not recover an on-road car into the pit lane outside the pit zone', () => {
+    const track = makeTrack();
+    const race = new RaceManager(track);
+    const car = race.addCar(0, 'P1', 0);
+    const s = 0.5 * track.length;
+    const lateral = track.laneOffset(track.roadEdgeLane) + track.laneWidth * 0.7;
+    car.deslotted = true;
+    expect(race.recoverCar(0, track.pointAt(s, lateral))).toBe(true);
+    expect(car.lane).toBe(track.roadEdgeLane);
+    expect(car.inPit).toBe(false);
+  });
+
   it('runs a full race simulation without cars passing in the same lane', () => {
     disableDeslots();
     const track = makeTrack();
@@ -74,6 +154,24 @@ describe('RaceManager', () => {
       }
     }
     expect(race.session.phase).toBe('running');
+  });
+
+  it('automatically recovers a deslotted AI car after a brief delay', () => {
+    const track = makeTrack();
+    const race = new RaceManager(track);
+    const aiCar = race.addCar(100, 'AI 1', 1);
+    const driver = new AIDriver(100, 'medium');
+    race.startSession('race');
+    race.update(4, new Map());
+
+    aiCar.deslotted = true;
+    aiCar.world = track.pointAt(25, track.laneOffset(0) + 10);
+    for (let i = 0; i < 200 && aiCar.deslotted; i++) {
+      const input = driver.update(aiCar, track, race.cars, 0.02);
+      race.update(0.02, new Map([[100, input]]));
+    }
+    expect(aiCar.deslotted).toBe(false);
+    expect(aiCar.penalties.length).toBeGreaterThan(0);
   });
 
   it('adds penalties and keeps positions in order', () => {

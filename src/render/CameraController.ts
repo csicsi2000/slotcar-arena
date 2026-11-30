@@ -3,7 +3,7 @@ import type { CameraMode, CarVisual, Vec2 } from '../core/types';
 import { clamp, lerp } from '../core/types';
 import type { TrackModel } from '../track/TrackModel';
 
-/** Fixed tabletop overview plus a smooth chase camera. */
+/** Tabletop overview plus a genuinely close follow camera that tracks your car. */
 export class CameraController {
   readonly camera: THREE.PerspectiveCamera;
   mode: CameraMode = 'overview';
@@ -12,6 +12,7 @@ export class CameraController {
   private center = new THREE.Vector3();
   private radius = 100;
   private zoom = 1;
+  private followZoom = 1;
   private pan = new THREE.Vector2();
   private look = new THREE.Vector3();
   private raycaster = new THREE.Raycaster();
@@ -28,6 +29,7 @@ export class CameraController {
     this.center.set((b.minX + b.maxX) / 2, 0, (b.minZ + b.maxZ) / 2);
     this.radius = Math.max(b.maxX - b.minX, b.maxZ - b.minZ) / 2;
     this.zoom = 1;
+    this.followZoom = 1;
     this.pan.set(0, 0);
     this.look.copy(this.center);
     const dist = this.radius * 2.05;
@@ -36,16 +38,45 @@ export class CameraController {
   }
 
   setMode(mode: CameraMode): void {
-    this.mode = mode;
+    if (mode !== this.mode) {
+      this.mode = mode;
+      // Start each follow session at the default, readable zoom.
+      if (mode === 'follow') this.followZoom = 1;
+    }
   }
 
   toggle(): CameraMode {
-    this.mode = this.mode === 'overview' ? 'follow' : 'overview';
+    this.setMode(this.mode === 'overview' ? 'follow' : 'overview');
     return this.mode;
   }
 
+  /** Wheel-style zoom. Positive delta = zoom out (like scrolling down). */
   zoomBy(delta: number): void {
-    this.zoom = clamp(this.zoom * (1 + delta * 0.0012), 0.4, 2.6);
+    const factor = clamp(1 + delta * 0.0012, 0.2, 5);
+    // A positive wheel delta scrolls down / zooms out, i.e. the inverse of a
+    // pinch-spread (which zooms in).
+    this.zoomByScale(1 / factor);
+  }
+
+  /**
+   * Ratio-based zoom used by touch pinch and the on-screen zoom buttons.
+   * `scale > 1` means fingers spread outward / "+" pressed = zoom in.
+   * A ratio is refresh-rate independent, unlike applying a raw pixel delta
+   * once per pointermove (which made pinch zoom barely visible on phones).
+   */
+  zoomByScale(scale: number): void {
+    if (!Number.isFinite(scale) || scale <= 0) return;
+    const factor = clamp(scale, 0.2, 5);
+    if (this.mode === 'follow') {
+      this.followZoom = clamp(this.followZoom / factor, 0.42, 2.2);
+    } else {
+      this.zoom = clamp(this.zoom / factor, 0.4, 3);
+    }
+  }
+
+  /** Current zoom factor (1 = default); useful for UI feedback. */
+  get zoomLevel(): number {
+    return this.mode === 'follow' ? this.followZoom : this.zoom;
   }
 
   panBy(dx: number, dy: number): void {
@@ -55,6 +86,7 @@ export class CameraController {
 
   resetView(): void {
     this.zoom = 1;
+    this.followZoom = 1;
     this.pan.set(0, 0);
   }
 
@@ -64,14 +96,21 @@ export class CameraController {
     let lookAt: THREE.Vector3;
 
     if (this.mode === 'follow' && focus) {
+      const sample = focus.deslotted ? null : this.track.sampleAt(focus.s);
       const pos = focus.deslotted
         ? focus.world
         : this.track.pointAt(focus.s, focus.lateral);
       const angle = focus.deslotted ? focus.worldAngle : this.track.headingAt(focus.s);
       const fx = Math.cos(angle);
       const fz = Math.sin(angle);
-      desired = new THREE.Vector3(pos.x - fx * 14, 8.4, pos.z - fz * 14);
-      lookAt = new THREE.Vector3(pos.x + fx * 8, 1.0, pos.z + fz * 8);
+      const ground = sample?.y ?? 0;
+      const behind = 9.5 * this.followZoom;
+      const height = 4.8 * this.followZoom;
+      desired = new THREE.Vector3(pos.x - fx * behind, ground + height, pos.z - fz * behind);
+      // Scale the look-ahead too, so the car keeps the same place on screen
+      // while zooming instead of sliding off the bottom when close in.
+      const lead = 7 * this.followZoom;
+      lookAt = new THREE.Vector3(pos.x + fx * lead, ground + 1.1, pos.z + fz * lead);
     } else {
       const dist = this.radius * 2.05 * this.zoom;
       desired = new THREE.Vector3(
@@ -82,12 +121,21 @@ export class CameraController {
       lookAt = new THREE.Vector3(this.center.x + this.pan.x, 0, this.center.z + this.pan.y);
     }
 
-    const t = 1 - Math.exp(-6 * dt);
+    const t = 1 - Math.exp(-7 * dt);
     this.camera.position.lerp(desired, t);
     this.look.x = lerp(this.look.x, lookAt.x, t);
     this.look.y = lerp(this.look.y, lookAt.y, t);
     this.look.z = lerp(this.look.z, lookAt.z, t);
     this.camera.lookAt(this.look);
+
+    // A narrower field of view in follow mode makes the car and the road ahead
+    // much easier to read, especially on a phone in landscape.
+    const following = this.mode === 'follow' && !!focus;
+    const targetFov = following ? 44 : 48;
+    if (Math.abs(this.camera.fov - targetFov) > 0.02) {
+      this.camera.fov = lerp(this.camera.fov, targetFov, 1 - Math.exp(-8 * dt));
+      this.camera.updateProjectionMatrix();
+    }
   }
 
   resize(aspect: number): void {

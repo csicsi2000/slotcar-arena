@@ -5,7 +5,7 @@ import type {
 import { emptyInput, formatTime } from '../core/types';
 import type { TrackModel } from '../track/TrackModel';
 import {
-  createCar, penaltyTime, recoverDeslotted, resolveCarContacts, stepCar,
+  createCar, nearestTrackPosition, penaltyTime, recoverDeslotted, resolveCarContacts, stepCar,
   type PhysicsContext,
 } from '../physics/CarPhysics';
 import type { Vec2 } from '../core/types';
@@ -28,6 +28,8 @@ export class RaceManager {
 
   private eventId = 0;
   private recentDeslots: number[] = [];
+  /** Wall-clock time of the last safety-car deployment, for the re-deploy cooldown. */
+  private lastSafetyDeployAt = -Infinity;
 
   constructor(track: TrackModel) {
     this.track = track;
@@ -72,6 +74,13 @@ export class RaceManager {
     return result;
   }
 
+  /** One-tap recovery: snap the car to the nearest rail and rejoin the race. */
+  reslotCar(id: number): boolean {
+    const car = this.getCar(id);
+    if (!car || !car.deslotted) return false;
+    return this.recoverCar(id, nearestTrackPosition(this.track, car.world));
+  }
+
   startSession(type: SessionType): void {
     const cfg = SESSION_CONFIG[type];
     this.session = {
@@ -89,6 +98,7 @@ export class RaceManager {
       remaining: 0, reason: '', spotS: this.track.safetySpotS, deploying: false,
     };
     this.recentDeslots = [];
+    this.lastSafetyDeployAt = -Infinity;
     this.events = [];
     this.eventId = 0;
 
@@ -127,6 +137,7 @@ export class RaceManager {
       car.wear = 0;
       car.gripPenalty = 0;
       car.slide = 0;
+      car.deslotTime = 0;
       car.offCount = 0;
       car.totalTime = 0;
       car.penalties = [];
@@ -150,6 +161,9 @@ export class RaceManager {
 
   triggerSafetyCar(reason = 'Incident on track'): void {
     if (this.safety.active || this.session.phase !== 'running') return;
+    // Remember the deployment time in simulation time. Scanning `events` for
+    // the old deployment message cannot work: events are pruned quickly.
+    this.lastSafetyDeployAt = this.time;
     this.safety.active = true;
     this.safety.deploying = true;
     this.safety.s = this.track.safetySpotS;
@@ -210,8 +224,8 @@ export class RaceManager {
       if (running && !wasDeslotted && car.deslotted) {
         this.recentDeslots.push(this.time);
         this.recentDeslots = this.recentDeslots.filter((t) => this.time - t < 6);
-        const lastDeploy = this.events.some((e) => e.text.startsWith('SAFETY CAR DEPLOYED') && this.time - e.time < 24);
-        if (this.session.type === 'race' && !lastDeploy && (this.recentDeslots.length >= 1)) {
+        const coolingDown = this.time - this.lastSafetyDeployAt < 24;
+        if (this.session.type === 'race' && !coolingDown && (this.recentDeslots.length >= 1)) {
           this.triggerSafetyCar(this.recentDeslots.length >= 2 ? 'Multiple cars off track' : `${car.name} off track`);
         }
       }
@@ -275,7 +289,9 @@ export class RaceManager {
 
       if (this.session.type === 'race' && car.lap > this.session.totalLaps) {
         car.finished = true;
-        car.finishTime = car.totalTime + penaltyTime(car);
+        // Use the same wall clock as the "leader finished" grace check below;
+        // totalTime excludes countdown/safety time and is not comparable here.
+        car.finishTime = this.time + penaltyTime(car);
         this.emit(`${car.name} finishes P${car.position}${penaltyTime(car) > 0 ? ` (+${penaltyTime(car)}s)` : ''}`, 'good');
       }
     }
@@ -316,6 +332,7 @@ export class RaceManager {
       bestLap: c.bestLap,
       totalTime: c.totalTime,
       penaltyTime: penaltyTime(c),
+      finishTime: c.finishTime,
       finished: c.finished,
       laps: c.lap,
       lapTimes: [...c.laps],
@@ -327,7 +344,7 @@ export class RaceManager {
         const bv = b.bestLap > 0 ? b.bestLap : Infinity;
         return av - bv;
       }
-      if (a.finished && b.finished) return a.totalTime + a.penaltyTime - (b.totalTime + b.penaltyTime);
+      if (a.finished && b.finished) return a.finishTime - b.finishTime;
       if (a.finished) return -1;
       if (b.finished) return 1;
       return b.laps - a.laps;

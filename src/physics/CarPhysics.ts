@@ -3,21 +3,26 @@ import { clamp, lerp, smoothstep, wrapAngle } from '../core/types';
 import type { TrackModel } from '../track/TrackModel';
 
 export const PHYSICS = {
-  maxSpeed: 46,
-  acceleration: 17,
-  brakeForce: 30,
+  maxSpeed: 66,
+  acceleration: 26,
+  brakeForce: 40,
   /** Lift-off deceleration — real slot cars have no brake, they just coast down. */
   coastDrag: 4.6,
-  quadraticDrag: 0.006,
-  pitSpeed: 15,
-  laneChangeTime: 0.55,
+  quadraticDrag: 0.0034,
+  pitSpeed: 18,
+  laneChangeTime: 0.5,
   laneCooldown: 0.4,
   /** A press is remembered briefly so it is never lost between two frames. */
   laneWishTime: 0.4,
-  carLength: 4.6,
-  carWidth: 1.65,
-  /** Base grip in g before wear and bumps are applied. */
-  grip: 1.75,
+  /** Footprint is kept close to the (upscaled) visual car so contacts look right. */
+  carLength: 4.2,
+  carWidth: 1.9,
+  /** Base grip in g before wear and bumps are applied. Magnet-downforce cars
+   * hook up hard, so the ceiling is deliberately high — deslotting should be
+   * the exception, not the routine. Raising this raises the deslot threshold,
+   * letting cars carry more speed through corners. Keep in sync with the
+   * default grip in TrackModel.cornerSpeedLimit (HUD warnings and AI targets). */
+  grip: 3.6,
 };
 
 export interface PhysicsContext {
@@ -76,6 +81,7 @@ export function createCar(
     wear: 0,
     gripPenalty: 0,
     slide: 0,
+    deslotTime: 0,
     offCount: 0,
   };
 }
@@ -129,7 +135,6 @@ function startLaneChange(
   car: CarState,
   targetLane: number,
   ctx: PhysicsContext,
-  reason: 'zone' | 'manual' | 'merge',
 ): boolean {
   if (targetLane === car.lane || car.laneT > 0.02) return false;
   if (laneOccupied(car, targetLane, ctx)) return false;
@@ -139,7 +144,7 @@ function startLaneChange(
   const track = ctx.track;
   if (track.isPitLane(targetLane)) ctx.emit(`${car.name} turns into the box lane`, 'info');
   else if (track.isPitLane(car.lane)) ctx.emit(`${car.name} merges out of the box lane`, 'good');
-  else if (reason !== 'zone') ctx.emit(`${car.name} switches to lane ${targetLane + 1}`, 'info');
+  else ctx.emit(`${car.name} switches to lane ${targetLane + 1}`, 'info');
   return true;
 }
 
@@ -188,7 +193,10 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
     return;
   }
 
-  car.totalTime += ctx.canDrive ? dt : 0;
+  // Finished cars coast but no longer accumulate a race time, otherwise every
+  // finisher ends up with the same total and classification is decided by
+  // insertion order instead of the order they crossed the line.
+  if (!car.finished) car.totalTime += ctx.canDrive ? dt : 0;
 
   if (ctx.canDrive && !car.finished) {
     car.speed += PHYSICS.acceleration * clamp(input.throttle, 0, 1) * dt;
@@ -207,9 +215,9 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   // treats the box lane exactly like another lane — no teleporting.
   if (input.pitToggle && ctx.canDrive && !car.finished && car.laneT <= 0) {
     if (car.lane === pit) {
-      startLaneChange(car, edge, ctx, 'manual');
+      startLaneChange(car, edge, ctx);
     } else if (track.inPitZone(car.s)) {
-      startLaneChange(car, pit, ctx, 'manual');
+      startLaneChange(car, pit, ctx);
     }
   }
 
@@ -220,13 +228,12 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   // At the end of the pit lane the car merges back into the road by itself.
   // If another car is alongside, it queues at the pit speed limit and retries.
   if (car.lane === pit && car.laneT <= 0 && !track.inPitZone(car.s)) {
-    const pastExit = track.forwardDistance(track.pitExitS, car.s);
-    if (pastExit < 14) {
-      if (startLaneChange(car, edge, ctx, 'merge') && car.mergeCooldown <= 0) {
-        car.mergeCooldown = 3;
-      }
-    } else if (pastExit > 45) {
+    // Retry every frame until the road lane is clear instead of giving up
+    // after the first few metres and silently teleporting the car out.
+    if (!startLaneChange(car, edge, ctx)
+        && track.forwardDistance(track.pitExitS, car.s) > 45) {
       // Safety net for a car that somehow stayed in the box lane for a lap.
+      ctx.emit(`${car.name} forced out of the box lane`, 'warn');
       car.lane = edge;
       car.targetLane = edge;
       car.laneT = 0;
@@ -245,7 +252,7 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
         || (track.inPitZone(car.s) && zone.dir !== -1);
       const target = chooseTargetLane(car, zone.dir, allowPit, ctx);
       if (target === null) continue;
-      const started = startLaneChange(car, target, ctx, 'zone');
+      const started = startLaneChange(car, target, ctx);
       if (started && zone.dir === 0 && car.lane !== pit && target !== pit) {
         car.laneDir = target > car.lane ? -1 : 1;
       }
@@ -270,10 +277,10 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   const demand = gripDemand(track, car);
   const available = gripAvailable(car);
   const ratio = demand / available;
-  if (ratio > 0.82 && !car.inPit) {
-    car.slide = clamp(car.slide + (ratio - 0.82) * dt * 3.2, 0, 1);
+  if (ratio > 0.9 && !car.inPit) {
+    car.slide = clamp(car.slide + (ratio - 0.9) * dt * 2.6, 0, 1);
   } else {
-    car.slide = Math.max(0, car.slide - dt * 1.8);
+    car.slide = Math.max(0, car.slide - dt * 2.4);
   }
   if (car.lane === pit && track.inPitZone(car.s)) {
     // The box lane services the car: fresh tyres restore grip.
@@ -282,8 +289,8 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   car.wear = clamp(car.wear + dt * car.speed * 0.000075 + car.slide * dt * 0.006, 0, 1);
   car.gripPenalty = Math.max(0, car.gripPenalty + car.slide * dt * 0.4);
 
-  if ((ratio > 1.2 || (car.slide > 0.72 && ratio > 1.0)) && !car.inPit) {
-    deslot(car, ctx, ratio > 1.2 ? 'Too fast for the corner' : 'Lost grip mid-corner');
+  if ((ratio > 1.45 || (car.slide > 0.8 && ratio > 1.12)) && !car.inPit) {
+    deslot(car, ctx, ratio > 1.45 ? 'Too fast for the corner' : 'Lost grip mid-corner');
     return;
   }
 
@@ -308,6 +315,9 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
     for (let j = i + 1; j < active.length; j++) {
       const a = active[i];
       const b = active[j];
+      // A pair can deslot/finish while an earlier pair was resolved, so the
+      // list snapshot alone is not enough to know both cars are still racing.
+      if (a.deslotted || b.deslotted || a.finished || b.finished) continue;
       if (Math.abs(a.lateral - b.lateral) > PHYSICS.carWidth) continue;
 
       const forwardAB = track.forwardDistance(a.s, b.s);
@@ -320,8 +330,9 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
       const trailer = bAhead ? a : b;
       const overlap = PHYSICS.carLength - gap;
       trailer.s = track.wrapS(trailer.s - overlap);
-      // Keep prevS in step so an overlap near the line cannot count as a lap.
-      trailer.prevS = trailer.s;
+      // Do not touch prevS: overwriting it here would erase a genuine start-line
+      // crossing in the same frame (checkLap already rejects false laps using
+      // forwardDistance).
       trailer.speed = Math.min(trailer.speed, leader.speed);
       trailer.world = track.pointAt(trailer.s, trailer.lateral);
       trailer.worldAngle = track.headingAt(trailer.s);
@@ -342,8 +353,8 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
       if (unsafeChange && impactSpeed > 5) {
         ctx.addPenalty(trailer, 5, 'Unsafe lane change — contact');
         ctx.emit(`${trailer.name} hits ${leader.name} while changing lanes (+5s)`, 'penalty');
-        if (impactSpeed > 22) deslot(leader, ctx, `Knocked off by ${trailer.name}`);
-      } else if (impactSpeed > 16) {
+        if (impactSpeed > 34) deslot(leader, ctx, `Knocked off by ${trailer.name}`);
+      } else if (impactSpeed > 26) {
         ctx.emit(`${trailer.name} bumps ${leader.name}`, 'warn');
       }
     }
@@ -351,6 +362,7 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
 }
 
 function stepDeslotted(car: CarState, input: CarInput, dt: number, ctx: PhysicsContext): void {
+  car.deslotTime += dt;
   if (input.dragActive && input.recoverAt) {
     car.world = clampToTable(input.recoverAt);
     car.worldVel = { x: 0, z: 0 };
@@ -397,6 +409,7 @@ function attemptRecovery(car: CarState, ctx: PhysicsContext): void {
   if (!onPit && !onRoad) return;
 
   car.deslotted = false;
+  car.deslotTime = 0;
   car.s = proj.s;
   car.prevS = proj.s;
   car.speed = 0;
@@ -415,7 +428,9 @@ function attemptRecovery(car: CarState, ctx: PhysicsContext): void {
     ctx.addPenalty(car, 2, 'Recovered in the pit lane');
     ctx.emit(`${car.name} recovered in the pits (+2s)`, 'good');
   } else {
-    car.lane = nearestLane(track, proj.lateral);
+    // On-road recovery must stay on the road: nearestLane() can otherwise pick
+    // the pit lane for a lateral near the outside edge even outside the pits.
+    car.lane = Math.min(nearestLane(track, proj.lateral), track.roadEdgeLane);
     car.targetLane = car.lane;
     car.inPit = false;
     car.lateral = track.laneOffset(car.lane);
@@ -432,6 +447,7 @@ export function deslot(car: CarState, ctx: PhysicsContext, reason: string): void
   const outward = (ctx.random() - 0.5) < 0 ? -1 : 1;
   const pos = track.pointAt(car.s, car.lateral);
   car.deslotted = true;
+  car.deslotTime = 0;
   car.dragging = false;
   car.offCount++;
   car.world = pos;
@@ -453,6 +469,19 @@ function nearestLane(track: TrackModel, lateral: number): number {
   const edge = track.roadEdgeLane;
   if (lateral > track.laneOffset(edge) + track.laneWidth * 0.6) return track.pitLane;
   return clamp(Math.round(lateral / track.laneWidth + (track.map.laneCount - 1) / 2), 0, edge);
+}
+
+/**
+ * Snap an arbitrary world position to the closest point on the rail network.
+ * Used by the one-tap RESLOT button: the car rejoins on the nearest lane (or
+ * the pit lane when it is close to the pits) instead of needing a drag.
+ */
+export function nearestTrackPosition(track: TrackModel, pos: Vec2): Vec2 {
+  const proj = track.project(pos);
+  const onPit = track.inPitZone(proj.s) && Math.abs(proj.lateral - track.pitOffset) < 3.4;
+  if (onPit) return track.pointAt(proj.s, track.pitOffset);
+  const lane = clamp(nearestLane(track, proj.lateral), 0, track.roadEdgeLane);
+  return track.pointAt(proj.s, track.laneOffset(lane));
 }
 
 function clampToTable(p: Vec2): Vec2 {

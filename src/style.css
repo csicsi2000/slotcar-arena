@@ -38,6 +38,29 @@ body { background: var(--bg); user-select: none; -webkit-user-select: none; }
 #ui-root .mobile-lane,
 #ui-root .mobile-small { pointer-events: auto; }
 #ui-root .toasts { pointer-events: none; }
+#ui-root .rotate-overlay { pointer-events: auto; }
+
+/* ---------- Landscape lock (touch devices) ---------- */
+.rotate-overlay {
+  display: none; position: fixed; inset: 0; z-index: 50;
+  background: radial-gradient(circle at 50% 40%, #111a2b, #05070d 75%);
+  align-items: center; justify-content: center; padding: 24px; text-align: center;
+  color: var(--text);
+}
+.rotate-device .rotate-overlay { display: flex; pointer-events: auto; }
+.rotate-card { max-width: 380px; }
+.rotate-icon {
+  font-size: 72px; line-height: 1; color: var(--accent);
+  animation: tip 1.8s ease-in-out infinite;
+}
+.rotate-card h2 { font-size: 28px; margin-top: 16px; }
+.rotate-card p { color: var(--muted); font-size: 14px; line-height: 1.6; }
+.rotate-hint {
+  display: inline-block; margin-top: 20px; padding: 10px 18px;
+  border: 1px solid rgba(46,230,255,.4); border-radius: 99px;
+  color: var(--accent); font-weight: 700; letter-spacing: .05em;
+}
+@keyframes tip { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(90deg); } }
 
 h1, h2, h3, .display { font-family: 'Rajdhani', 'Inter', sans-serif; letter-spacing: 0.02em; margin: 0; }
 button, input, select, textarea { font: inherit; }
@@ -61,6 +84,12 @@ button, input, select, textarea { font: inherit; }
 .btn.danger { color: #ff8296; border-color: rgba(255,59,92,.35); }
 .btn.small { padding: 7px 11px; font-size: 12px; border-radius: 8px; }
 .btn:disabled { opacity: .4; cursor: not-allowed; transform: none; }
+.reslot-button {
+  background: linear-gradient(180deg, #ff5a72, #b52241) !important;
+  color: white !important; border-color: transparent !important;
+  animation: reslotPulse 1s ease-in-out infinite;
+}
+@keyframes reslotPulse { 0%, 100% { box-shadow: 0 0 0 rgba(255,59,92,0); } 50% { box-shadow: 0 0 18px rgba(255,59,92,.65); } }
 
 /* ---------- Menu ---------- */
 .menu-wrap {
@@ -91,6 +120,8 @@ button, input, select, textarea { font: inherit; }
 }
 .map-card:hover { border-color: rgba(46,230,255,.5); transform: translateY(-2px); }
 .map-card.active { border-color: var(--accent); background: rgba(46,230,255,.10); }
+.map-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.map-thumb { width: 62px; height: 44px; flex: none; opacity: 0.9; filter: drop-shadow(0 2px 6px rgba(0,0,0,.45)); }
 .map-card h3 { font-size: 18px; }
 .map-card .meta { font-size: 11px; color: var(--muted); margin-top: 5px; text-transform: uppercase; letter-spacing: .08em; }
 .map-card .desc { font-size: 12px; color: #a9b5c9; margin-top: 8px; line-height: 1.4; }
@@ -307,7 +338,29 @@ textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12px; resi
   position: absolute; bottom: 12px; left: 0; right: 0; text-align: center;
   font-family: 'Rajdhani'; font-size: 22px; font-weight: 700; pointer-events: none;
 }
-.mobile-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+.mobile-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.mobile-follow {
+  touch-action: manipulation; width: 152px; height: 42px; border-radius: 12px;
+  border: 2px solid rgba(46,230,255,.6); background: rgba(10,26,36,.92);
+  color: var(--accent); font-family: 'Rajdhani'; font-size: 16px; font-weight: 700;
+  letter-spacing: .06em; box-shadow: 0 8px 22px rgba(0,0,0,.45);
+}
+.mobile-follow.active-mode {
+  background: var(--accent); color: #04131a; border-color: #e6fbff;
+  box-shadow: 0 0 22px rgba(46,230,255,.5);
+}
+.mobile-zoom {
+  display: flex; align-items: center; gap: 6px;
+  font-family: 'Rajdhani'; font-size: 11px; font-weight: 700;
+  letter-spacing: .12em; color: var(--muted);
+}
+.mobile-zoom .zoom-btn {
+  touch-action: manipulation; width: 44px; height: 36px; border-radius: 10px;
+  border: 1px solid rgba(46,230,255,.45); background: rgba(10,26,36,.92);
+  color: var(--accent); font-size: 22px; font-weight: 700; line-height: 1;
+  box-shadow: 0 6px 16px rgba(0,0,0,.4);
+}
+.mobile-zoom .zoom-btn:active { background: var(--accent); color: #04131a; }
 .mobile-lane {
   touch-action: none; width: 152px; height: 108px; border-radius: 24px;
   border: 2px solid rgba(255,176,46,.75); background: rgba(35,25,10,.92);
@@ -316,53 +369,86 @@ textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12px; resi
 }
 .mobile-lane small { display: block; font-size: 10px; letter-spacing: .12em; color: #b08a4c; }
 .mobile-lane.active { background: var(--amber); color: #1a1205; transform: scale(.97); }
-.mobile-small-row { display: flex; gap: 10px; }
+.mobile-small-row { display: flex; gap: 8px; }
 .mobile-small {
-  touch-action: none; min-width: 88px; height: 50px; border-radius: 14px;
+  touch-action: manipulation; min-width: 80px; height: 48px; border-radius: 13px;
   border: 1px solid var(--line); background: rgba(20,27,40,.94); color: var(--text);
-  font-size: 12px; font-weight: 700; letter-spacing: .06em;
+  font-size: 11px; font-weight: 700; letter-spacing: .05em;
 }
 .mobile-small:active { border-color: var(--accent); color: var(--accent); }
 
 /* `mobile-ui` is applied automatically on touch/narrow viewports, and can be
    forced with ?mobile=1 for testing or for desktop players who prefer it. */
+html.mobile-ui button { touch-action: manipulation; }
+/* More specific than the rule above: the hold button must never hand a
+   drifting finger to the browser as a pan/scroll gesture. */
+html.mobile-ui .mobile-lane { touch-action: none; }
 html.mobile-ui .driver-controls { display: none !important; }
 html.mobile-ui .mobile-controls {
-  display: flex; position: absolute; left: 14px; right: 14px; bottom: 14px;
+  display: flex; position: absolute; left: 12px;
+  right: calc(12px + env(safe-area-inset-right));
+  bottom: calc(10px + env(safe-area-inset-bottom));
   z-index: 2; justify-content: space-between; align-items: flex-end; pointer-events: none;
 }
-html.mobile-ui .speed-card { left: 12px; bottom: 208px; width: 156px; padding: 10px 12px; }
-html.mobile-ui .speed-card .speed { font-size: 46px; }
-html.mobile-ui .speed-card .row { font-size: 11px; }
+html.mobile-ui .speed-card {
+  left: calc(10px + env(safe-area-inset-left)); bottom: 198px; width: 168px;
+  padding: 9px 11px;
+}
+html.mobile-ui .speed-card .speed { font-size: 42px; }
+html.mobile-ui .speed-card .row { font-size: 10px; margin-top: 3px; }
+html.mobile-ui .speed-card .unit { font-size: 10px; }
+html.mobile-ui .speed-card .corner-warn,
+html.mobile-ui .speed-card .deslot-warn { font-size: 11px; }
 html.mobile-ui .standings { display: none; }
-html.mobile-ui .hud-top { top: 8px; left: 10px; right: 10px; gap: 6px; }
-html.mobile-ui .hud-chip { padding: 6px 9px; }
-html.mobile-ui .hud-chip .big { font-size: 14px; }
-html.mobile-ui .hud-top-right { max-width: 56vw; gap: 5px; }
-html.mobile-ui .hud-top-right .btn.small { padding: 5px 7px; font-size: 10px; border-radius: 6px; }
-html.mobile-ui .session-bar { top: 68px; min-width: 190px; padding: 6px 12px; }
-html.mobile-ui .session-bar .clock { font-size: 22px; }
-html.mobile-ui .session-bar .sub { font-size: 10px; }
-html.mobile-ui .safety-banner { top: 118px; font-size: 14px; padding: 6px 12px; }
-html.mobile-ui .toasts { top: 122px; right: 10px; width: 210px; }
-html.mobile-ui .countdown { font-size: 84px; top: 40%; }
-html.mobile-ui .menu { padding: 16px 18px; }
-html.mobile-ui .brand h1 { font-size: 27px; }
-html.mobile-ui .brand p { font-size: 11px; }
-html.mobile-ui .modal { padding: 16px 18px; }
+html.mobile-ui .hud-top { top: calc(6px + env(safe-area-inset-top)); left: 10px; right: 10px; gap: 6px; }
+html.mobile-ui .hud-chip { padding: 5px 8px; }
+html.mobile-ui .hud-chip .big { font-size: 13px; }
+html.mobile-ui .hud-top-right { max-width: 62vw; gap: 4px; }
+html.mobile-ui .hud-top-right .hud-chip { display: none; }
+html.mobile-ui .hud-top-right [data-hud="camera"],
+html.mobile-ui .hud-top-right [data-hud="controls"] { display: none; }
+html.mobile-ui .hud-top-right .btn.small { padding: 4px 6px; font-size: 10px; border-radius: 6px; }
+html.mobile-ui .session-bar {
+  top: calc(58px + env(safe-area-inset-top)); min-width: 176px; padding: 4px 10px;
+}
+html.mobile-ui .session-bar .clock { font-size: 20px; }
+html.mobile-ui .session-bar .sub { font-size: 9px; }
+html.mobile-ui .safety-banner { top: 108px; font-size: 13px; padding: 6px 12px; }
+html.mobile-ui .toasts { top: 110px; right: 10px; width: 200px; }
+html.mobile-ui .toast { font-size: 11px; padding: 6px 9px; }
+html.mobile-ui .countdown { font-size: 76px; top: 38%; }
+html.mobile-ui .menu { padding: 14px 16px; max-height: 94vh; }
+html.mobile-ui .menu-head { flex-wrap: wrap; gap: 10px; }
+html.mobile-ui .brand h1 { font-size: 26px; }
+html.mobile-ui .brand p { font-size: 10px; }
+html.mobile-ui .menu-actions { margin: 14px 0 10px; }
+html.mobile-ui .menu-actions .btn { padding: 8px 12px; font-size: 12px; }
+html.mobile-ui .map-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+html.mobile-ui .map-card { padding: 10px; }
+html.mobile-ui .map-card h3 { font-size: 15px; }
+html.mobile-ui .map-card .desc { display: none; }
+html.mobile-ui .modal { padding: 15px 17px; max-height: 94vh; }
+html.mobile-ui .modal h2 { font-size: 22px; }
 html.mobile-ui .controls-table { font-size: 11px; }
 html.mobile-ui .controls-table td,
 html.mobile-ui .controls-table th { padding: 6px; }
 
 @media (max-height: 520px) and (orientation: landscape) {
-  html.mobile-ui .mobile-pedal { width: 88px; height: 126px; }
-  html.mobile-ui .mobile-lane { width: 126px; height: 80px; font-size: 18px; }
-  html.mobile-ui .mobile-small { height: 40px; min-width: 76px; font-size: 11px; }
-  html.mobile-ui .speed-card { bottom: 150px; width: 138px; padding: 8px 10px; }
-  html.mobile-ui .speed-card .speed { font-size: 38px; }
-  html.mobile-ui .session-bar { top: 62px; padding: 4px 10px; }
-  html.mobile-ui .session-bar .clock { font-size: 18px; }
-  html.mobile-ui .toasts { top: 106px; }
+  html.mobile-ui .mobile-pedal { width: 92px; height: 132px; }
+  html.mobile-ui .mobile-lane { width: 132px; height: 76px; font-size: 18px; }
+  html.mobile-ui .mobile-follow { width: 132px; height: 36px; font-size: 13px; }
+  html.mobile-ui .mobile-zoom .zoom-btn { width: 38px; height: 30px; font-size: 18px; }
+  html.mobile-ui .mobile-small { height: 38px; min-width: 70px; font-size: 10px; }
+  html.mobile-ui .mobile-actions { gap: 6px; }
+  html.mobile-ui .speed-card {
+    bottom: 152px; width: 146px; padding: 7px 9px;
+  }
+  html.mobile-ui .speed-card .speed { font-size: 34px; }
+  html.mobile-ui .session-bar { top: calc(62px + env(safe-area-inset-top)); padding: 3px 9px; }
+  html.mobile-ui .session-bar .clock { font-size: 17px; }
+  html.mobile-ui .safety-banner { top: 104px; font-size: 11px; padding: 4px 9px; }
+  html.mobile-ui .toasts { top: 110px; }
+  html.mobile-ui .menu-footer .hint { display: none; }
 }
 
 @media (max-width: 780px) {

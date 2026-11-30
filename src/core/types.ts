@@ -15,7 +15,7 @@ export interface ElevationPoint {
 }
 
 export interface LaneChangeZone {
-  /** Fraction of the lap (0..1) where the lane-change chevrons sit. */
+  /** Fraction of the lap (0..1) where the lane-change branch lines sit. */
   at: number;
   /** -1 = only toward the inside lane, +1 = only toward the outside lane, 0 = both. */
   dir: -1 | 0 | 1;
@@ -142,6 +142,8 @@ export interface CarState {
   gripPenalty: number;
   /** 0..1 slip amount; 1 means fully sliding. */
   slide: number;
+  /** Seconds since the car deslotted, used for automatic AI recovery. */
+  deslotTime: number;
   /** Count of deslots, used by the safety-car director. */
   offCount: number;
 }
@@ -191,6 +193,8 @@ export interface ResultRow {
   bestLap: number;
   totalTime: number;
   penaltyTime: number;
+  /** Wall-clock crossing time (including penalties), used to order finishers. */
+  finishTime: number;
   finished: boolean;
   laps: number;
   lapTimes: number[];

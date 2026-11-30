@@ -1,5 +1,5 @@
 import type { MapDefinition } from '../core/types';
-import { validateMap } from './MapFormat';
+import { parseMap, validateMap } from './MapFormat';
 
 const STORAGE_KEY = 'slotcar.maps.v1';
 
@@ -57,7 +57,7 @@ export class MapStore {
   }
 
   import(text: string): MapDefinition {
-    const result = validateMap(JSON.parse(text));
+    const result = parseMap(text);
     if (!result.ok || !result.map) throw new Error(result.errors.join('; '));
     // Imported maps get a fresh id so they can coexist with the original.
     const imported: MapDefinition = { ...result.map, id: `import_${Date.now().toString(36)}` };

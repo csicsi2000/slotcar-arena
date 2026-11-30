@@ -7,7 +7,7 @@ import {
   clamp, emptyInput, CAR_COLORS, type CameraMode, type CarInput, type CarVisual,
   type Difficulty, type MapDefinition, type RaceSnapshot, type Vec2,
 } from './types';
-import { PHYSICS } from '../physics/CarPhysics';
+import { nearestTrackPosition, PHYSICS } from '../physics/CarPhysics';
 import { GameRenderer } from '../render/GameRenderer';
 import { P2P, type NetMessage } from '../net/P2P';
 import { UI } from '../ui/UI';
@@ -140,7 +140,7 @@ export class Game {
   private frame = (now: number): void => {
     const dt = Math.min(0.05, Math.max(0, (now - this.lastFrame) / 1000));
     this.lastFrame = now;
-    const active = !this.menuOpen && !this.ui.hasOverlay;
+    const active = !this.menuOpen && !this.ui.hasOverlay && !this.ui.isRotationLocked;
     this.pollGamepad(active);
 
     if (active && this.role !== 'guest' && this.race) {
@@ -174,6 +174,7 @@ export class Game {
     );
 
     if (this.snapshot) {
+      if (this.role === 'guest') this.playSessionSounds(this.snapshot);
       this.checkResults(this.snapshot);
       this.updateHUD(this.snapshot);
       this.renderer.update(dt, this.snapshot.cars, this.localId, this.cameraMode, this.snapshot.safety);
@@ -258,11 +259,15 @@ export class Game {
         this.lastCountdownBeep = 0;
         this.sound.play('go');
       }
-      const newest = snap.events[snap.events.length - 1];
-      if (newest && newest.id > this.lastEventId) {
-        this.lastEventId = newest.id;
-        if (newest.kind === 'penalty' || newest.kind === 'warn') this.sound.play('crash');
-        else if (newest.text.includes('switches to lane')) this.sound.play('lane');
+      for (const ev of snap.events) {
+        if (ev.id <= this.lastEventId) continue;
+        this.lastEventId = ev.id;
+        if (ev.kind === 'penalty' || ev.kind === 'warn') this.sound.play('crash');
+        else if (ev.text.includes('switches to lane') || ev.text.includes('turns into the box lane')) {
+          this.sound.play('lane');
+        } else if (ev.text.includes('finishes P') || ev.text === 'Race complete!' || ev.text === 'Session complete') {
+          this.sound.play('finish');
+        }
       }
       if (snap.safety.active && !this.wasSafetyActive) this.sound.play('penalty');
       this.wasSafetyActive = snap.safety.active;
@@ -287,6 +292,16 @@ export class Game {
     const cornerLimit = local && !local.deslotted && !local.inPit
       ? this.track.cornerSpeedLimit(this.track.wrapS(local.s + local.speed * 0.16))
       : Infinity;
+    let nextLaneChange: { distance: number; dir: -1 | 0 | 1 } | null = null;
+    if (local && !local.deslotted) {
+      for (const zone of this.track.laneChangeZones) {
+        const distance = this.track.forwardDistance(local.s, zone.s);
+        if (!nextLaneChange || distance < nextLaneChange.distance) {
+          nextLaneChange = { distance, dir: zone.dir };
+        }
+      }
+      if (nextLaneChange && nextLaneChange.distance > 140) nextLaneChange = null;
+    }
     const standings = [...snap.cars].sort((a, b) => a.position - b.position).map((c) => ({
       id: c.id, name: c.name, colorIndex: c.colorIndex,
       position: c.position, lap: c.lap, bestLap: c.bestLap, lastLap: c.lastLap,
@@ -310,9 +325,15 @@ export class Game {
       inPit: local?.inPit ?? false,
       deslotted: local?.deslotted ?? false,
       penalties: local?.penalties ?? 0,
+      wear: local?.wear ?? 0,
       localName: this.playerName,
       isHost: this.role === 'host',
+      soundEnabled: this.sound.enabled,
+      netStatus: this.role === 'host'
+        ? `Host · ${this.peerCars.size} rival(s)`
+        : this.role === 'guest' ? 'Connected' : 'Solo',
       cameraMode: this.cameraMode,
+      nextLaneChange,
       events: snap.events,
       standings,
     });
@@ -371,7 +392,11 @@ export class Game {
         this.touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (this.gesture && this.touchPoints.size >= 2) {
           const next = this.gestureState();
-          this.renderer.camera.zoomBy((this.gesture.dist - next.dist) * 1.4);
+          // Spreading fingers zooms in; use the distance ratio so the result
+          // does not depend on how many pointermove events the phone emits.
+          if (next.dist > 0 && this.gesture.dist > 0) {
+            this.renderer.camera.zoomByScale(next.dist / this.gesture.dist);
+          }
           this.renderer.camera.panBy(next.mx - this.gesture.mx, next.my - this.gesture.my);
           this.gesture = next;
           e.preventDefault();
@@ -413,14 +438,20 @@ export class Game {
     });
 
     window.addEventListener('keydown', (e) => {
+      // Typing in the name / editor fields must not drive the car or camera.
+      const target = e.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
       this.sound.unlock();
       const key = e.key.toLowerCase();
       if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', ' '].includes(key)) e.preventDefault();
       this.keys.add(key);
       if (this.ui.hasOverlay || this.menuOpen) return;
       if (key === 'c') this.toggleCamera();
+      if (key === 'r') this.reslot();
       if (key === 'escape') this.handleAction('open-menu');
       if (key === 'p') this.requestPit();
+      if (key === '+' || key === '=') this.renderer.camera.zoomByScale(1.25);
+      if (key === '-' || key === '_') this.renderer.camera.zoomByScale(0.8);
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
   }
@@ -442,6 +473,22 @@ export class Game {
   private requestPit(): void {
     if (this.role === 'guest') this.p2p?.sendToHost({ type: 'pit', seq: ++this.seq });
     else this.localInputOneShot.pitToggle = true;
+  }
+
+  /** One-tap reslot: snap the deslotted car to the nearest rail with a penalty. */
+  private reslot(): void {
+    const car = this.localCar();
+    if (!car?.deslotted) return;
+    if (this.role === 'guest') {
+      this.p2p?.sendToHost({
+        type: 'recover', carId: this.localId, pos: nearestTrackPosition(this.track, car.world),
+      });
+      return;
+    }
+    if (this.race?.reslotCar(this.localId)) {
+      this.snapshot = this.race.snapshot();
+      this.ui.toast('Car reslotted — back on track (+3s)', 'good');
+    }
   }
 
   private sendDrag(active: boolean): void {
@@ -607,12 +654,20 @@ export class Game {
     }
     if (!this.race) return;
     this.race.startSession(type);
+    // A fresh session restarts event ids at 1; reset the sound cursor so its
+    // first countdown and events are not swallowed by the previous session.
+    this.lastEventId = 0;
+    this.lastCountdownBeep = -1;
+    this.wasSafetyActive = false;
     this.menuOpen = false;
     this.ui.hideMenu();
     this.ui.closeModal();
   }
 
   private async handleAction(action: string, payload?: any): Promise<any> {
+    // Menu buttons cover the canvas, so a mouse/touch-only player would never
+    // otherwise trigger the user gesture needed to start Web Audio.
+    this.sound.unlock();
     switch (action) {
       case 'quick':
         this.startSession('race');
@@ -631,6 +686,15 @@ export class Game {
         return;
       case 'camera':
         this.toggleCamera();
+        return;
+      case 'zoom-in':
+        this.renderer.camera.zoomByScale(1.25);
+        return;
+      case 'zoom-out':
+        this.renderer.camera.zoomByScale(0.8);
+        return;
+      case 'reslot':
+        this.reslot();
         return;
       case 'sound':
         this.sound.unlock();
@@ -694,6 +758,7 @@ export class Game {
         return;
       }
       case 'open-editor':
+      case 'editor':
         this.ui.showEditor(undefined);
         return;
       case 'edit-map': {

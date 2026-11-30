@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { validateMap } from '../src/track/MapFormat';
 import { makeTrack, testMap } from './helpers';
 
 describe('TrackModel', () => {
@@ -27,6 +28,16 @@ describe('TrackModel', () => {
     expect(track.inPitZone(track.wrapS(0.98 * track.length))).toBe(true);
     expect(track.inPitZone(track.wrapS(0.05 * track.length))).toBe(true);
     expect(track.inPitZone(track.wrapS(0.5 * track.length))).toBe(false);
+  });
+
+  it('rejects maps whose control points have no usable length', () => {
+    const map = testMap();
+    map.points = [
+      { x: 0, z: 0 }, { x: 0, z: 0 }, { x: 0, z: 0 }, { x: 0, z: 0 },
+    ];
+    const result = validateMap(map);
+    expect(result.ok).toBe(false);
+    expect(result.errors.join(' ')).toMatch(/close together|usable area/);
   });
 
   it('projects world points back onto the correct lane', () => {

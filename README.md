@@ -27,18 +27,18 @@ Then open the URL Vite prints (usually `http://localhost:5173`). Build with `npm
 | Brake (optional) | Right mouse or **S / ↓** | **Left trigger (LT / L2)** |
 | Lane change (hold) | **Space**, **F**, or the **LANE CHANGE** button | **A / Cross** or **RB / R1** |
 | Enter / leave the box (pit) lane | **P**, or hold lane change at chevrons inside the pit zone | **B / Circle** |
-| Camera | **C** | **Y / Triangle** |
-| Zoom / pan | Mouse wheel / middle-mouse drag | — |
-| Recover a deslotted car | Drag it onto the track or into the pit lane | — |
+| Follow view (toggle) | **C** or the **FOLLOW VIEW / VIEW** button | **Y / Triangle** |
+| Zoom / pan | Mouse wheel, pinch, on-screen **ZOOM + / −** (also zooms the follow view), middle-mouse drag to pan | — |
+| Reslot a deslotted car | **R** or the red **RESLOT** button; dragging it back still works | — |
 | Menu | **Esc** | **Start** |
 
 There is always a compact **Controls** card on screen while driving, and a full **Controls** dialog in the menu and HUD.
 
 ### Mobile / tablets
 
-Touch devices automatically get a **touch layout**: a large analog throttle pedal (press and slide up), a big hold-to-change **LANE CHANGE** button, **BOX / PIT** and **CAMERA** buttons, and a simplified HUD. Drag one finger on a deslotted car to recover it; use two fingers on the track view to pan and pinch to zoom. Landscape works best. You can preview the touch layout on a desktop by opening the game with `?mobile=1`.
+Touch devices automatically get a **landscape touch layout**: a large analog throttle pedal (press and slide up), a big hold-to-change **LANE CHANGE** button, a **FOLLOW VIEW** toggle that zooms onto your car, **BOX / PIT**, **MENU** and a red **RESLOT** button that appears when you come off. In portrait, a rotation prompt locks the game until the device is turned sideways — there is simply not enough room otherwise. Use two fingers on the track view to pan and pinch to zoom — this works in the follow view too — or tap the on-screen **ZOOM + / −** buttons. You can preview the touch layout on a desktop by opening the game with `?mobile=1` (the rotation lock only applies to real touch devices).
 
-Every built-in circuit has **two parallel lanes** and several lane-change points. Cyan chevrons allow switching either way; amber chevrons are one-way. The slot grooves, lane dividers and chevrons are brightly marked so switching places are easy to see. A car cannot switch into a lane already occupied at that point, and **cars in the same lane can never pass each other** — the trailing car is held back and matches the leader's speed.
+Every built-in circuit has **two parallel lanes** and several lane-change points. Cyan chevrons allow switching either way; amber chevrons are one-way. Silver slot rails, dashed lane dividers, bright chevrons, glowing edge posts and a "next change" HUD readout make upcoming switches easy to see — even in the zoomed follow view. A car cannot switch into a lane already occupied at that point, and **cars in the same lane can never pass each other** — the trailing car is held back and matches the leader's speed.
 
 The **box lane** is modelled as a real extra lane: hold lane change at a marker in the pit zone (or press **P** / **B**) to enter it smoothly, even with a car alongside you in the adjacent road lane. It is limited to pit speed and services your tyres; at the end it **merges back into the outer lane automatically**, queueing if that lane is occupied.
 
@@ -134,7 +134,7 @@ All audio is synthesised with the Web Audio API — engine note that follows spe
 This project is deployed at **https://csicsi2000.github.io/slotcar-arena/** from `csicsi2000/slotcar-arena`.
 
 1. Pages is configured with **Source: GitHub Actions**.
-2. The included workflow (`.github/workflows/deploy.yml`) builds and deploys on every push to `main` / `master` using Node 22 (it runs `npm ci`, `npm run build`, then uploads `dist/`).
+2. The included workflow (`.github/workflows/deploy.yml`) tests, builds and deploys on every push to `main` / `master` using Node 22 (it runs `npm ci`, `npm test`, `npm run build`, then uploads `dist/`). Deployments are serialized so an in-progress publish is never cancelled midway.
 3. To deploy your own fork, enable Pages with the GitHub Actions source and push to `main`.
 
 `vite.config.ts` uses a relative `base`, so the game works from a project sub-path.

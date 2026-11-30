@@ -30,6 +30,24 @@ export function validateMap(input: unknown): ValidationResult {
   if (points.length < 4) errors.push('A track needs at least 4 control points');
   if (points.length > 200) errors.push('Too many control points (max 200)');
   points.forEach((p, i) => { if (!isVec2(p)) errors.push(`Point ${i} is invalid`); });
+  // A set of identical/collinear points passes the basic shape check but gives
+  // the spline a zero-length centreline, which yields NaN everywhere downstream.
+  if (points.length >= 4 && points.every(isVec2)) {
+    let perimeter = 0;
+    for (let i = 0; i < points.length; i++) {
+      const a = points[i];
+      const b = points[(i + 1) % points.length];
+      perimeter += Math.hypot(b.x - a.x, b.z - a.z);
+    }
+    if (perimeter < 1) errors.push('Control points are too close together');
+    const xs = points.map((p) => p.x);
+    const zs = points.map((p) => p.z);
+    const area = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...zs) - Math.min(...zs));
+    if (area < 1) errors.push('Control points must enclose a usable area');
+    if (points.some((p) => Math.abs(p.x) > 5000 || Math.abs(p.z) > 5000)) {
+      errors.push('Control points are too far from the origin');
+    }
+  }
 
   const width = isFiniteNumber(raw.width) ? raw.width : 7.6;
   const laneCount = isFiniteNumber(raw.laneCount) ? Math.round(raw.laneCount) : 2;

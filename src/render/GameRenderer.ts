@@ -142,11 +142,16 @@ export class GameRenderer {
     if (!this.track) return null;
     const rect = this.canvas.getBoundingClientRect();
     let best: number | null = null;
-    let bestDist = 38;
+    let bestDist = 56;
     const p = new THREE.Vector3();
-    for (const v of visuals) {
+    for (const raw of visuals) {
+      // Pick the car the player actually sees: the smoothed, extrapolated
+      // position, not the lagging network snapshot.
+      const v = this.smooth.get(raw.id) ?? raw;
       const world = v.deslotted ? v.world : this.track.pointAt(v.s, v.lateral);
-      p.set(world.x, 0.6, world.z).project(this.camera.camera);
+      // Include elevation so cars on bridges can be picked in the close view.
+      const y = v.deslotted ? 0.1 : this.track.sampleAt(v.s).y + 0.6;
+      p.set(world.x, y, world.z).project(this.camera.camera);
       if (p.z > 1) continue;
       const sx = rect.left + (p.x * 0.5 + 0.5) * rect.width;
       const sy = rect.top + (-p.y * 0.5 + 0.5) * rect.height;

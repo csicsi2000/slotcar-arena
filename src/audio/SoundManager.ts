@@ -1,4 +1,6 @@
 /** Fully synthesised audio — no external sound files or network requests. */
+import { PHYSICS } from '../physics/CarPhysics';
+
 export class SoundManager {
   enabled = true;
   private ctx?: AudioContext;
@@ -85,9 +87,9 @@ export class SoundManager {
     if (!ctx || ctx.state !== 'running') return;
     const t = ctx.currentTime;
     if (this.engineOsc && this.engineGain && this.engineFilter) {
-      this.engineOsc.frequency.setTargetAtTime(62 + speed * 7.5 + throttle * 24, t, 0.08);
-      this.engineFilter.frequency.setTargetAtTime(600 + speed * 32, t, 0.1);
-      this.engineGain.gain.setTargetAtTime(0.035 + throttle * 0.075 + Math.min(speed / 46, 1) * 0.025, t, 0.08);
+      this.engineOsc.frequency.setTargetAtTime(62 + speed * 5.6 + throttle * 24, t, 0.08);
+      this.engineFilter.frequency.setTargetAtTime(560 + speed * 24, t, 0.1);
+      this.engineGain.gain.setTargetAtTime(0.035 + throttle * 0.075 + Math.min(speed / PHYSICS.maxSpeed, 1) * 0.025, t, 0.08);
     }
     if (this.squealGain) {
       this.squealGain.gain.setTargetAtTime(Math.min(0.16, slide * 0.18), t, 0.05);

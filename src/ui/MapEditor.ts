@@ -1,6 +1,7 @@
 import type { MapDefinition, Theme, Vec2 } from '../core/types';
 import { uid } from '../core/types';
 import { validateMap } from '../track/MapFormat';
+import { TrackModel } from '../track/TrackModel';
 
 interface EditorCallbacks {
   onSave(map: MapDefinition): void;
@@ -18,6 +19,8 @@ export class MapEditor {
   private callbacks: EditorCallbacks;
   private selected = -1;
   private dragging = false;
+  private activePointer: number | null = null;
+  private observer: ResizeObserver | null = null;
   private zoom = 1;
   private pan: Vec2 = { x: 0, z: 0 };
   private status: HTMLElement;
@@ -99,8 +102,8 @@ export class MapEditor {
     this.bindInputs();
     this.bindCanvas();
     this.draw();
-    const observer = new ResizeObserver(() => this.draw());
-    observer.observe(this.canvas);
+    this.observer = new ResizeObserver(() => this.draw());
+    this.observer.observe(this.canvas);
   }
 
   private bindInputs(): void {
@@ -114,19 +117,22 @@ export class MapEditor {
 
     name.oninput = () => { this.map.name = name.value || 'Untitled'; };
     author.oninput = () => { this.map.author = author.value; };
-    theme.onchange = () => { this.map.theme = theme.value as Theme; };
+    theme.onchange = () => { this.map.theme = theme.value as Theme; this.draw(); };
     width.oninput = () => {
       this.map.width = Number(width.value);
       (this.root.querySelector('#ed-width-v') as HTMLElement).textContent = `${this.map.width.toFixed(1)} m`;
+      this.draw();
     };
-    lanes.onchange = () => { this.map.laneCount = Number(lanes.value); };
+    lanes.onchange = () => { this.map.laneCount = Number(lanes.value); this.draw(); };
     pit0.oninput = () => {
       this.map.pit.start = Number(pit0.value) / 100;
       (this.root.querySelector('#ed-pit0-v') as HTMLElement).textContent = `${pit0.value}%`;
+      this.draw();
     };
     pit1.oninput = () => {
       this.map.pit.end = Number(pit1.value) / 100;
       (this.root.querySelector('#ed-pit1-v') as HTMLElement).textContent = `${pit1.value}%`;
+      this.draw();
     };
 
     const bridge = this.root.querySelector('#ed-bridge') as HTMLInputElement;
@@ -142,6 +148,7 @@ export class MapEditor {
           { at: 0.50, height: h }, { at: 0.58, height: 0 },
         ];
       }
+      this.draw();
     };
     bridge.onchange = updateElevation;
     bridgeH.oninput = () => {
@@ -156,6 +163,7 @@ export class MapEditor {
         at: Math.min(0.97, (i + 0.5) / Math.max(1, n)),
         dir: dirs[i % dirs.length],
       }));
+      this.draw();
     };
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((btn) => {
@@ -231,7 +239,7 @@ export class MapEditor {
     };
 
     this.canvas.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || this.activePointer !== null) return;
       const p = local(e);
       let nearest = -1;
       let best = 16;
@@ -243,24 +251,48 @@ export class MapEditor {
       if (nearest >= 0) {
         this.selected = nearest;
         this.dragging = true;
-        this.canvas.setPointerCapture(e.pointerId);
+        this.activePointer = e.pointerId;
+        try { this.canvas.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
       } else {
-        this.map.points.push(this.toWorld(p.x, p.z));
-        this.selected = this.map.points.length - 1;
+        const wPos = this.toWorld(p.x, p.z);
+        if (this.map.points.length >= 2) {
+          let bestSeg = this.map.points.length;
+          let bestSegDist = Infinity;
+          const n = this.map.points.length;
+          for (let i = 0; i < n; i++) {
+            const a = this.map.points[i];
+            const b = this.map.points[(i + 1) % n];
+            const dx = b.x - a.x, dz = b.z - a.z;
+            const lenSq = dx * dx + dz * dz || 1e-9;
+            const t = Math.max(0, Math.min(1, ((wPos.x - a.x) * dx + (wPos.z - a.z) * dz) / lenSq));
+            const dist = Math.hypot(wPos.x - (a.x + dx * t), wPos.z - (a.z + dz * t));
+            if (dist < bestSegDist) { bestSegDist = dist; bestSeg = i + 1; }
+          }
+          this.map.points.splice(bestSeg, 0, wPos);
+          this.selected = bestSeg;
+        } else {
+          this.map.points.push(wPos);
+          this.selected = this.map.points.length - 1;
+        }
       }
       this.draw();
     });
 
     this.canvas.addEventListener('pointermove', (e) => {
-      if (!this.dragging || this.selected < 0) return;
+      if (!this.dragging || this.selected < 0 || e.pointerId !== this.activePointer) return;
       const p = local(e);
       this.map.points[this.selected] = this.toWorld(p.x, p.z);
       this.draw();
     });
 
-    const end = () => { this.dragging = false; };
+    const end = (e: PointerEvent) => {
+      if (e.pointerId !== this.activePointer) return;
+      this.dragging = false;
+      this.activePointer = null;
+    };
     this.canvas.addEventListener('pointerup', end);
     this.canvas.addEventListener('pointercancel', end);
+    this.canvas.addEventListener('lostpointercapture', end);
 
     this.canvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -281,11 +313,6 @@ export class MapEditor {
       this.zoom = Math.max(0.5, Math.min(3, this.zoom * (e.deltaY > 0 ? 0.9 : 1.1)));
       this.draw();
     }, { passive: false });
-  }
-
-  private catmull(p0: number, p1: number, p2: number, p3: number, t: number): number {
-    const t2 = t * t, t3 = t2 * t;
-    return 0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
   }
 
   private draw(): void {
@@ -312,30 +339,105 @@ export class MapEditor {
     }
 
     const pts = this.map.points;
-    if (pts.length >= 2) {
+    let model: TrackModel | null = null;
+    if (pts.length >= 4) {
+      try {
+        model = new TrackModel(this.map);
+      } catch {
+        model = null;
+      }
+    }
+
+    if (model) {
+      // Draw pit lane zone along the outside edge
+      const pitLen = model.forwardDistance(model.pitEntryS, model.pitExitS);
+      if (pitLen > 1) {
+        ctx.beginPath();
+        const steps = Math.max(8, Math.ceil(pitLen / 2));
+        for (let i = 0; i <= steps; i++) {
+          const s = model.wrapS(model.pitEntryS + (i / steps) * pitLen);
+          const p = this.toScreen(model.pointAt(s, model.pitOffset));
+          if (i === 0) ctx.moveTo(p.x, p.z); else ctx.lineTo(p.x, p.z);
+        }
+        ctx.lineWidth = Math.max(3, 2.4 * this.scale);
+        ctx.strokeStyle = 'rgba(255,210,59,0.35)';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+      }
+
+      // Draw main road spline (matches exact Centripetal Catmull-Rom)
       ctx.beginPath();
-      if (pts.length >= 4) {
-        const n = pts.length;
-        for (let i = 0; i < n; i++) {
-          const p0 = pts[(i - 1 + n) % n], p1 = pts[i], p2 = pts[(i + 1) % n], p3 = pts[(i + 2) % n];
-          for (let j = 0; j < 20; j++) {
-            const t = j / 20;
-            const world = {
-              x: this.catmull(p0.x, p1.x, p2.x, p3.x, t),
-              z: this.catmull(p0.z, p1.z, p2.z, p3.z, t),
-            };
-            const s = this.toScreen(world);
-            if (i === 0 && j === 0) ctx.moveTo(s.x, s.z);
+      for (let i = 0; i < model.samples.length; i++) {
+        const s = this.toScreen(model.samples[i].pos);
+        if (i === 0) ctx.moveTo(s.x, s.z); else ctx.lineTo(s.x, s.z);
+      }
+      ctx.closePath();
+      ctx.lineWidth = Math.max(4, this.map.width * this.scale);
+      ctx.strokeStyle = 'rgba(65,80,108,0.9)';
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+
+      // Highlight elevated bridge segments
+      if (this.map.elevations && this.map.elevations.some((e) => e.height > 0.6)) {
+        ctx.beginPath();
+        let drawing = false;
+        for (let i = 0; i <= model.samples.length; i++) {
+          const sample = model.samples[i % model.samples.length];
+          const s = this.toScreen(sample.pos);
+          if (sample.y > 0.6) {
+            if (!drawing) { ctx.moveTo(s.x, s.z); drawing = true; }
             else ctx.lineTo(s.x, s.z);
+          } else {
+            drawing = false;
           }
         }
-        ctx.closePath();
-      } else {
-        pts.forEach((p, i) => {
-          const s = this.toScreen(p);
-          if (i === 0) ctx.moveTo(s.x, s.z); else ctx.lineTo(s.x, s.z);
-        });
+        ctx.lineWidth = Math.max(5, (this.map.width + 1.2) * this.scale);
+        ctx.strokeStyle = 'rgba(123,107,255,0.45)';
+        ctx.stroke();
       }
+
+      // Draw individual slot lanes
+      for (let lane = 0; lane < this.map.laneCount; lane++) {
+        const lat = model.laneOffset(lane);
+        ctx.beginPath();
+        for (let i = 0; i < model.samples.length; i += 2) {
+          const sample = model.samples[i];
+          const p = this.toScreen({
+            x: sample.pos.x + sample.normal.x * lat,
+            z: sample.pos.z + sample.normal.z * lat,
+          });
+          if (i === 0) ctx.moveTo(p.x, p.z); else ctx.lineTo(p.x, p.z);
+        }
+        ctx.closePath();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = 'rgba(215,230,255,0.75)';
+        ctx.stroke();
+      }
+
+      // Draw start/finish line at s = 0
+      const sfA = this.toScreen(model.pointAt(0, -this.map.width / 2 - 0.8));
+      const sfB = this.toScreen(model.pointAt(0, this.map.width / 2 + 0.8));
+      ctx.beginPath();
+      ctx.moveTo(sfA.x, sfA.z);
+      ctx.lineTo(sfB.x, sfB.z);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#4ee36a';
+      ctx.stroke();
+
+      // Draw lane-change markers
+      for (const zone of model.laneChangeZones) {
+        const p = this.toScreen(model.pointAt(zone.s, 0));
+        ctx.beginPath();
+        ctx.arc(p.x, p.z, 4, 0, Math.PI * 2);
+        ctx.fillStyle = zone.dir === 0 ? '#2ee6ff' : '#ffb02e';
+        ctx.fill();
+      }
+    } else if (pts.length >= 2) {
+      ctx.beginPath();
+      pts.forEach((p, i) => {
+        const s = this.toScreen(p);
+        if (i === 0) ctx.moveTo(s.x, s.z); else ctx.lineTo(s.x, s.z);
+      });
       ctx.lineWidth = Math.max(4, this.map.width * this.scale);
       ctx.strokeStyle = 'rgba(80,95,125,0.85)';
       ctx.lineJoin = 'round';
@@ -362,6 +464,8 @@ export class MapEditor {
   }
 
   destroy(): void {
+    this.observer?.disconnect();
+    this.observer = null;
     this.root.remove();
   }
 }

@@ -35,9 +35,14 @@ export interface HUDData {
   inPit: boolean;
   deslotted: boolean;
   penalties: number;
+  wear: number;
   localName: string;
   isHost: boolean;
+  soundEnabled: boolean;
+  netStatus: string;
   cameraMode: CameraMode;
+  /** Distance/direction of the next marker ahead, for the "see ahead" HUD chip. */
+  nextLaneChange: { distance: number; dir: -1 | 0 | 1 } | null;
   gamepadConnected: boolean;
   events: GameEvent[];
   standings: {
@@ -52,6 +57,27 @@ function esc(s: string): string {
 
 function hex(n: number): string {
   return '#' + n.toString(16).padStart(6, '0');
+}
+
+function mapPreviewSvg(map: MapDefinition): string {
+  const pts = map.points;
+  if (pts.length < 2) return '';
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const p of pts) {
+    minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+    minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z);
+  }
+  const pad = 16;
+  const w = Math.max(20, maxX - minX + pad * 2);
+  const h = Math.max(20, maxZ - minZ + pad * 2);
+  const vx = minX - pad;
+  const vz = minZ - pad;
+  const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.z.toFixed(1)}`).join(' ') + ' Z';
+  return `<svg class="map-thumb" viewBox="${vx.toFixed(1)} ${vz.toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)}" preserveAspectRatio="xMidYMid meet">
+    <path d="${d}" fill="none" stroke="rgba(46,230,255,0.25)" stroke-width="${Math.max(4, w * 0.045).toFixed(1)}" stroke-linejoin="round" />
+    <path d="${d}" fill="none" stroke="rgba(232,238,248,0.85)" stroke-width="${Math.max(1.5, w * 0.016).toFixed(1)}" stroke-linejoin="round" />
+    <circle cx="${pts[0].x.toFixed(1)}" cy="${pts[0].z.toFixed(1)}" r="${Math.max(2.5, w * 0.025).toFixed(1)}" fill="#4ee36a" />
+  </svg>`;
 }
 
 /** All DOM overlays: menu, HUD, modals and toasts. */
@@ -74,7 +100,9 @@ export class UI {
   private mobileFill: HTMLElement | null = null;
   private mobileValue: HTMLElement | null = null;
   private pedalPointer: number | null = null;
+  private throttlePointer: number | null = null;
   private appliedThrottle = 0;
+  private rotationLocked = false;
 
   constructor(root: HTMLElement, emit: (action: string, payload?: any) => any) {
     this.root = root;
@@ -98,7 +126,8 @@ export class UI {
         </div>
         <div class="hud-top-right">
           <div class="hud-chip"><div class="small">Network</div><div class="big" id="hud-net" style="font-size:14px">Offline</div></div>
-          <button class="btn small" data-hud="camera">Camera: Overview</button>
+          <button class="btn small" data-hud="camera">View: Overview</button>
+          <button class="btn small danger reslot-button" data-hud="reslot" style="display:none">Reslot (R)</button>
           <button class="btn small" data-hud="safety">Safety Car</button>
           <button class="btn small" data-hud="practice">Practice</button>
           <button class="btn small" data-hud="qualifying">Qualify</button>
@@ -117,7 +146,7 @@ export class UI {
           <div class="ctrl-line"><span>Lane change</span><b id="ctrl-lane">Space / F / A</b></div>
           <div class="ctrl-line"><span>Brake</span><b>S / LT</b></div>
           <div class="ctrl-line"><span>Box lane</span><b>P / B</b></div>
-          <div class="ctrl-line"><span>Camera</span><b>C / Y</b></div>
+          <div class="ctrl-line"><span>Follow view</span><b>C / Y</b></div>
           <div class="ctrl-pad" id="ctrl-pad">⌨ Keyboard + mouse</div>
         </div>
         <div class="throttle" id="throttle">
@@ -136,10 +165,17 @@ export class UI {
           <div class="mobile-pedal-value" id="mobile-pedal-value">0%</div>
         </div>
         <div class="mobile-actions">
+          <button class="mobile-follow" id="mobile-follow" data-hud="camera">FOLLOW VIEW</button>
+          <div class="mobile-zoom" aria-label="Camera zoom">
+            <button class="zoom-btn" data-hud="zoom-out" aria-label="Zoom out">−</button>
+            <span>ZOOM</span>
+            <button class="zoom-btn" data-hud="zoom-in" aria-label="Zoom in">+</button>
+          </div>
           <button class="mobile-lane lane-hold" id="mobile-lane" data-hud="lanechange">LANE<br />CHANGE<small>hold</small></button>
           <div class="mobile-small-row">
             <button class="mobile-small" data-hud="pit">BOX / PIT</button>
-            <button class="mobile-small" data-hud="camera">CAMERA</button>
+            <button class="mobile-small danger reslot-button" data-hud="reslot" style="display:none">RESLOT</button>
+            <button class="mobile-small" data-hud="menu">MENU</button>
           </div>
         </div>
       </div>
@@ -153,6 +189,8 @@ export class UI {
         <div class="row"><span>Best lap</span><b id="hud-best">--:--.---</b></div>
         <div class="row"><span>Position</span><b id="hud-pos">P1</b></div>
         <div class="row"><span>Lane</span><b id="hud-lane">1</b></div>
+        <div class="row"><span>Tyres</span><b id="hud-tyres">100%</b></div>
+        <div class="row"><span>Next change</span><b id="hud-next-change">—</b></div>
         <div class="corner-warn" id="hud-corner"></div>
         <div class="deslot-warn" id="hud-deslot"></div>
       </div>
@@ -169,9 +207,40 @@ export class UI {
         else this.emit(action);
       };
     });
-    root.append(this.hud, this.toastHost, this.modalHost);
+    const rotate = document.createElement('div');
+    rotate.className = 'rotate-overlay';
+    rotate.innerHTML = `
+      <div class="rotate-card">
+        <div class="rotate-icon">▭</div>
+        <h2>Turn your device sideways</h2>
+        <p>SlotCar Arena needs landscape so the whole circuit and the controls fit on screen.</p>
+        <div class="rotate-hint">↻ &nbsp; Rotate to play</div>
+      </div>`;
+    root.append(this.hud, this.toastHost, this.modalHost, rotate);
     this.bindDriverControls();
     this.setupMobileMode();
+    this.setupOrientation();
+  }
+
+  /** Touch devices are landscape-only; portrait simply has no room to play. */
+  private setupOrientation(): void {
+    // Only a genuinely touch-first device needs the landscape lock. A laptop
+    // with a touchscreen still has a keyboard/mouse and must not be frozen
+    // just because its window happens to be portrait.
+    const touch = window.matchMedia('(pointer: coarse)').matches;
+    const portrait = window.matchMedia('(orientation: portrait)');
+    const apply = () => {
+      this.rotationLocked = touch && portrait.matches;
+      document.documentElement.classList.toggle('rotate-device', this.rotationLocked);
+    };
+    apply();
+    portrait.addEventListener?.('change', apply);
+    window.addEventListener('resize', apply);
+    window.addEventListener('orientationchange', apply);
+  }
+
+  get isRotationLocked(): boolean {
+    return this.rotationLocked;
   }
 
   /** Show the touch UI on phones/tablets (or when forced with ?mobile=1). */
@@ -197,41 +266,51 @@ export class UI {
       this.paintThrottle();
     };
     track.addEventListener('pointerdown', (e) => {
+      if (this.throttlePointer !== null) return;
       e.preventDefault();
       e.stopPropagation();
       try { track.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+      this.throttlePointer = e.pointerId;
       setFromPointer(e.clientY);
     });
     track.addEventListener('pointermove', (e) => {
-      if (e.buttons === 0) return;
+      if (this.throttlePointer !== e.pointerId) return;
       setFromPointer(e.clientY);
     });
-    const release = () => {
+    const release = (e: PointerEvent) => {
+      if (this.throttlePointer !== e.pointerId) return;
+      this.throttlePointer = null;
       this.throttleValue = 0;
       this.paintThrottle();
     };
     track.addEventListener('pointerup', release);
     track.addEventListener('pointercancel', release);
+    track.addEventListener('lostpointercapture', release);
 
-    // Every hold button (desktop + touch) feeds the same input state.
+    // Every hold button (desktop + touch) feeds the same input state. Each
+    // button tracks its own pointer so a second finger cannot release a hold
+    // started by the first.
     this.hud.querySelectorAll<HTMLElement>('.lane-hold').forEach((btn) => {
+      let pointer: number | null = null;
       const down = (e: PointerEvent) => {
+        if (pointer !== null) return;
         e.preventDefault();
         e.stopPropagation();
         try { btn.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+        pointer = e.pointerId;
         this.laneChangeHeld = true;
         btn.classList.add('active');
       };
       const up = (e: PointerEvent) => {
-        e.preventDefault();
-        e.stopPropagation();
+        if (pointer !== e.pointerId) return;
+        pointer = null;
         this.laneChangeHeld = false;
         btn.classList.remove('active');
       };
       btn.addEventListener('pointerdown', down);
       btn.addEventListener('pointerup', up);
       btn.addEventListener('pointercancel', up);
-      btn.addEventListener('pointerleave', up);
+      btn.addEventListener('lostpointercapture', up);
     });
 
     // Larger touch throttle: press anywhere on the pedal and slide for analog power.
@@ -245,6 +324,7 @@ export class UI {
       this.paintThrottle();
     };
     pedal.addEventListener('pointerdown', (e) => {
+      if (this.pedalPointer !== null) return;
       e.preventDefault();
       e.stopPropagation();
       try { pedal.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
@@ -264,6 +344,17 @@ export class UI {
     };
     pedal.addEventListener('pointerup', pedalRelease);
     pedal.addEventListener('pointercancel', pedalRelease);
+    pedal.addEventListener('lostpointercapture', pedalRelease);
+  }
+
+  /** Drop any half-finished pointer gesture (e.g. when a menu hides the HUD). */
+  private resetDriverControls(): void {
+    this.throttlePointer = null;
+    this.pedalPointer = null;
+    this.throttleValue = 0;
+    this.laneChangeHeld = false;
+    this.hud.querySelectorAll<HTMLElement>('.lane-hold').forEach((btn) => btn.classList.remove('active'));
+    this.paintThrottle();
   }
 
   private paintThrottle(): void {
@@ -284,8 +375,8 @@ export class UI {
     }
     this.hud.querySelectorAll<HTMLElement>('.lane-hold').forEach((btn) => {
       btn.classList.toggle('active', laneHeld);
+      btn.classList.toggle('braking', brake);
     });
-    this.hud.querySelector<HTMLElement>('#hud-lane-button')?.classList.toggle('braking', brake);
   }
 
   get hasOverlay(): boolean {
@@ -297,6 +388,7 @@ export class UI {
   showMenu(data: MenuData): void {
     this.closeModal();
     this.destroyEditor();
+    this.resetDriverControls();
     this.hud.style.display = 'none';
     this.hideToastHost(false);
     this.menu?.remove();
@@ -305,8 +397,13 @@ export class UI {
       const isCustom = !map.id.startsWith('builtin_');
       const badges = `<span class="badge ${map.theme}">${map.theme}</span><span class="badge">${map.laneCount} lanes</span>${isCustom ? '<span class="badge custom">custom</span>' : ''}`;
       return `<div class="map-card ${map.id === data.activeMapId ? 'active' : ''}" data-map="${esc(map.id)}">
-        <h3>${esc(map.name)}</h3>
-        <div class="meta">${badges}</div>
+        <div class="map-card-top">
+          <div>
+            <h3>${esc(map.name)}</h3>
+            <div class="meta">${badges}</div>
+          </div>
+          ${mapPreviewSvg(map)}
+        </div>
         <div class="desc">${esc(map.description || `By ${map.author}`)}</div>
       </div>`;
     }).join('');
@@ -347,7 +444,7 @@ export class UI {
         <div class="menu-section-title">Select circuit</div>
         <div class="map-grid">${cards}</div>
         <div class="menu-footer">
-          <div class="hint"><b>Throttle:</b> drag the lever up / hold W / right trigger · <b>Lane change:</b> hold Space, F, LANE CHANGE button or controller A/RB at the chevrons (works for the box/pit lane too) · <b>Box lane:</b> P or B · <b>Brake:</b> S or left trigger · <b>Camera:</b> C or Y · drag a deslotted car back to the track · <b>On touch screens:</b> use the big on-screen pedal and LANE CHANGE button; two-finger drag pans and pinch zooms</div>
+          <div class="hint"><b>Throttle:</b> drag the lever up / hold W / right trigger · <b>Lane change:</b> hold Space, F, LANE CHANGE button or controller A/RB at the lane-change points (works for the box/pit lane too) · <b>Box lane:</b> P or B · <b>Brake:</b> S or left trigger · <b>Follow view:</b> C / Y / FOLLOW VIEW button zooms onto your car · <b>Zoom:</b> wheel, pinch or + / − buttons · <b>Reslot:</b> R or the red RESLOT button when you come off · <b>On touch screens:</b> use the big pedal and LANE CHANGE button; two-finger drag pans and pinch or ZOOM +/− zooms (also in follow view); keep the phone in landscape</div>
           <div class="hud-chip"><div class="small">Session</div><div class="big" style="font-size:14px">${esc(data.netStatus)} · ${data.peerCount} rival(s)</div></div>
         </div>
       </div>`;
@@ -371,6 +468,7 @@ export class UI {
   hideMenu(): void {
     this.menu?.remove();
     this.menu = null;
+    this.resetDriverControls();
     this.hud.style.display = '';
     this.hideToastHost(true);
   }
@@ -414,7 +512,11 @@ export class UI {
     $('hud-best').textContent = formatTime(data.bestLap);
     $('hud-pos').textContent = `P${data.position} / ${data.carCount}`;
     $('hud-lane').textContent = data.inPit ? 'PIT' : String(data.lane + 1);
-    $('hud-net').textContent = data.isHost ? `Host · ${data.carCount - 1} rival(s)` : 'Connected';
+    const tyreHealth = Math.round(Math.max(0, 1 - data.wear) * 100);
+    const tyresEl = $('hud-tyres');
+    tyresEl.textContent = `${tyreHealth}%`;
+    tyresEl.style.color = tyreHealth < 35 ? 'var(--red)' : tyreHealth < 65 ? 'var(--amber)' : 'var(--green)';
+    $('hud-net').textContent = data.netStatus;
 
     const corner = $('hud-corner');
     if (data.deslotted) corner.textContent = '';
@@ -424,13 +526,33 @@ export class UI {
 
     const deslot = $('hud-deslot');
     deslot.textContent = data.deslotted
-      ? 'CAR DESLOTTED — drag it back onto the track or into the pit lane!'
+      ? 'DESLOTTED — tap RESLOT (R) or drag back onto the track.'
       : data.penalties > 0 ? `Penalties +${data.penalties.toFixed(0)}s` : '';
 
-    const cameraBtn = this.hud.querySelector<HTMLButtonElement>('[data-hud="camera"]')!;
-    cameraBtn.textContent = `Camera: ${data.cameraMode === 'follow' ? 'Follow' : 'Overview'}`;
+    const next = $('hud-next-change');
+    if (data.nextLaneChange) {
+      const arrow = data.nextLaneChange.dir === 0 ? '⇄' : data.nextLaneChange.dir > 0 ? '→' : '←';
+      next.textContent = `${arrow} ${Math.round(data.nextLaneChange.distance)} m`;
+      next.style.color = data.nextLaneChange.distance < 40 ? 'var(--amber)' : '';
+    } else {
+      next.textContent = '—';
+      next.style.color = '';
+    }
+
+    this.hud.querySelectorAll<HTMLButtonElement>('.reslot-button').forEach((btn) => {
+      btn.style.display = data.deslotted ? '' : 'none';
+    });
+    const following = data.cameraMode === 'follow';
+    this.hud.querySelectorAll<HTMLButtonElement>('[data-hud="camera"]').forEach((btn) => {
+      btn.textContent = btn.classList.contains('mobile-follow')
+        ? (following ? 'FOLLOW VIEW ●' : 'FOLLOW VIEW')
+        : `View: ${following ? 'Follow' : 'Overview'}`;
+      btn.classList.toggle('active-mode', following);
+    });
     const pad = this.hud.querySelector<HTMLElement>('#ctrl-pad');
     if (pad) pad.textContent = data.gamepadConnected ? '🎮 Controller connected' : '⌨ Keyboard + mouse';
+    const soundBtn = this.hud.querySelector<HTMLButtonElement>('[data-hud="sound"]');
+    if (soundBtn) soundBtn.textContent = data.soundEnabled ? 'Sound: On' : 'Sound: Off';
 
     $('hud-standings').innerHTML = data.standings.map((s) => `
       <div class="stand-row ${s.prefix === 'me' ? 'me' : ''}">
@@ -540,16 +662,16 @@ export class UI {
           <tr><td>Throttle (analog)</td><td>Throttle lever, hold left mouse, W / ↑</td><td>Right trigger (RT / R2)</td></tr>
           <tr><td>Brake (optional)</td><td>Right mouse, S / ↓</td><td>Left trigger (LT / L2)</td></tr>
           <tr><td>Lane change (hold)</td><td>Space, F, or the LANE CHANGE button</td><td>A / Cross, or RB / R1</td></tr>
-          <tr><td>Enter / leave box lane</td><td>P (or hold lane change at chevrons in the pit zone)</td><td>B / Circle</td></tr>
-          <tr><td>Camera</td><td>C</td><td>Y / Triangle</td></tr>
-          <tr><td>Zoom / pan camera</td><td>Mouse wheel / middle-mouse drag</td><td>—</td></tr>
-          <tr><td>Recover a deslotted car</td><td>Drag it onto the track or into the pit lane</td><td>—</td></tr>
+          <tr><td>Enter / leave box lane</td><td>P (or hold lane change at a lane-change point in the pit zone)</td><td>B / Circle</td></tr>
+          <tr><td>Follow view (toggle)</td><td>C or the FOLLOW VIEW / CAMERA button</td><td>Y / Triangle</td></tr>
+          <tr><td>Zoom / pan camera</td><td>Mouse wheel, + / − keys, pinch or ZOOM buttons; middle-mouse drag to pan</td><td>—</td></tr>
+          <tr><td>Reslot / recover</td><td>R or the red RESLOT button; you can also drag the car back</td><td>—</td></tr>
           <tr><td>Menu</td><td>Esc</td><td>Start</td></tr>
-          <tr><td>Touch screens</td><td>Big pedal and LANE CHANGE button · BOX / PIT · CAMERA · drag a deslotted car</td><td>Two-finger drag = pan overview, pinch = zoom</td></tr>
+          <tr><td>Touch screens</td><td>Big pedal and LANE CHANGE button · BOX / PIT · CAMERA · drag a deslotted car</td><td>Two-finger drag = pan overview, pinch = zoom in overview or follow view</td></tr>
         </tbody>
       </table>
-      <p class="hint">Hold the lane-change button: the car switches at the next cyan (both ways) or amber (one way) chevrons. The box lane is just another lane — you can enter it beside another car and it merges back automatically at the end. Cars in the same lane cannot pass each other.</p>
-      <p class="hint">On a phone or tablet, press the on-screen pedal and slide up for analog throttle, hold LANE CHANGE at the chevrons, and use BOX / PIT for the box lane. Use one finger to drag a deslotted car back onto the track; two fingers pan and pinch the overview camera. Landscape orientation gives the most room.</p>
+      <p class="hint">Hold the lane-change button: the car switches at the next lane-change point, where a slot branch line crosses between the lanes — a single branch switches one way, a crossed pair switches both ways. The box lane is just another lane — you can enter it beside another car and it merges back automatically at the end. Cars in the same lane cannot pass each other.</p>
+      <p class="hint">On a phone or tablet, keep the device in landscape — the portrait view is locked. Press the on-screen pedal and slide up for analog throttle, hold LANE CHANGE at the lane-change points, use BOX / PIT for the box lane and FOLLOW VIEW to chase your car. If you come off, just tap the red RESLOT button. Two fingers pan and pinch to zoom (overview or follow view), or tap the on-screen ZOOM + / − buttons.</p>
       <div class="modal-actions"><button class="btn primary" data-modal="close">Got it</button></div>
       <div class="hint" style="margin-top:10px">${gamepadConnected ? '🎮 Controller detected.' : 'No controller detected — connect a gamepad and press a button to enable it.'}</div>`);
     modal.querySelectorAll<HTMLButtonElement>('[data-modal]').forEach((b) => { b.onclick = () => this.closeModal(); });
@@ -593,6 +715,8 @@ export class UI {
 
   showNetwork(role: 'host' | 'guest', peers: string[], useStun = true): void {
     this.netPeers = peers.length;
+    // A fresh session starts with a fresh log, not messages from an old one.
+    this.netLog = '';
     const modal = this.openModal(`
       <div class="modal-head"><h2>${role === 'host' ? 'Host a race' : 'Join a race'}</h2><button class="btn ghost small" data-modal="close">Close</button></div>
       <p class="hint" style="margin-bottom:8px">Connection is direct peer-to-peer. Copy the code to your friend and paste their reply back. Nothing is stored on a server.</p>

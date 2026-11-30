@@ -31,7 +31,14 @@ export class TrackModel {
     this.buildKnots();
     this.elevations = [...(map.elevations ?? [])].sort((a, b) => a.at - b.at);
     this.buildSamples();
-    this.length = this.samples[this.samples.length - 1].s + this.segmentLength(this.samples.length - 1);
+    const length = this.samples[this.samples.length - 1].s + this.segmentLength(this.samples.length - 1);
+    if (!Number.isFinite(length) || length < 1) {
+      throw new Error('Track has no usable length — check the control points');
+    }
+    this.length = length;
+    // Elevation needs `length`, which is only known after sampling; fill it in
+    // now so samples[].y is correct (sampleAt also recomputes it on demand).
+    for (const sample of this.samples) sample.y = this.heightAtS(sample.s);
     // Map file positions are lap fractions; everything downstream uses metres.
     this.laneChangeZones = (map.laneChanges ?? [])
       .map((z) => ({ s: this.wrapS(z.at * this.length), dir: z.dir }))
@@ -126,7 +133,8 @@ export class TrackModel {
         normal: { x: r.tangent.z, z: -r.tangent.x },
         s: r.s,
         curvature: 0,
-        y: this.heightAtS(r.s),
+        // Filled in by the constructor once the total track length is known.
+        y: 0,
       });
     }
 
@@ -226,7 +234,7 @@ export class TrackModel {
   }
 
   /** Maximum safe speed through the corner at s, in m/s. */
-  cornerSpeedLimit(s: number, grip = 1.55): number {
+  cornerSpeedLimit(s: number, grip = 3.6): number {
     const k = Math.abs(this.curvatureAt(s));
     if (k < 1e-4) return Infinity;
     return Math.sqrt((grip * 9.81) / k);

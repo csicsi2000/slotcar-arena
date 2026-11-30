@@ -1,4 +1,5 @@
 import type { MapDefinition, RaceSnapshot, Vec2 } from '../core/types';
+import { uid } from '../core/types';
 
 export type P2PRole = 'host' | 'guest';
 
@@ -27,6 +28,8 @@ interface Peer {
   id: number;
   pc: RTCPeerConnection;
   channel?: RTCDataChannel;
+  /** Correlates an answer code with the exact invite it replies to. */
+  inviteId?: string;
 }
 
 const PREFIX = 'SCA1:';
@@ -54,20 +57,23 @@ function waitForIce(pc: RTCPeerConnection, timeoutMs = 7000): Promise<void> {
   });
 }
 
-function encodeDescription(desc: RTCSessionDescription | RTCSessionDescriptionInit): string {
-  const payload = { type: desc.type, sdp: desc.sdp };
+function encodeDescription(desc: RTCSessionDescription | RTCSessionDescriptionInit, inviteId?: string): string {
+  const payload = { type: desc.type, sdp: desc.sdp, inviteId };
   return PREFIX + btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
 }
 
-function decodeDescription(text: string): RTCSessionDescriptionInit {
+function decodeDescription(text: string): { desc: RTCSessionDescriptionInit; inviteId?: string } {
   const trimmed = text.trim();
   if (!trimmed.startsWith(PREFIX)) throw new Error('This is not a SlotCar Arena invite code');
   const json = decodeURIComponent(escape(atob(trimmed.slice(PREFIX.length))));
-  const parsed = JSON.parse(json) as { type: string; sdp: string };
+  const parsed = JSON.parse(json) as { type: string; sdp: string; inviteId?: string };
   if ((parsed.type !== 'offer' && parsed.type !== 'answer') || !parsed.sdp) {
     throw new Error('The invite code is incomplete');
   }
-  return { type: parsed.type, sdp: parsed.sdp } as RTCSessionDescriptionInit;
+  return {
+    desc: { type: parsed.type, sdp: parsed.sdp } as RTCSessionDescriptionInit,
+    inviteId: typeof parsed.inviteId === 'string' ? parsed.inviteId : undefined,
+  };
 }
 
 /**
@@ -94,9 +100,10 @@ export class P2P {
     const pc = new RTCPeerConnection({ iceServers: P2P.useStun ? ICE_SERVERS : [] });
     const peer: Peer = { id: 0, pc };
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-        if (peer.id) this.handlers.onDisconnected(peer.id);
-      }
+      // Closing a connection ourselves also fires this event; don't report a
+      // "player left" for a deliberate leave or a fresh handshake.
+      if (this.closed || pc.connectionState !== 'failed') return;
+      if (peer.id) this.handlers.onDisconnected(peer.id);
     };
     return peer;
   }
@@ -107,6 +114,7 @@ export class P2P {
       this.handlers.onConnected(peer.id || -1);
     };
     channel.onclose = () => {
+      if (this.closed) return;
       if (peer.id) this.handlers.onDisconnected(peer.id);
     };
     channel.onmessage = (event) => {
@@ -130,15 +138,21 @@ export class P2P {
     const offer = await peer.pc.createOffer();
     await peer.pc.setLocalDescription(offer);
     await waitForIce(peer.pc);
+    peer.inviteId = uid('i_');
     this.pending.push(peer);
-    return encodeDescription(peer.pc.localDescription!);
+    return encodeDescription(peer.pc.localDescription!, peer.inviteId);
   }
 
   /** Complete the handshake with a guest's answer code. */
   async acceptAnswer(answerText: string): Promise<number> {
-    const desc = decodeDescription(answerText);
+    const { desc, inviteId } = decodeDescription(answerText);
     if (desc.type !== 'answer') throw new Error('Expected an answer code, not an offer');
-    const peer = this.pending.shift();
+    // Match the answer to its invite rather than blindly taking the oldest
+    // pending peer; the UI only keeps the most recent invite code visible.
+    const index = inviteId
+      ? this.pending.findIndex((p) => p.inviteId === inviteId)
+      : 0;
+    const peer = index >= 0 ? this.pending.splice(index, 1)[0] : undefined;
     if (!peer) throw new Error('Create an invite first');
     await peer.pc.setRemoteDescription(desc);
     peer.id = this.nextPeerId++;
@@ -153,8 +167,13 @@ export class P2P {
   /** Turn a host invite into an answer code to paste back to the host. */
   async answerInvite(offerText: string): Promise<string> {
     if (this.role !== 'guest') throw new Error('Switch to Join mode first');
-    const desc = decodeDescription(offerText);
+    const { desc, inviteId } = decodeDescription(offerText);
     if (desc.type !== 'offer') throw new Error('Expected an invite code, not an answer');
+    // Starting a second handshake must not leak the first peer connection.
+    if (this.guestPeer) {
+      this.guestPeer.channel?.close();
+      this.guestPeer.pc.close();
+    }
     const peer = this.createPeer();
     peer.id = 0;
     peer.pc.ondatachannel = (event) => this.attachChannel(peer, event.channel);
@@ -165,7 +184,7 @@ export class P2P {
     this.guestPeer = peer;
     this.handlers.onLog('Answer generated — paste it back to the host');
     this.watchConnection(peer);
-    return encodeDescription(peer.pc.localDescription!);
+    return encodeDescription(peer.pc.localDescription!, inviteId);
   }
 
   private watchConnection(peer: Peer): void {

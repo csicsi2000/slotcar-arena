@@ -10,9 +10,12 @@ permissions:
   pages: write
   id-token: write
 
+# Only one deployment at a time. Never cancel an in-progress Pages deployment:
+# doing so can leave the live site serving a partial/old build. Queued runs are
+# superseded automatically when a newer push arrives.
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -23,7 +26,10 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - uses: actions/configure-pages@v5
       - run: npm ci
+      # Fail the deploy before publishing if tests or the TypeScript build break.
+      - run: npm test
       - run: npm run build
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -37,4 +43,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
