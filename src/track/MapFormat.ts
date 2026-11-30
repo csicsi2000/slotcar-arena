@@ -1,4 +1,4 @@
-import type { ElevationPoint, LaneChangeZone, MapDefinition, Theme, Vec2 } from '../core/types';
+import type { CrossingMode, ElevationPoint, LaneChangeZone, MapDefinition, Theme, Vec2 } from '../core/types';
 import { uid } from '../core/types';
 
 const THEMES: Theme[] = ['day', 'dusk', 'night'];
@@ -81,6 +81,10 @@ export function validateMap(input: unknown): ValidationResult {
     ? Math.max(0, Math.min(1, raw.safetySpot))
     : Math.min(0.98, pitStart + 0.01);
 
+  const crossings: CrossingMode[] | undefined = Array.isArray(raw.crossings)
+    ? raw.crossings.slice(0, 64).map((c) => (c === 'flat' ? 'flat' : 'bridge'))
+    : undefined;
+
   if (errors.length) return { ok: false, errors };
 
   const map: MapDefinition = {
@@ -98,6 +102,7 @@ export function validateMap(input: unknown): ValidationResult {
     elevations,
     laneChanges,
     safetySpot,
+    ...(crossings ? { crossings } : {}),
   };
   return { ok: true, errors: [], map };
 }

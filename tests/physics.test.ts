@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { emptyInput } from '../src/core/types';
 import { createCar, deslot, PHYSICS, recoverDeslotted, resolveCarContacts, stepCar } from '../src/physics/CarPhysics';
+import { branchProfile, LANE_CHANGE_LENGTH } from '../src/track/TrackModel';
 import { disableDeslots, makeCtx, makeTrack } from './helpers';
 
 beforeEach(() => disableDeslots());
@@ -26,8 +27,8 @@ describe('lane changes', () => {
     const car = createCar(0, 'P1', 0, track, track.wrapS(zone.s - 2), 0);
     car.speed = 12;
     const ctx = makeCtx(track, [car]);
-    stepCar(car, input({ laneChangeHeld: true }), 0.02, ctx);
-    for (let i = 0; i < 60; i++) stepCar(car, input(), 0.02, ctx);
+    stepCar(car, input({ laneChangeHeld: true, throttle: 0.3 }), 0.02, ctx);
+    for (let i = 0; i < 60; i++) stepCar(car, input({ throttle: 0.3 }), 0.02, ctx);
     expect(car.lane).toBe(1);
   });
 
@@ -58,46 +59,93 @@ describe('lane changes', () => {
 });
 
 describe('box / pit lane', () => {
-  it('can be entered by holding lane change beside another car', () => {
+  it('turns into the box lane at the pit entry line when requested', () => {
     const track = makeTrack();
-    const zone = track.laneChangeZones.find((z) => z.dir === 1)!;
-    expect(track.inPitZone(zone.s)).toBe(true);
-    const car = createCar(0, 'P1', 0, track, track.wrapS(zone.s - 3), track.roadEdgeLane);
+    const car = createCar(0, 'P1', 0, track, track.wrapS(track.pitEntryS - 6), track.roadEdgeLane);
     car.speed = 10;
     // A rival alongside in the adjacent road lane must not block pit entry.
-    const rival = createCar(1, 'P2', 1, track, zone.s, 0);
+    const rival = createCar(1, 'P2', 1, track, track.wrapS(track.pitEntryS - 6), 0);
     rival.speed = 10;
     const ctx = makeCtx(track, [car, rival]);
+    stepCar(car, input({ pitToggle: true, throttle: 0.3 }), 0.02, ctx);
+    expect(car.pitRequest).toBe(true);
+    // Not before the line.
+    expect(car.targetLane).toBe(track.roadEdgeLane);
     let entered = false;
-    for (let i = 0; i < 60 && !entered; i++) {
-      stepCar(car, input({ laneChangeHeld: true }), 0.02, ctx);
+    for (let i = 0; i < 80 && !entered; i++) {
+      stepCar(car, input({ throttle: 0.3 }), 0.02, ctx);
       entered = car.targetLane === track.pitLane;
     }
     expect(entered).toBe(true);
     expect(car.inPit).toBe(true);
+    // The branch starts exactly at the painted line.
+    expect(track.forwardDistance(track.pitEntryS, car.s)).toBeLessThan(1);
   });
 
-  it('can be entered with the pit request while another car is alongside', () => {
+  it('misses the pit entry from the inner lane', () => {
     const track = makeTrack();
-    const rival = createCar(1, 'P2', 1, track, 0.1 * track.length, 0);
-    const car = createCar(0, 'P1', 0, track, 0.1 * track.length, track.roadEdgeLane);
-    car.speed = 12;
-    const ctx = makeCtx(track, [car, rival]);
-    stepCar(car, input({ pitToggle: true }), 0.02, ctx);
-    expect(car.targetLane).toBe(track.pitLane);
+    const car = createCar(0, 'P1', 0, track, track.wrapS(track.pitEntryS - 4), 0);
+    car.speed = 10;
+    car.pitRequest = true;
+    const ctx = makeCtx(track, [car]);
+    for (let i = 0; i < 40; i++) stepCar(car, input({ throttle: 0.3 }), 0.02, ctx);
+    expect(car.inPit).toBe(false);
+    expect(car.pitRequest).toBe(false);
   });
 
   it('merges back into the outer road lane automatically at the end', () => {
     const track = makeTrack();
     const car = createCar(0, 'P1', 0, track, track.wrapS(track.pitExitS - 4), track.pitLane);
     car.speed = 12;
+    car.serviced = true;
     const ctx = makeCtx(track, [car]);
     let merged = false;
-    for (let i = 0; i < 160; i++) {
-      stepCar(car, input(), 0.02, ctx);
+    for (let i = 0; i < 200; i++) {
+      stepCar(car, input({ throttle: 0.4 }), 0.02, ctx);
       if (car.lane === track.roadEdgeLane && !car.inPit) { merged = true; break; }
     }
     expect(merged).toBe(true);
+  });
+
+  it('stops at the box to refuel and change tyres', () => {
+    const track = makeTrack();
+    const car = createCar(0, 'P1', 0, track, track.wrapS(track.pitBoxS - 20), track.pitLane);
+    car.speed = 15;
+    car.fuel = 0.1;
+    car.wear = 0.6;
+    const ctx = makeCtx(track, [car]);
+    let stopped = false;
+    for (let i = 0; i < 1200 && !car.serviced; i++) {
+      stepCar(car, input({ throttle: 1 }), 0.02, ctx);
+      if (car.pitTimer > 0) {
+        stopped = true;
+        expect(car.speed).toBe(0);
+        expect(Math.abs(track.signedDistance(car.s, track.pitBoxS))).toBeLessThan(1);
+      }
+    }
+    expect(stopped).toBe(true);
+    expect(car.serviced).toBe(true);
+    expect(car.fuel).toBe(1);
+    expect(car.wear).toBe(0);
+    for (let i = 0; i < 30; i++) stepCar(car, input({ throttle: 1 }), 0.02, ctx);
+    expect(car.speed).toBeGreaterThan(0);
+  });
+
+  it('burns fuel and limits power on an empty tank', () => {
+    const track = makeTrack();
+    const car = createCar(0, 'P1', 0, track, 10, 0);
+    const ctx = makeCtx(track, [car]);
+    for (let i = 0; i < 300; i++) stepCar(car, input({ throttle: 1 }), 0.02, ctx);
+    expect(car.fuel).toBeLessThan(1);
+    const empty = createCar(1, 'Empty', 1, track, 10, 1);
+    empty.fuel = 0;
+    const full = createCar(2, 'Full', 2, track, 10, 0);
+    const ctx2 = makeCtx(track, [empty, full]);
+    for (let i = 0; i < 100; i++) {
+      stepCar(empty, input({ throttle: 1 }), 0.02, ctx2);
+      stepCar(full, input({ throttle: 1 }), 0.02, ctx2);
+    }
+    expect(empty.speed).toBeLessThan(full.speed * 0.6);
   });
 
   it('scales acceleration with the analog throttle', () => {
@@ -112,14 +160,49 @@ describe('box / pit lane', () => {
     expect(high.speed).toBeGreaterThan(low.speed * 2);
   });
 
-  it('caps speed and services tyres while in the box lane', () => {
+  it('caps speed in the box lane', () => {
     const track = makeTrack();
-    const car = createCar(0, 'P1', 0, track, 0.1 * track.length, track.pitLane);
-    car.wear = 0.5;
+    const car = createCar(0, 'P1', 0, track, track.wrapS(track.pitEntryS + 18), track.pitLane);
     const ctx = makeCtx(track, [car]);
-    for (let i = 0; i < 20; i++) stepCar(car, input({ throttle: 1 }), 0.02, ctx);
+    for (let i = 0; i < 60; i++) stepCar(car, input({ throttle: 1 }), 0.02, ctx);
     expect(car.speed).toBeLessThanOrEqual(PHYSICS.pitSpeed + 1e-6);
-    expect(car.wear).toBeLessThan(0.5);
+  });
+});
+
+describe('lane-change branch', () => {
+  it('follows the branch geometry regardless of speed', () => {
+    for (const speed of [8, 40]) {
+      const track = makeTrack();
+      const zone = track.laneChangeZones[0];
+      const car = createCar(0, 'P1', 0, track, track.wrapS(zone.s - 1), 0);
+      car.speed = speed;
+      const ctx = makeCtx(track, [car]);
+      const throttle = Math.max(0.3, speed / PHYSICS.maxSpeed);
+      let done = false;
+      for (let i = 0; i < 400 && !done; i++) {
+        stepCar(car, input({ laneChangeHeld: true, throttle }), 1 / 120, ctx);
+        if (car.laneT > 0) {
+          const into = track.forwardDistance(zone.s, car.s);
+          const expected = track.laneOffset(0)
+            + (track.laneOffset(1) - track.laneOffset(0)) * branchProfile(into / LANE_CHANGE_LENGTH);
+          expect(car.lateral).toBeCloseTo(expected, 1);
+        }
+        done = car.lane === 1;
+      }
+      expect(done).toBe(true);
+    }
+  });
+});
+
+describe('slot-car feel', () => {
+  it('brakes hard when the controller is released', () => {
+    const track = makeTrack();
+    const coast = createCar(0, 'A', 0, track, 10, 0);
+    coast.speed = 30;
+    const ctx = makeCtx(track, [coast]);
+    for (let i = 0; i < 30; i++) stepCar(coast, input(), 1 / 60, ctx);
+    // Half a second off the throttle scrubs well over 8 m/s.
+    expect(coast.speed).toBeLessThan(22);
   });
 });
 
@@ -170,6 +253,39 @@ describe('car-to-car contact', () => {
 });
 
 describe('deslot and recovery', () => {
+  it('throws the car off the outside of the corner, spinning into the turn', () => {
+    const track = makeTrack();
+    let bendS = 0;
+    for (const sample of track.samples) {
+      if (Math.abs(sample.curvature) > Math.abs(track.sampleAt(bendS).curvature)) bendS = sample.s;
+    }
+    const car = createCar(0, 'P1', 0, track, bendS, 0);
+    car.speed = 30;
+    const ctx = makeCtx(track, [car]);
+    deslot(car, ctx, 'test');
+    const sample = track.sampleAt(bendS);
+    const k = sample.curvature;
+    // Velocity points to the outside of the bend (+normal when k > 0).
+    const outward = car.worldVel.x * sample.normal.x + car.worldVel.z * sample.normal.z;
+    expect(Math.sign(outward)).toBe(Math.sign(k));
+    // Mostly forward: momentum keeps it travelling along its heading.
+    const forward = car.worldVel.x * sample.tangent.x + car.worldVel.z * sample.tangent.z;
+    expect(forward).toBeGreaterThan(Math.abs(outward));
+    expect(Math.sign(car.spin)).toBe(Math.sign(k));
+  });
+
+  it('is reslotted automatically where it came off', () => {
+    const track = makeTrack();
+    const car = createCar(0, 'P1', 0, track, 0.3 * track.length, 1);
+    car.speed = 25;
+    const ctx = makeCtx(track, [car]);
+    deslot(car, ctx, 'test');
+    for (let i = 0; i < 200 && car.deslotted; i++) stepCar(car, input(), 0.02, ctx);
+    expect(car.deslotted).toBe(false);
+    expect(car.lane).toBe(1);
+    expect(Math.abs(track.signedDistance(car.s, 0.3 * track.length))).toBeLessThan(0.01);
+  });
+
   it('recovers a deslotted car onto the road with a penalty', () => {
     const track = makeTrack();
     const car = createCar(0, 'P1', 0, track, 0.3 * track.length, 0);

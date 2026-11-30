@@ -1,7 +1,10 @@
 import * as THREE from 'three';
-import { CAR_COLORS, lerp } from '../core/types';
-import type { Theme } from '../core/types';
-import type { TrackModel } from '../track/TrackModel';
+import { CAR_COLORS } from '../core/types';
+import type { Theme, Vec2 } from '../core/types';
+import {
+  branchProfile, LANE_CHANGE_LENGTH, PIT_BRANCH_LENGTH, SAFETY_LANE_LENGTH, type TrackModel,
+} from '../track/TrackModel';
+import { PropSpace } from './PropSpace';
 
 interface RibbonOptions {
   colorFn?: (s: number) => number;
@@ -146,38 +149,82 @@ function flatDecal(
   return mesh;
 }
 
+
 /**
- * A thin strip that runs diagonally from lateral offset latA to latB over the
- * given arc length — the Carrera-Digital-style lane-change branch line. The
- * main slot grooves stay straight; only this branch crosses between lanes.
+ * A strip that follows an arbitrary lateral centre curve (lane-change
+ * branches, pit and safety-lane grooves, painted lines). Offsets are scaled by
+ * the curve's slope so the strip keeps its true width where it runs at an
+ * angle across the road — branch slots look as wide as the straight ones.
  */
-function makeDiagonalStrip(
+function makeCenterStrip(
   track: TrackModel,
   startS: number,
   length: number,
-  latA: number,
-  latB: number,
+  center: (s: number) => number,
   offA: number,
   offB: number,
   yOffset: number,
-  color: number,
+  colorFn: (s: number) => number,
+  include?: (s: number) => boolean,
 ): THREE.BufferGeometry {
-  const step = 1.3;
+  const step = 0.6;
   const count = Math.max(2, Math.ceil(length / step));
-  const c = new THREE.Color(color);
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
-
+  const c = new THREE.Color();
   for (let i = 0; i <= count; i++) {
-    const t = i / count;
-    const s = track.wrapS(startS + t * length);
+    const s = track.wrapS(startS + (i / count) * length);
     const sample = track.sampleAt(s);
-    const lat = lerp(latA, latB, t);
+    const lat = center(s);
+    const slope = (center(track.wrapS(s + 0.05)) - center(track.wrapS(s - 0.05))) / 0.1;
+    const k = Math.sqrt(1 + slope * slope);
     const y = sample.y + yOffset;
     positions.push(
-      sample.pos.x + sample.normal.x * (lat + offA), y, sample.pos.z + sample.normal.z * (lat + offA),
-      sample.pos.x + sample.normal.x * (lat + offB), y, sample.pos.z + sample.normal.z * (lat + offB),
+      sample.pos.x + sample.normal.x * (lat + offA * k), y, sample.pos.z + sample.normal.z * (lat + offA * k),
+      sample.pos.x + sample.normal.x * (lat + offB * k), y, sample.pos.z + sample.normal.z * (lat + offB * k),
+    );
+    c.setHex(colorFn(s));
+    colors.push(c.r, c.g, c.b, c.r, c.g, c.b);
+  }
+  for (let i = 0; i < count; i++) {
+    if (include && !include(track.wrapS(startS + ((i + 0.5) / count) * length))) continue;
+    const a = i * 2;
+    indices.push(a, a + 1, a + 3, a, a + 3, a + 2);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+/** A ribbon between two lateral curves (pit and safety-lane surfaces). */
+function makeBetweenRibbon(
+  track: TrackModel,
+  startS: number,
+  length: number,
+  latA: (s: number) => number,
+  latB: (s: number) => number,
+  yOffset: number,
+  color: number,
+): THREE.BufferGeometry {
+  const step = 0.8;
+  const count = Math.max(2, Math.ceil(length / step));
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const c = new THREE.Color(color);
+  for (let i = 0; i <= count; i++) {
+    const s = track.wrapS(startS + (i / count) * length);
+    const sample = track.sampleAt(s);
+    const a = latA(s);
+    const b = latB(s);
+    const y = sample.y + yOffset;
+    positions.push(
+      sample.pos.x + sample.normal.x * a, y, sample.pos.z + sample.normal.z * a,
+      sample.pos.x + sample.normal.x * b, y, sample.pos.z + sample.normal.z * b,
     );
     colors.push(c.r, c.g, c.b, c.r, c.g, c.b);
   }
@@ -185,7 +232,6 @@ function makeDiagonalStrip(
     const a = i * 2;
     indices.push(a, a + 1, a + 3, a, a + 3, a + 2);
   }
-
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
@@ -215,12 +261,16 @@ function checkerTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+
 /** Builds the complete static track mesh for a map. */
 export class TrackRenderer {
   readonly group = new THREE.Group();
+  /** Ground already taken by the track and props; shared with the environment. */
+  readonly props: PropSpace;
   private disposables: { dispose(): void }[] = [];
 
   constructor(track: TrackModel, theme: Theme) {
+    this.props = new PropSpace(track);
     this.build(track, theme);
   }
 
@@ -236,6 +286,8 @@ export class TrackRenderer {
     const L = track.length;
     const elevated = (s: number) => track.sampleAt(s).y > 0.6;
     const flat = (s: number) => track.sampleAt(s).y <= 0.6;
+    const pitArea = this.pitArea(track);
+    const notFlatCrossing = (s: number) => !track.nearFlatCrossing(s);
 
     // Plastic slot-track shoulder Apron base underneath the road.
     const apronGeo = makeRibbonGeometry(track, 0, L, -half - 1.25, half + 1.25, 0.005, true);
@@ -243,9 +295,14 @@ export class TrackRenderer {
     apronMat.color.setHex(theme === 'night' ? 0x0d1018 : 0x1a1f2b);
     this.add(new THREE.Mesh(apronGeo, apronMat));
 
-    // Textured Asphalt road surface.
+    // Textured asphalt road surface. Later passes sit a hair higher so a flat
+    // crossing shows one surface cleanly instead of flickering.
     const roadTex = asphaltTexture(theme);
     const roadGeo = makeRibbonGeometry(track, 0, L, -half, half, 0.015, true, { uvRepeat: Math.round(L / 10) });
+    if (track.crossings.length) {
+      const pos = roadGeo.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) pos.setY(i, pos.getY(i) + (Math.floor(i / 2) / (pos.count / 2)) * 0.006);
+    }
     const roadMat = new THREE.MeshStandardMaterial({
       map: roadTex, roughness: 0.9, metalness: 0.05, side: THREE.DoubleSide,
     });
@@ -254,15 +311,23 @@ export class TrackRenderer {
     this.group.add(roadMesh);
     this.disposables.push(roadGeo, roadMat, roadTex);
 
-    // Kerbs, alternating red/white every 3 metres.
+    // Kerbs, alternating red/white every 3 metres. They open up where the box
+    // lane and the safety-car lane branch off, and at flat crossings.
     const kerbColor = (s: number) => (Math.floor(s / 3) % 2 === 0 ? 0xe63953 : 0xf3f4f7);
-    this.add(new THREE.Mesh(makeRibbonGeometry(track, 0, L, -half - 0.78, -half, 0.045, true, { colorFn: kerbColor }), standardMaterial(true, 0.75)));
-    this.add(new THREE.Mesh(makeRibbonGeometry(track, 0, L, half, half + 0.78, 0.045, true, { colorFn: kerbColor }), standardMaterial(true, 0.75)));
+    this.add(new THREE.Mesh(makeRibbonGeometry(track, 0, L, -half - 0.78, -half, 0.045, true, {
+      colorFn: kerbColor, include: (s) => !track.inSafetyLane(s) && notFlatCrossing(s),
+    }), standardMaterial(true, 0.75)));
+    this.add(new THREE.Mesh(makeRibbonGeometry(track, 0, L, half, half + 0.78, 0.045, true, {
+      colorFn: kerbColor, include: (s) => !pitArea(s) && notFlatCrossing(s),
+    }), standardMaterial(true, 0.75)));
 
     // Crisp white edge lines.
     const edgeColor = () => 0xe2e7f2;
-    this.add(new THREE.Mesh(makeRibbonGeometry(track, 0, L, -half + 0.16, -half + 0.32, 0.032, true, { colorFn: edgeColor }), standardMaterial(true)));
-    this.add(new THREE.Mesh(makeRibbonGeometry(track, 0, L, half - 0.32, half - 0.16, 0.032, true, { colorFn: edgeColor }), standardMaterial(true)));
+    this.add(new THREE.Mesh(makeRibbonGeometry(track, 0, L, -half + 0.16, -half + 0.32, 0.032, true, { colorFn: edgeColor, include: notFlatCrossing }), standardMaterial(true)));
+    this.add(new THREE.Mesh(makeRibbonGeometry(track, 0, L, half - 0.32, half - 0.16, 0.032, true, { colorFn: edgeColor, include: notFlatCrossing }), standardMaterial(true)));
+
+    // Lane-changer track pieces go under the grooves.
+    for (const zone of track.laneChangeZones) this.buildLaneChanger(track, zone);
 
     // Prominent slot grooves: a deep dark channel with metallic conductor rails
     // on both sides, plus a dashed lane divider so switching places reads clearly.
@@ -294,72 +359,34 @@ export class TrackRenderer {
         this.add(new THREE.Mesh(
           makeRibbonGeometry(track, 0, L, divider - 0.11, divider + 0.11, 0.034, true, {
             colorFn: () => 0xe8eef6,
-            include: (s) => Math.floor(s / 2.6) % 2 === 0,
+            include: (s) => Math.floor(s / 2.6) % 2 === 0 && !this.onLaneChanger(track, s),
           }),
           glowMaterial(0.9),
         ));
       }
     }
 
-    // Lane-change points, Carrera-Digital style: no painted ground patches,
-    // no arrows, no trackside markers — just the physical slot branch lines
-    // that cross between the lanes, exactly like the plastic lane changers.
-    const pitLat = track.pitOffset;
-    const edgeLat = track.laneOffset(track.roadEdgeLane);
-    for (const zone of track.laneChangeZones) {
-      const dirs: number[] = zone.dir === 0 ? [1, -1] : [zone.dir];
-      for (let di = 0; di < dirs.length; di++) {
-        const d = dirs[di];
-        // Slightly different heights keep the two branches of a two-way
-        // marker from z-fighting where their lines cross.
-        const y = 0.05 + di * 0.01;
-        for (let lane = 0; lane < track.map.laneCount - 1; lane++) {
-          const from = d > 0 ? track.laneOffset(lane) : track.laneOffset(lane + 1);
-          const to = d > 0 ? track.laneOffset(lane + 1) : track.laneOffset(lane);
-          this.addLaneChangeBranch(track, zone.s - 2.6, 5.2, from, to, y);
-        }
-        // A marker beside the box lane also carries a branch into the pits.
-        if (d === 1 && track.inPitZone(zone.s)) {
-          this.addLaneChangeBranch(track, zone.s - 4.2, 8.4, edgeLat, pitLat, y);
-        }
-      }
+    for (const zone of track.laneChangeZones) this.buildLaneChangeBranches(track, zone);
+
+    // Start / finish chequered line & overhead start gantry.
+    const finishGeo = makeRibbonGeometry(track, 0, 1.8, -half, half, 0.05, false);
+    const finishMat = new THREE.MeshStandardMaterial({ map: checkerTexture(), roughness: 0.8, side: THREE.DoubleSide });
+    this.disposables.push(finishGeo, finishMat, finishMat.map!);
+    this.group.add(new THREE.Mesh(finishGeo, finishMat));
+    this.buildStartGantry(track, half, theme);
+    const gantryReach = Math.max(half + 1.65, track.inSafetyLane(0.8) ? Math.abs(track.safetyOffset) + 2.1 : 0,
+      track.inPitZone(0.8) ? track.pitOffset + 2.1 : 0);
+    for (const side of [-1, 1]) this.props.reserve(track.pointAt(0.8, side * gantryReach), 0.9);
+
+    for (let i = 0; i < 8; i++) {
+      const s = track.wrapS(L - 7 - i * 7.5);
+      const decal = this.gridDecal(track, s, track.laneOffset(i % track.map.laneCount));
+      this.group.add(decal);
+      this.disposables.push(decal.geometry, decal.material as THREE.Material);
     }
 
-    // Box / pit lane: bright entry line, dashed border, slot groove, merge guide
-    // at the exit and a large BOX LANE marking.
-    const pitLength = track.forwardDistance(track.pitEntryS, track.pitExitS);
-    this.add(new THREE.Mesh(makeRibbonGeometry(track, track.pitEntryS, pitLength, pitLat - 1.55, pitLat + 1.55, 0.018, false, { colorFn: () => 0x323947 }), standardMaterial(true)));
-    // Pit lane slot groove & conductor rail
-    this.add(new THREE.Mesh(makeRibbonGeometry(track, track.pitEntryS, pitLength, pitLat - 0.14, pitLat + 0.14, 0.032, false, { colorFn: () => 0x05070b }), standardMaterial(true)));
-    this.add(new THREE.Mesh(makeRibbonGeometry(track, track.pitEntryS, pitLength, pitLat - 0.22, pitLat - 0.15, 0.036, false, { colorFn: () => 0xd9e1ec }), glowMaterial(0.85)));
-    this.add(new THREE.Mesh(makeRibbonGeometry(track, track.pitEntryS, pitLength, pitLat + 0.15, pitLat + 0.22, 0.036, false, { colorFn: () => 0xd9e1ec }), glowMaterial(0.85)));
-
-    this.add(new THREE.Mesh(makeRibbonGeometry(track, track.pitEntryS, pitLength, half + 0.95, half + 1.05, 0.04, false, { colorFn: () => 0xffc247 }), standardMaterial(true)));
-    const pitBorder = glowMaterial(0.85);
-    const border = new THREE.Mesh(makeRibbonGeometry(track, track.pitEntryS, pitLength, pitLat + 1.42, pitLat + 1.5, 0.047, false, {
-      colorFn: (s) => (Math.floor(s / 2.5) % 2 === 0 ? 0xffd23b : 0x141821),
-    }), pitBorder);
-    this.group.add(border);
-    this.disposables.push(border.geometry, pitBorder);
-    for (const [s, color] of [[track.pitEntryS, 0x4ee36a], [track.pitExitS, 0x2ee6ff]] as [number, number][]) {
-      const mat = glowMaterial(0.95);
-      const line = new THREE.Mesh(makeRibbonGeometry(track, s, 0.8, pitLat - 1.5, pitLat + 1.5, 0.055, false, { colorFn: () => color }), mat);
-      this.group.add(line);
-      this.disposables.push(line.geometry, mat);
-    }
-    // Merge branch out of the box lane: a slot line from the pit lane to the
-    // outer road lane, starting right where the automatic merge fires.
-    this.addLaneChangeBranch(track, track.pitExitS, 9, pitLat, edgeLat, 0.052);
-    const boxTex = textTexture('BOX LANE', '#ffd23b', 'rgba(12,16,24,0.82)');
-    const boxDecal = flatDecal(track, track.wrapS(track.pitEntryS + pitLength * 0.5), pitLat, 7, 2.7, boxTex, 0.92);
-    this.group.add(boxDecal);
-    this.disposables.push(boxDecal.geometry, boxDecal.material as THREE.Material, boxTex);
-    this.buildPitWall(track, track.pitEntryS, pitLength, half + 0.55, 0.65);
-    this.buildPitBoxes(track, pitLength, theme);
-
-    // Safety-car bay marker.
-    const bay = track.safetySpotS;
-    this.add(new THREE.Mesh(makeRibbonGeometry(track, bay, 5.5, half + 0.9, track.pitOffset + 1.6, 0.055, false, { colorFn: (s) => Math.floor(s / 0.8) % 2 ? 0xffd23b : 0x1a1c24 }), standardMaterial(true)));
+    this.buildPitLane(track, theme);
+    this.buildSafetyLane(track);
 
     // Night tracks get glowing edge strips on both sides.
     if (theme === 'night') {
@@ -369,7 +396,10 @@ export class TrackRenderer {
           track, 0, L,
           side * (half + 0.78), side * (half + 0.9),
           0.05, true,
-          { colorFn: () => (side < 0 ? 0x2fd8ff : 0xb46bff) },
+          {
+            colorFn: () => (side < 0 ? 0x2fd8ff : 0xb46bff),
+            include: (s) => notFlatCrossing(s) && (side < 0 ? !track.inSafetyLane(s) : !pitArea(s)),
+          },
         );
         const mesh = new THREE.Mesh(geo, mat);
         this.group.add(mesh);
@@ -377,22 +407,8 @@ export class TrackRenderer {
       }
     }
 
-    // Start / finish chequered line & overhead Start Gantry.
-    const finishGeo = makeRibbonGeometry(track, 0, 1.8, -half, half, 0.05, false);
-    const finishMat = new THREE.MeshStandardMaterial({ map: checkerTexture(), roughness: 0.8, side: THREE.DoubleSide });
-    this.disposables.push(finishGeo, finishMat, finishMat.map!);
-    this.group.add(new THREE.Mesh(finishGeo, finishMat));
-    this.buildStartGantry(track, half, theme);
-
-    for (let i = 0; i < 8; i++) {
-      const s = track.wrapS(L - 7 - i * 7.5);
-      const decal = this.gridDecal(track, s, track.laneOffset(i % track.map.laneCount));
-      this.group.add(decal);
-      this.disposables.push(decal.geometry, decal.material as THREE.Material);
-    }
-
     // Bridges: dark underside, support pillars and guardrails on raised sections.
-    if (track.map.elevations && track.map.elevations.some((e) => e.height > 0.6)) {
+    if (track.samples.some((sample) => sample.y > 0.6)) {
       this.buildBridge(track, half, flat, elevated);
     }
 
@@ -400,20 +416,220 @@ export class TrackRenderer {
     this.buildScenery(track, theme);
   }
 
-  /** One Carrera-style slot branch: a dark groove flanked by bright rails. */
-  private addLaneChangeBranch(
-    track: TrackModel, startS: number, length: number, fromLat: number, toLat: number, y: number,
-  ): void {
+  /** The box lane's footprint: entry branch, lane and exit branch. */
+  private pitArea(track: TrackModel): (s: number) => boolean {
+    const len = track.forwardDistance(track.pitEntryS, track.pitExitS) + PIT_BRANCH_LENGTH;
+    return (s: number) => track.forwardDistance(track.pitEntryS, s) <= len;
+  }
+
+  private onLaneChanger(track: TrackModel, s: number): boolean {
+    return track.laneChangeZones.some((z) => {
+      const d = track.forwardDistance(z.s, s);
+      return d <= LANE_CHANGE_LENGTH + 0.6 || d >= track.length - 0.6;
+    });
+  }
+
+  /**
+   * The lane-changer track piece, modelled on a digital lane-change section:
+   * a slightly different moulding with joints across the track at both ends
+   * and an IR sensor window in each slot just before the switch.
+   */
+  private buildLaneChanger(track: TrackModel, zone: { s: number; dir: -1 | 0 | 1 }): void {
+    const half = track.map.width / 2;
+    const start = track.wrapS(zone.s - 1.6);
+    const length = LANE_CHANGE_LENGTH + 3.2;
     this.add(new THREE.Mesh(
-      makeDiagonalStrip(track, startS, length, fromLat, toLat, -0.19, 0.19, y, 0x04060a),
+      makeRibbonGeometry(track, start, length, -half + 0.34, half - 0.34, 0.021, false, { colorFn: () => 0x30374a }),
+      standardMaterial(true, 0.7),
+    ));
+    // Joints between the track pieces.
+    for (const s of [start, track.wrapS(start + length)]) {
+      this.add(new THREE.Mesh(
+        makeRibbonGeometry(track, s, 0.12, -half, half, 0.024, false, { colorFn: () => 0x0b0d12 }),
+        standardMaterial(true),
+      ));
+    }
+    // Sensor windows in the approach slots.
+    const sensorMat = new THREE.MeshBasicMaterial({ color: 0xff3348 });
+    const sensorGeo = new THREE.CircleGeometry(0.11, 12);
+    sensorGeo.rotateX(-Math.PI / 2);
+    this.disposables.push(sensorMat, sensorGeo);
+    for (let lane = 0; lane < track.map.laneCount; lane++) {
+      const usable = zone.dir === 0
+        || (zone.dir === 1 && lane < track.map.laneCount - 1)
+        || (zone.dir === -1 && lane > 0);
+      if (!usable) continue;
+      const p = track.pointAt(zone.s - 1.0, track.laneOffset(lane) + 0.45);
+      const dot = new THREE.Mesh(sensorGeo, sensorMat);
+      dot.position.set(p.x, track.sampleAt(zone.s - 1.0).y + 0.045, p.z);
+      this.group.add(dot);
+    }
+  }
+
+  /** Branch slots of a lane changer: curved grooves, rails and guide flaps. */
+  private buildLaneChangeBranches(track: TrackModel, zone: { s: number; dir: -1 | 0 | 1 }): void {
+    const dirs: number[] = zone.dir === 0 ? [1, -1] : [zone.dir];
+    dirs.forEach((d, di) => {
+      // Slightly different heights keep the two branches of a crossover
+      // from z-fighting where their lines cross.
+      const y = 0.039 + di * 0.006;
+      for (let lane = 0; lane < track.map.laneCount - 1; lane++) {
+        const from = d > 0 ? track.laneOffset(lane) : track.laneOffset(lane + 1);
+        const to = d > 0 ? track.laneOffset(lane + 1) : track.laneOffset(lane);
+        this.addBranch(track, zone.s, LANE_CHANGE_LENGTH, from, to, y, true);
+      }
+    });
+  }
+
+  /** Lateral centre of a branch from fromLat to toLat starting at startS. */
+  private branchCenter(track: TrackModel, startS: number, length: number, fromLat: number, toLat: number) {
+    return (s: number) => {
+      const u = Math.max(0, Math.min(1, track.forwardDistance(startS, s) / length));
+      return fromLat + (toLat - fromLat) * branchProfile(u);
+    };
+  }
+
+  /** One slot branch: dark groove, silver rails, copper braid and a guide flap. */
+  private addBranch(
+    track: TrackModel, startS: number, length: number, fromLat: number, toLat: number, y: number, flap: boolean,
+  ): void {
+    const center = this.branchCenter(track, startS, length, fromLat, toLat);
+    this.addGroove(track, startS, length, center, y);
+    if (flap) {
+      // The guide flap sits in the mouth of the branch, angled into it.
+      this.add(new THREE.Mesh(
+        makeCenterStrip(track, startS, 2.2, center, -0.13, 0.13, y + 0.01, () => 0x6b7385),
+        standardMaterial(true, 0.5),
+      ));
+    }
+  }
+
+  /** Groove + rails along any centre curve. */
+  private addGroove(track: TrackModel, startS: number, length: number, center: (s: number) => number, y: number): void {
+    this.add(new THREE.Mesh(
+      makeCenterStrip(track, startS, length, center, -0.19, 0.19, y, () => 0x04060a),
       standardMaterial(true),
     ));
     for (const side of [-1, 1]) {
       this.add(new THREE.Mesh(
-        makeDiagonalStrip(track, startS, length, fromLat, toLat, side * 0.2, side * 0.31, y + 0.004, 0xd9e1ec),
-        glowMaterial(0.9),
+        makeCenterStrip(track, startS, length, center, side * 0.2, side * 0.31, y + 0.004, () => (side < 0 ? 0xcad4e2 : 0xf4f8fd)),
+        glowMaterial(0.95),
+      ));
+      this.add(new THREE.Mesh(
+        makeCenterStrip(track, startS, length, center, side * 0.32, side * 0.37, y + 0.005, () => 0xb58852),
+        glowMaterial(0.75),
       ));
     }
+  }
+
+  /**
+   * Box lane: its own asphalt that flares out of the road, a slot that follows
+   * the entry and exit branches the cars use, and a solid painted line that
+   * separates the pit entry and exit from the racing lanes.
+   */
+  private buildPitLane(track: TrackModel, theme: Theme): void {
+    const half = track.map.width / 2;
+    const pitLat = track.pitOffset;
+    const edgeLat = track.laneOffset(track.roadEdgeLane);
+    const body = track.forwardDistance(track.pitEntryS, track.pitExitS);
+    const total = body + PIT_BRANCH_LENGTH;
+    const flare = (s: number) => {
+      const into = track.forwardDistance(track.pitEntryS, s);
+      if (into > total) return 0;
+      if (into < PIT_BRANCH_LENGTH) return branchProfile(into / PIT_BRANCH_LENGTH);
+      if (into > body) return 1 - branchProfile((into - body) / PIT_BRANCH_LENGTH);
+      return 1;
+    };
+    const groove = (s: number) => edgeLat + (pitLat - edgeLat) * flare(s);
+    const start = track.pitEntryS;
+
+    this.add(new THREE.Mesh(
+      makeBetweenRibbon(track, start, total, () => half - 0.05, (s) => half + (pitLat + 1.55 - half) * flare(s), 0.017, 0x323947),
+      standardMaterial(true),
+    ));
+    this.addGroove(track, start, total, groove, 0.04);
+
+    // Solid white pit-entry / pit-exit line, inside of the box-lane car path.
+    const lead = 9;
+    const line = (s: number) => {
+      const into = track.forwardDistance(track.wrapS(start - lead), s);
+      if (into < lead || into > total + lead) return edgeLat - 1.45;
+      return groove(s) - 1.45;
+    };
+    this.add(new THREE.Mesh(
+      makeCenterStrip(track, track.wrapS(start - lead), total + lead * 2, line, -0.1, 0.1, 0.046, () => 0xf4f6fb),
+      glowMaterial(0.95),
+    ));
+    // Dashed yellow outer border of the box lane.
+    this.add(new THREE.Mesh(
+      makeCenterStrip(track, start, total, (s) => groove(s) + 1.45, -0.05, 0.05, 0.047,
+        (s) => (Math.floor(s / 2.5) % 2 === 0 ? 0xffd23b : 0x141821)),
+      glowMaterial(0.9),
+    ));
+    // Pit speed-limit lines where the lane is fully separated.
+    for (const [s, color] of [[track.wrapS(start + PIT_BRANCH_LENGTH), 0x4ee36a], [track.pitExitS, 0x2ee6ff]] as [number, number][]) {
+      this.add(new THREE.Mesh(
+        makeRibbonGeometry(track, s, 0.8, pitLat - 1.4, pitLat + 1.4, 0.052, false, { colorFn: () => color }),
+        glowMaterial(0.95),
+      ));
+    }
+    // Box marking where cars stop for service.
+    this.add(new THREE.Mesh(
+      makeRibbonGeometry(track, track.wrapS(track.pitBoxS - 2.6), 5.2, pitLat - 1.3, pitLat + 1.3, 0.044, false, {
+        colorFn: (s) => (Math.floor(s / 0.9) % 2 ? 0xffd23b : 0x232733),
+      }),
+      glowMaterial(0.55),
+    ));
+
+    const boxTex = textTexture('BOX LANE', '#ffd23b', 'rgba(12,16,24,0.82)');
+    const boxDecal = flatDecal(track, track.wrapS(start + PIT_BRANCH_LENGTH + 6), pitLat, 7, 2.7, boxTex, 0.92);
+    this.group.add(boxDecal);
+    this.disposables.push(boxDecal.geometry, boxDecal.material as THREE.Material, boxTex);
+    const wallStart = track.wrapS(start + PIT_BRANCH_LENGTH + 2);
+    const wallLength = body - PIT_BRANCH_LENGTH - 4;
+    if (wallLength > 4) this.buildPitWall(track, wallStart, wallLength, half + 0.45, 0.65);
+    this.buildPitBoxes(track, theme);
+  }
+
+  /**
+   * The safety car's own lane on the inside of the track, with its entry and
+   * exit branches. It is walled off from the racing cars by a painted line.
+   */
+  private buildSafetyLane(track: TrackModel): void {
+    const half = track.map.width / 2;
+    const start = track.safetyLaneStartS;
+    const length = SAFETY_LANE_LENGTH;
+    const lane0 = track.laneOffset(0);
+    const span = track.safetyOffset - lane0;
+    const flare = (s: number) => (track.safetyLaneLateral(s) - lane0) / span;
+    const groove = (s: number) => track.safetyLaneLateral(s);
+
+    this.add(new THREE.Mesh(
+      makeBetweenRibbon(track, start, length, (s) => -half - (Math.abs(track.safetyOffset) + 1.55 - half) * flare(s), () => -half + 0.05, 0.017, 0x2e3340),
+      standardMaterial(true),
+    ));
+    this.addGroove(track, start, length, groove, 0.04);
+    this.add(new THREE.Mesh(
+      makeCenterStrip(track, start, length, (s) => groove(s) + 1.45, -0.1, 0.1, 0.046, () => 0xffd23b),
+      glowMaterial(0.95),
+    ));
+    this.add(new THREE.Mesh(
+      makeCenterStrip(track, start, length, (s) => groove(s) - 1.45, -0.05, 0.05, 0.047,
+        (s) => (Math.floor(s / 1.6) % 2 === 0 ? 0xffd23b : 0x141821)),
+      glowMaterial(0.9),
+    ));
+    // Hatched bay where the safety car waits.
+    const bay = track.safetySpotS;
+    this.add(new THREE.Mesh(
+      makeRibbonGeometry(track, track.wrapS(bay - 3.2), 6.4, track.safetyOffset - 1.35, track.safetyOffset + 1.35, 0.044, false, {
+        colorFn: (s) => (Math.floor(s / 0.8) % 2 ? 0xffd23b : 0x1a1c24),
+      }),
+      glowMaterial(0.6),
+    ));
+    const tex = textTexture('SAFETY CAR', '#ffd23b', 'rgba(12,16,24,0.82)');
+    const decal = flatDecal(track, track.wrapS(bay + 9), track.safetyOffset, 6.5, 2.4, tex, 0.92);
+    this.group.add(decal);
+    this.disposables.push(decal.geometry, decal.material as THREE.Material, tex);
   }
 
   /** Overhead Start/Finish Gantry with banner and race starting lights. */
@@ -421,7 +637,13 @@ export class TrackRenderer {
     const s = 0.8;
     const sample = track.sampleAt(s);
     const angle = track.headingAt(s);
-    const span = (half + 1.7) * 2;
+    // Pillars stand clear of the box lane and the safety-car lane.
+    const reach = Math.max(
+      half + 1.65,
+      track.inSafetyLane(s) ? Math.abs(track.safetyOffset) + 2.1 : 0,
+      track.inPitZone(s) ? track.pitOffset + 2.1 : 0,
+    );
+    const span = (reach + 0.05) * 2;
     const height = 5.4;
 
     const gantry = new THREE.Group();
@@ -438,7 +660,7 @@ export class TrackRenderer {
     const pillarGeo = new THREE.BoxGeometry(0.48, height, 0.48);
     const baseGeo = new THREE.BoxGeometry(0.9, 0.45, 0.9);
     for (const side of [-1, 1]) {
-      const z = side * (half + 1.65);
+      const z = side * reach;
       const pillar = new THREE.Mesh(pillarGeo, frameMat);
       pillar.position.set(0, height / 2, z);
       pillar.castShadow = true;
@@ -487,6 +709,7 @@ export class TrackRenderer {
     );
   }
 
+
   /** Red-and-white safety tyre barriers along the outside of sharp bends. */
   private buildCornerBarriers(track: TrackModel, half: number): void {
     const L = track.length;
@@ -498,12 +721,13 @@ export class TrackRenderer {
     let idx = 0;
     for (let s = 4; s < L - 4; s += 2.2) {
       const sample = track.sampleAt(s);
-      if (sample.y > 0.6 || track.inPitZone(s)) continue;
+      if (sample.y > 0.6) continue;
       if (Math.abs(sample.curvature) < 0.025) continue;
-      // Place barrier on the outside of the turn
-      const outside = sample.curvature > 0 ? -1 : 1;
-      const lat = outside * (half + 1.45);
-      const p = track.pointAt(s, lat);
+      // Outside of the turn: the curve bends toward -normal when k > 0.
+      const outside = sample.curvature > 0 ? 1 : -1;
+      const p = track.pointAt(s, outside * (half + 1.45));
+      if (this.props.blocked(p, 0.45, 0.45)) continue;
+      this.props.reserve(p, 0.45);
       const stack = new THREE.Mesh(tyreGeo, idx % 2 === 0 ? redMat : whiteMat);
       stack.position.set(p.x, sample.y + 0.34, p.z);
       stack.castShadow = true;
@@ -534,8 +758,9 @@ export class TrackRenderer {
     this.add(new THREE.Mesh(geo, mat));
   }
 
-  private buildPitBoxes(track: TrackModel, pitLength: number, theme: Theme): void {
-    const count = Math.max(2, Math.floor(pitLength / 9));
+  private buildPitBoxes(track: TrackModel, theme: Theme): void {
+    const body = track.forwardDistance(track.pitEntryS, track.pitExitS) - PIT_BRANCH_LENGTH;
+    const count = Math.max(1, Math.floor(body / 7));
     const boxGeo = new THREE.BoxGeometry(5.6, 2.5, 3.4);
     const roofGeo = new THREE.BoxGeometry(6.2, 0.25, 4.2);
     const glassBandGeo = new THREE.BoxGeometry(5.2, 0.45, 0.08);
@@ -555,8 +780,15 @@ export class TrackRenderer {
     );
 
     for (let i = 0; i < count; i++) {
-      const s = track.wrapS(track.pitEntryS + 5 + i * (pitLength - 8) / count);
+      const s = track.wrapS(track.pitEntryS + PIT_BRANCH_LENGTH + 3.5 + i * (body - 1) / count);
       const p = track.pointAt(s, track.pitOffset + 3.6);
+      // Garages sit on the table; never on another part of the track.
+      const footprint = [-2, 0, 2].map((dx) => {
+        const q = track.pointAt(track.wrapS(s + dx), track.pitOffset + 3.6);
+        return { x: q.x, z: q.z, r: 1.9 };
+      });
+      if (footprint.some((c) => this.props.blocked(c, c.r, 0.2, s, 14))) continue;
+      footprint.forEach((c) => this.props.reserve(c, c.r));
       const y = track.sampleAt(s).y;
       const angle = track.headingAt(s);
       const group = new THREE.Group();
@@ -622,27 +854,41 @@ export class TrackRenderer {
       this.add(new THREE.Mesh(geo, railMat));
     }
 
-    // Pillars every 12 metres under raised sections.
+    // Pillars every 12 metres under raised sections — but never standing on
+    // the road that passes underneath a crossing.
     const pillarGeo = new THREE.BoxGeometry(0.95, 1, 0.95);
     const beamGeo = new THREE.BoxGeometry(0.9, 0.45, half * 1.65);
     const pillarMat = new THREE.MeshStandardMaterial({ color: 0x5a6274, roughness: 0.85 });
     this.disposables.push(pillarGeo, beamGeo, pillarMat);
-    for (let s = 0; s < L; s += 12) {
+    const underpass = (s: number) => track.crossings.some((c) => {
+      const lowS = track.heightAtS(c.sA) < track.heightAtS(c.sB) ? c.sA : c.sB;
+      const highS = lowS === c.sA ? c.sB : c.sA;
+      return Math.abs(track.signedDistance(s, highS)) < track.map.width / Math.max(0.35, Math.sin(c.angle)) + 4
+        && Math.abs(track.heightAtS(highS) - track.heightAtS(lowS)) > 0.6;
+    });
+    for (let s = 0; s < L; s += 6) {
       if (!elevated(s) || flat(s)) continue;
       const sample = track.sampleAt(s);
-      for (const lat of [-half * 0.65, half * 0.65]) {
+      const spans = underpass(s);
+      // Under a crossing the deck spans the road below on wider-set piers.
+      const lats = spans ? [] : [-half * 0.65, half * 0.65];
+      if (!spans && Math.round(s / 6) % 2 !== 0) continue;
+      for (const lat of lats) {
         const p = track.pointAt(s, lat);
+        if (this.props.blocked(p, 0.6, 0.6, s, 30)) continue;
         const pillar = new THREE.Mesh(pillarGeo, pillarMat);
         pillar.scale.y = Math.max(0.2, sample.y - 0.4);
         pillar.position.set(p.x, (sample.y - 0.4) / 2, p.z);
         pillar.castShadow = true;
         this.group.add(pillar);
       }
-      const center = track.pointAt(s, 0);
-      const crossBeam = new THREE.Mesh(beamGeo, pillarMat);
-      crossBeam.position.set(center.x, sample.y - 0.55, center.z);
-      crossBeam.rotation.y = -track.headingAt(s);
-      this.group.add(crossBeam);
+      if (lats.length) {
+        const center = track.pointAt(s, 0);
+        const crossBeam = new THREE.Mesh(beamGeo, pillarMat);
+        crossBeam.position.set(center.x, sample.y - 0.55, center.z);
+        crossBeam.rotation.y = -track.headingAt(s);
+        this.group.add(crossBeam);
+      }
     }
   }
 
@@ -659,45 +905,7 @@ export class TrackRenderer {
     this.disposables.push(coneLowGeo, coneMidGeo, coneTopGeo, crownGeo, trunkGeo, treeMatA, treeMatB, trunkMat);
 
     const L = track.length;
-    for (let s = 0; s < L; s += 14) {
-      const sample = track.sampleAt(s);
-      if (sample.y > 0.6 || track.inPitZone(s)) continue;
-      const idx = Math.floor(s / 14);
-      const side = idx % 2 === 0 ? -1 : 1;
-      const lateral = side * (track.map.width / 2 + 8.5 + (idx % 3) * 1.8);
-      const p = track.pointAt(s, lateral);
-      const scale = 0.85 + (idx % 4) * 0.12;
-
-      const treeGroup = new THREE.Group();
-      treeGroup.position.set(p.x, 0, p.z);
-      treeGroup.scale.setScalar(scale);
-
-      const trunk = new THREE.Mesh(trunkGeo, trunkMat);
-      trunk.position.y = 0.85;
-      trunk.castShadow = true;
-      treeGroup.add(trunk);
-
-      if (idx % 3 === 0) {
-        // Broadleaf tree
-        const crown = new THREE.Mesh(crownGeo, treeMatB);
-        crown.position.y = 2.85;
-        crown.castShadow = true;
-        treeGroup.add(crown);
-      } else {
-        // Layered pine tree
-        const low = new THREE.Mesh(coneLowGeo, treeMatA);
-        low.position.y = 2.4;
-        low.castShadow = true;
-        const mid = new THREE.Mesh(coneMidGeo, treeMatB);
-        mid.position.y = 3.7;
-        mid.castShadow = true;
-        const top = new THREE.Mesh(coneTopGeo, treeMatA);
-        top.position.y = 4.9;
-        top.castShadow = true;
-        treeGroup.add(low, mid, top);
-      }
-      this.group.add(treeGroup);
-    }
+    const half = track.map.width / 2;
 
     // Tiered Grandstands with canopy roofs and colorful crowd rows.
     const baseGeo = new THREE.BoxGeometry(26, 1.2, 6.4);
@@ -718,52 +926,40 @@ export class TrackRenderer {
       standMat, roofMat, ...tierMats, ...crowdMats,
     );
 
+    /** A stand is 26 m long: test it as a row of circles parallel to the track. */
+    const standFootprint = (s: number, lateral: number, sign: number) => {
+      const center = track.pointAt(s, lateral);
+      const heading = track.headingAt(s);
+      const tx = Math.cos(heading), tz = Math.sin(heading);
+      const n = track.sampleAt(s).normal;
+      return [-10.5, -5.25, 0, 5.25, 10.5].map((d) => ({
+        x: center.x + tx * d + n.x * sign * 0.6, z: center.z + tz * d + n.z * sign * 0.6, r: 3.9,
+      }));
+    };
+
     for (const frac of [0.07, 0.54]) {
-      const s = track.wrapS(frac * L);
-      const p = track.pointAt(s, -(track.map.width / 2 + 12.5));
-      const stand = new THREE.Group();
-      stand.position.set(p.x, 0, p.z);
-      stand.rotation.y = -track.headingAt(s);
-
-      const base = new THREE.Mesh(baseGeo, standMat);
-      base.position.set(0, 0.6, 0);
-      base.castShadow = true;
-      stand.add(base);
-
-      const back = new THREE.Mesh(backWallGeo, standMat);
-      back.position.set(0, 2.8, 2.95);
-      back.castShadow = true;
-      stand.add(back);
-
-      const roof = new THREE.Mesh(roofGeo, roofMat);
-      roof.position.set(0, 5.4, 0.2);
-      roof.rotation.x = -0.08;
-      roof.castShadow = true;
-      stand.add(roof);
-
-      for (const x of [-12.2, 0, 12.2]) {
-        const post = new THREE.Mesh(pillarGeo, roofMat);
-        post.position.set(x, 2.7, 2.6);
-        stand.add(post);
-      }
-
-      for (let t = 0; t < 4; t++) {
-        const tier = new THREE.Mesh(tierGeo, tierMats[t]);
-        const ty = 1.35 + t * 0.68;
-        const tz = -1.9 + t * 1.25;
-        tier.position.set(0, ty, tz);
-        stand.add(tier);
-
-        // Populate spectators along the tier
-        for (let sx = -11; sx <= 11; sx += 1.4) {
-          if (((sx * 7 + t * 3) & 3) === 0) continue;
-          const fan = new THREE.Mesh(crowdDotGeo, crowdMats[Math.abs(Math.round(sx + t * 3)) % crowdMats.length]);
-          fan.position.set(sx, ty + 0.55, tz);
-          stand.add(fan);
+      let placed = false;
+      for (const shift of [0, 12, -12, 24, -24, 40, -40]) {
+        for (const side of [-1, 1]) {
+          for (const dist of [12.5, 16, 21]) {
+            const s = track.wrapS(frac * L + shift);
+            if (track.sampleAt(s).y > 0.6) continue;
+            const lateral = side * (half + dist);
+            if (!this.props.tryPlace(standFootprint(s, lateral, side))) continue;
+            const p = track.pointAt(s, lateral);
+            const stand = new THREE.Group();
+            stand.position.set(p.x, 0, p.z);
+            // The stand faces the track: its seating rises away from the road.
+            stand.rotation.y = -track.headingAt(s) + (side > 0 ? Math.PI : 0);
+            this.buildGrandstand(stand, baseGeo, backWallGeo, roofGeo, pillarGeo, tierGeo, crowdDotGeo, standMat, roofMat, tierMats, crowdMats);
+            this.group.add(stand);
+            placed = true;
+            break;
+          }
+          if (placed) break;
         }
+        if (placed) break;
       }
-
-      this.group.add(stand);
     }
 
     // Trackside sponsor billboards on key curves
@@ -772,33 +968,131 @@ export class TrackRenderer {
     const legMat = new THREE.MeshStandardMaterial({ color: 0x262d3d, roughness: 0.7 });
     const slogans: [string, string, string][] = [
       ['TURBO SLOT', '#2ee6ff', '#0c1626'],
-      ['CARRERA GP', '#ffd23b', '#1c1408'],
+      ['GRID GP', '#ffd23b', '#1c1408'],
       ['APEX GRIP', '#ff3b5c', '#1f0b12'],
     ];
     this.disposables.push(boardGeo, legGeo, legMat);
 
     slogans.forEach(([label, fg, bg], i) => {
-      const s = track.wrapS(((i + 0.28) / slogans.length) * L);
-      if (track.sampleAt(s).y > 0.5 || track.inPitZone(s)) return;
-      const p = track.pointAt(s, track.map.width / 2 + 7.2);
-      const tex = textTexture(label, fg, bg);
-      const mat = new THREE.MeshBasicMaterial({ map: tex });
-      this.disposables.push(tex, mat);
+      for (const shift of [0, 10, -10, 20, -20, 35]) {
+        const s = track.wrapS(((i + 0.28) / slogans.length) * L + shift);
+        if (track.sampleAt(s).y > 0.5) continue;
+        const lateral = half + 7.2;
+        const center = track.pointAt(s, lateral);
+        const heading = track.headingAt(s);
+        const footprint = [-2.6, 0, 2.6].map((d) => ({
+          x: center.x + Math.cos(heading) * d, z: center.z + Math.sin(heading) * d, r: 1.4,
+        }));
+        if (!this.props.tryPlace(footprint)) continue;
+        const tex = textTexture(label, fg, bg);
+        const mat = new THREE.MeshBasicMaterial({ map: tex });
+        this.disposables.push(tex, mat);
 
-      const boardGroup = new THREE.Group();
-      boardGroup.position.set(p.x, 0, p.z);
-      boardGroup.rotation.y = -track.headingAt(s);
+        const boardGroup = new THREE.Group();
+        boardGroup.position.set(center.x, 0, center.z);
+        boardGroup.rotation.y = -heading;
 
-      const board = new THREE.Mesh(boardGeo, mat);
-      board.position.set(0, 1.65, 0);
-      board.castShadow = true;
-      const legL = new THREE.Mesh(legGeo, legMat);
-      legL.position.set(-2.6, 0.9, 0);
-      const legR = new THREE.Mesh(legGeo, legMat);
-      legR.position.set(2.6, 0.9, 0);
-      boardGroup.add(board, legL, legR);
-      this.group.add(boardGroup);
+        const board = new THREE.Mesh(boardGeo, mat);
+        board.position.set(0, 1.65, 0);
+        board.castShadow = true;
+        const legL = new THREE.Mesh(legGeo, legMat);
+        legL.position.set(-2.6, 0.9, 0);
+        const legR = new THREE.Mesh(legGeo, legMat);
+        legR.position.set(2.6, 0.9, 0);
+        boardGroup.add(board, legL, legR);
+        this.group.add(boardGroup);
+        break;
+      }
     });
+
+    // Trees fill the remaining space, never on the track or another prop.
+    for (let s = 0; s < L; s += 12) {
+      const idx = Math.floor(s / 12);
+      const scale = 0.85 + (idx % 4) * 0.12;
+      const radius = 2.1 * scale;
+      const first = idx % 2 === 0 ? -1 : 1;
+      let spot: Vec2 | null = null;
+      for (const side of [first, -first]) {
+        for (const extra of [8.5, 11, 14, 18]) {
+          const p = track.pointAt(s, side * (half + extra + (idx % 3) * 1.4));
+          if (!this.props.blocked(p, radius, 1.4)) { spot = p; break; }
+        }
+        if (spot) break;
+      }
+      if (!spot) continue;
+      this.props.reserve(spot, radius);
+
+      const treeGroup = new THREE.Group();
+      treeGroup.position.set(spot.x, 0, spot.z);
+      treeGroup.scale.setScalar(scale);
+
+      const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+      trunk.position.y = 0.85;
+      trunk.castShadow = true;
+      treeGroup.add(trunk);
+
+      if (idx % 3 === 0) {
+        const crown = new THREE.Mesh(crownGeo, treeMatB);
+        crown.position.y = 2.85;
+        crown.castShadow = true;
+        treeGroup.add(crown);
+      } else {
+        const low = new THREE.Mesh(coneLowGeo, treeMatA);
+        low.position.y = 2.4;
+        low.castShadow = true;
+        const mid = new THREE.Mesh(coneMidGeo, treeMatB);
+        mid.position.y = 3.7;
+        mid.castShadow = true;
+        const top = new THREE.Mesh(coneTopGeo, treeMatA);
+        top.position.y = 4.9;
+        top.castShadow = true;
+        treeGroup.add(low, mid, top);
+      }
+      this.group.add(treeGroup);
+    }
+  }
+
+  private buildGrandstand(
+    stand: THREE.Group,
+    baseGeo: THREE.BufferGeometry, backWallGeo: THREE.BufferGeometry, roofGeo: THREE.BufferGeometry,
+    pillarGeo: THREE.BufferGeometry, tierGeo: THREE.BufferGeometry, crowdDotGeo: THREE.BufferGeometry,
+    standMat: THREE.Material, roofMat: THREE.Material, tierMats: THREE.Material[], crowdMats: THREE.Material[],
+  ): void {
+    const base = new THREE.Mesh(baseGeo, standMat);
+    base.position.set(0, 0.6, 0);
+    base.castShadow = true;
+    stand.add(base);
+
+    const back = new THREE.Mesh(backWallGeo, standMat);
+    back.position.set(0, 2.8, 2.95);
+    back.castShadow = true;
+    stand.add(back);
+
+    const roof = new THREE.Mesh(roofGeo, roofMat);
+    roof.position.set(0, 5.4, 0.2);
+    roof.rotation.x = -0.08;
+    roof.castShadow = true;
+    stand.add(roof);
+
+    for (const x of [-12.2, 0, 12.2]) {
+      const post = new THREE.Mesh(pillarGeo, roofMat);
+      post.position.set(x, 2.7, 2.6);
+      stand.add(post);
+    }
+
+    for (let t = 0; t < 4; t++) {
+      const tier = new THREE.Mesh(tierGeo, tierMats[t]);
+      const ty = 1.35 + t * 0.68;
+      const tz = -1.9 + t * 1.25;
+      tier.position.set(0, ty, tz);
+      stand.add(tier);
+      for (let sx = -11; sx <= 11; sx += 1.4) {
+        if (((sx * 7 + t * 3) & 3) === 0) continue;
+        const fan = new THREE.Mesh(crowdDotGeo, crowdMats[Math.abs(Math.round(sx + t * 3)) % crowdMats.length]);
+        fan.position.set(sx, ty + 0.55, tz);
+        stand.add(fan);
+      }
+    }
   }
 
   private gridDecal(track: TrackModel, s: number, lateral: number): THREE.Mesh {
@@ -811,9 +1105,9 @@ export class TrackRenderer {
     const positions: number[] = [];
     for (const [lat, along] of corners) {
       positions.push(
-        sample.pos.x + sample.normal.x * lat + sample.tangent.x * along,
+        sample.pos.x + sample.normal.x * (lateral + lat) + sample.tangent.x * along,
         sample.y + 0.028,
-        sample.pos.z + sample.normal.z * lat + sample.tangent.z * along,
+        sample.pos.z + sample.normal.z * (lateral + lat) + sample.tangent.z * along,
       );
     }
     const geo = new THREE.BufferGeometry();

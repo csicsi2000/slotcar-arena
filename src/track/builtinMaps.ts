@@ -1,7 +1,9 @@
 import type { MapDefinition } from '../core/types';
+import { F1_CIRCUITS } from './f1Circuits';
 
 /** Tracks shipped with the game. All are closed loops in X/Z metres. */
 export const BUILTIN_MAPS: MapDefinition[] = [
+  ...F1_CIRCUITS,
   {
     format: 'slotcar-map',
     version: 1,
@@ -39,7 +41,7 @@ export const BUILTIN_MAPS: MapDefinition[] = [
     width: 6.2,
     laneCount: 2,
     pit: { start: 0.01, end: 0.20 },
-    safetySpot: 0.15,
+    safetySpot: 0.12,
     description: 'A street circuit under the streetlights. Narrow lanes, an elevated flyover and zero room for mistakes.',
     elevations: [
       { at: 0, height: 0 }, { at: 0.22, height: 0 }, { at: 0.30, height: 6.2 },
@@ -66,7 +68,7 @@ export const BUILTIN_MAPS: MapDefinition[] = [
     width: 6.6,
     laneCount: 2,
     pit: { start: 0.01, end: 0.22 },
-    safetySpot: 0.16,
+    safetySpot: 0.5,
     description: 'A twisting mountain pass with a long viaduct, a dip and a mix of fast sweepers and technical corners.',
     elevations: [
       { at: 0, height: 0 }, { at: 0.12, height: 0 }, { at: 0.21, height: 4.6 },

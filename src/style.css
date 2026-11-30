@@ -178,6 +178,11 @@ textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12px; resi
 .speed-card .row b { color: var(--text); }
 .corner-warn { color: var(--amber); font-size: 12px; font-weight: 600; margin-top: 10px; min-height: 16px; }
 .deslot-warn { color: var(--red); font-size: 13px; font-weight: 700; margin-top: 8px; line-height: 1.4; }
+.fuel-bar { height: 4px; border-radius: 3px; background: rgba(255,255,255,.1); margin-top: 4px; overflow: hidden; }
+.fuel-bar > div { height: 100%; width: 100%; background: var(--green); transition: width .2s linear; }
+.pit-status { color: var(--accent); font-size: 12px; font-weight: 700; margin-top: 6px; min-height: 0; letter-spacing: .04em; }
+.pit-status.urgent { color: var(--amber); animation: pit-blink 0.9s steps(2, start) infinite; }
+@keyframes pit-blink { to { visibility: hidden; } }
 .standings {
   position: absolute; right: 18px; bottom: 18px; width: 260px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
@@ -398,6 +403,7 @@ html.mobile-ui .speed-card .speed { font-size: 42px; }
 html.mobile-ui .speed-card .row { font-size: 10px; margin-top: 3px; }
 html.mobile-ui .speed-card .unit { font-size: 10px; }
 html.mobile-ui .speed-card .corner-warn,
+html.mobile-ui .speed-card .pit-status,
 html.mobile-ui .speed-card .deslot-warn { font-size: 11px; }
 html.mobile-ui .standings { display: none; }
 html.mobile-ui .hud-top { top: calc(6px + env(safe-area-inset-top)); left: 10px; right: 10px; gap: 6px; }

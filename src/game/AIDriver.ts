@@ -1,5 +1,5 @@
 import { emptyInput, type CarInput, type CarState, type Difficulty } from '../core/types';
-import { gripAvailable, gripDemand, nearestTrackPosition, PHYSICS } from '../physics/CarPhysics';
+import { gripAvailable, gripDemand, PHYSICS } from '../physics/CarPhysics';
 import type { TrackModel } from '../track/TrackModel';
 
 const SETTINGS: Record<Difficulty, {
@@ -31,14 +31,8 @@ export class AIDriver {
 
   update(car: CarState, track: TrackModel, cars: CarState[], dt: number): CarInput {
     const input = emptyInput();
-    if (car.deslotted) {
-      if (car.deslotTime > 2.4 && !car.dragging) {
-        input.dragActive = true;
-        input.recoverAt = nearestTrackPosition(track, car.world);
-      }
-      return input;
-    }
-    if (car.finished) return input;
+    // Deslotted cars are put back by the marshal automatically.
+    if (car.deslotted || car.finished) return input;
 
     this.thinkTimer -= dt;
     this.wishTimer -= dt;
@@ -56,7 +50,7 @@ export class AIDriver {
         track.cornerSpeedLimit(s2),
         track.cornerSpeedLimit(s3),
       );
-      const wearFactor = 1 - car.wear * 0.14;
+      const wearFactor = 1 - car.wear * PHYSICS.wearGripLoss * 0.5;
       const target = Math.min(PHYSICS.maxSpeed * this.cfg.speedFactor, corner * 0.88 * wearFactor) * this.skill;
 
       // Back off when following another car closely in the same lane, and wish
@@ -85,8 +79,10 @@ export class AIDriver {
     // think tick at 60 fps) and bring the car almost to a standstill.
     const target = this.mistakeTimer > 0 ? this.targetSpeed * 0.55 : this.targetSpeed;
 
-    if (car.speed > target * 0.97) input.throttle = 0;
-    else input.throttle = Math.max(0, Math.min(1, 0.3 + (target - car.speed) * 0.11));
+    // The controller sets a voltage (≈ a free-running speed), so hold the
+    // throttle near the target speed and add a bit to accelerate toward it.
+    if (car.speed > target * 1.04) input.throttle = 0;
+    else input.throttle = Math.max(0, Math.min(1, target / PHYSICS.maxSpeed + (target - car.speed) * 0.08));
 
     // Hard safety net: back off before the grip model would spit the car off.
     if (gripDemand(track, car) > gripAvailable(car) * 0.84) input.throttle = 0;
@@ -98,9 +94,14 @@ export class AIDriver {
     }
     input.laneChangeHeld = this.wishTimer > 0;
 
-    // Pit when badly worn and inside the pit zone.
-    if (car.wear > 0.7 && track.inPitZone(car.s) && !car.inPit && Math.random() < 0.02) {
-      input.pitToggle = true;
+    // Pit strategy: box for fuel or tyres when approaching the pit entry,
+    // moving to the outer lane in time to take the pit-lane branch.
+    const needsService = car.fuel < 0.3 || car.wear > 0.65;
+    const toEntry = track.forwardDistance(car.s, track.pitEntryS);
+    if (needsService && !car.inPit && toEntry < 260) {
+      if (!car.pitRequest) input.pitToggle = true;
+      // Only change lanes to get to the outer lane; stay there once in it.
+      input.laneChangeHeld = car.lane !== track.roadEdgeLane;
     }
     return input;
   }

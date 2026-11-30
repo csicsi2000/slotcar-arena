@@ -21,6 +21,8 @@ export class GameRenderer {
   private safetyCar = CarRenderer.createSafetyCar();
   private smooth = new Map<number, CarVisual>();
   private time = 0;
+  private scPrev = { s: 0, lat: 0 };
+  private scYaw = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -61,7 +63,7 @@ export class GameRenderer {
     }
     this.trackRenderer = new TrackRenderer(track, track.map.theme);
     this.scene.add(this.trackRenderer.group);
-    this.environment.rebuild(track, track.map.theme);
+    this.environment.rebuild(track, track.map.theme, this.trackRenderer.props);
     this.camera.setTrack(track);
     this.smooth.clear();
   }
@@ -98,6 +100,7 @@ export class GameRenderer {
         ...v,
         s: predicted + track.signedDistance(predicted, v.s) * alpha,
         lateral: prev.lateral + (v.lateral - prev.lateral) * alpha,
+        yawOffset: prev.yawOffset + wrapAngle(v.yawOffset - prev.yawOffset) * alpha,
         speed: prev.speed + (v.speed - prev.speed) * alpha,
         worldAngle: prev.worldAngle + wrapAngle(v.worldAngle - prev.worldAngle) * alpha,
         world: {
@@ -113,13 +116,24 @@ export class GameRenderer {
 
   private updateSafetyCar(safety: SafetyCarState): void {
     const group = this.safetyCar.group;
-    group.visible = safety.active;
-    if (!safety.active || !this.track) return;
+    // The safety car is always visible: parked in its own lane, or out on track.
+    group.visible = !!this.track && (safety.enabled ?? true);
+    if (!this.track || !group.visible) return;
     const sample = this.track.sampleAt(safety.s);
-    const p = this.track.pointAt(safety.s, this.track.laneOffset(0));
+    const lateral = Number.isFinite(safety.lateral) ? safety.lateral : this.track.laneOffset(0);
+    const p = this.track.pointAt(safety.s, lateral);
+    // Yaw follows the branch slope while it merges out of / into its lane.
+    const ds = this.track.signedDistance(this.scPrev.s, safety.s);
+    if (ds > 0.02) {
+      const target = -Math.atan((lateral - this.scPrev.lat) / ds);
+      this.scYaw += (target - this.scYaw) * 0.35;
+    } else if (safety.phase === 'parked') {
+      this.scYaw = 0;
+    }
+    this.scPrev = { s: safety.s, lat: lateral };
     group.position.set(p.x, sample.y + 0.08, p.z);
-    group.rotation.y = -this.track.headingAt(safety.s);
-    this.safetyCar.beacon.visible = Math.sin(this.time * 12) > 0;
+    group.rotation.y = -(this.track.headingAt(safety.s) + this.scYaw);
+    this.safetyCar.beacon.visible = safety.phase !== 'parked' && Math.sin(this.time * 12) > 0;
   }
 
   render(): void {

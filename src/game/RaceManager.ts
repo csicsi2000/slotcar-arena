@@ -2,8 +2,12 @@ import type {
   CarInput, CarState, CarVisual, GameEvent, RaceSnapshot, ResultRow,
   SessionState, SessionType, SafetyCarState,
 } from '../core/types';
-import { emptyInput, formatTime } from '../core/types';
-import type { TrackModel } from '../track/TrackModel';
+import { emptyInput, formatTime, wrapAngle } from '../core/types';
+
+/** Safety-car pace while leading the field, and its faster run in/out. */
+const SAFETY_PACE = 26;
+const SAFETY_RUN = 38;
+import { branchProfile, PIT_BRANCH_LENGTH, type TrackModel } from '../track/TrackModel';
 import {
   createCar, nearestTrackPosition, penaltyTime, recoverDeslotted, resolveCarContacts, stepCar,
   type PhysicsContext,
@@ -13,7 +17,8 @@ import type { Vec2 } from '../core/types';
 const SESSION_CONFIG: Record<SessionType, { timeLimit: number; laps: number }> = {
   practice: { timeLimit: 75, laps: 0 },
   qualifying: { timeLimit: 100, laps: 0 },
-  race: { timeLimit: 0, laps: 3 },
+  // Long enough that fuel and tyre wear force at least one pit stop.
+  race: { timeLimit: 0, laps: 8 },
 };
 
 /** Authoritative race simulation. The host always owns one of these. */
@@ -30,6 +35,8 @@ export class RaceManager {
   private recentDeslots: number[] = [];
   /** Wall-clock time of the last safety-car deployment, for the re-deploy cooldown. */
   private lastSafetyDeployAt = -Infinity;
+  /** The safety car is optional; automatic reslotting is penalty enough. */
+  safetyCarEnabled = false;
 
   constructor(track: TrackModel) {
     this.track = track;
@@ -43,10 +50,24 @@ export class RaceManager {
       results: [],
       startTime: 0,
     };
-    this.safety = {
-      active: false, s: track.safetySpotS, speed: 19, duration: 16,
-      remaining: 0, reason: '', spotS: track.safetySpotS, deploying: false,
+    this.safety = this.parkedSafetyCar();
+  }
+
+  private parkedSafetyCar(): SafetyCarState {
+    return {
+      active: false, s: this.track.safetySpotS, speed: 0, duration: 16,
+      remaining: 0, reason: '', spotS: this.track.safetySpotS, deploying: false,
+      lateral: this.track.safetyOffset, phase: 'parked', enabled: this.safetyCarEnabled,
     };
+  }
+
+  setSafetyCarEnabled(enabled: boolean): void {
+    this.safetyCarEnabled = enabled;
+    this.safety.enabled = enabled;
+    if (!enabled && this.safety.phase !== 'parked') {
+      this.safety = this.parkedSafetyCar();
+      this.emit('Safety car withdrawn', 'info');
+    }
   }
 
   addCar(id: number, name: string, colorIndex: number): CarState {
@@ -93,10 +114,7 @@ export class RaceManager {
       results: [],
       startTime: 0,
     };
-    this.safety = {
-      active: false, s: this.track.safetySpotS, speed: 19, duration: 16,
-      remaining: 0, reason: '', spotS: this.track.safetySpotS, deploying: false,
-    };
+    this.safety = this.parkedSafetyCar();
     this.recentDeslots = [];
     this.lastSafetyDeployAt = -Infinity;
     this.events = [];
@@ -139,6 +157,11 @@ export class RaceManager {
       car.slide = 0;
       car.deslotTime = 0;
       car.offCount = 0;
+      car.fuel = 1;
+      car.pitRequest = false;
+      car.pitTimer = 0;
+      car.serviced = false;
+      car.fuelWarned = false;
       car.totalTime = 0;
       car.penalties = [];
       car.finished = false;
@@ -160,17 +183,79 @@ export class RaceManager {
   }
 
   triggerSafetyCar(reason = 'Incident on track'): void {
+    if (!this.safetyCarEnabled) return;
     if (this.safety.active || this.session.phase !== 'running') return;
     // Remember the deployment time in simulation time. Scanning `events` for
     // the old deployment message cannot work: events are pruned quickly.
     this.lastSafetyDeployAt = this.time;
+    // A safety car still returning to its lane just turns back out.
+    if (this.safety.phase === 'parked') {
+      this.safety.s = this.track.safetySpotS;
+      this.safety.lateral = this.track.safetyOffset;
+      this.safety.speed = 0;
+      this.safety.phase = 'deploying';
+      this.safety.deploying = true;
+    } else {
+      this.safety.phase = 'pacing';
+    }
     this.safety.active = true;
-    this.safety.deploying = true;
-    this.safety.s = this.track.safetySpotS;
-    this.safety.speed = 18;
     this.safety.remaining = this.safety.duration;
     this.safety.reason = reason;
-    this.emit(`SAFETY CAR DEPLOYED from its bay — ${reason}`, 'warn');
+    this.emit(`SAFETY CAR DEPLOYED from its lane — ${reason}`, 'warn');
+  }
+
+  /** Drive the safety car: out of its own lane, pace the field, then home. */
+  private updateSafetyCar(dt: number): void {
+    const sc = this.safety;
+    const track = this.track;
+    if (sc.phase === 'parked') return;
+    const lane0 = track.laneOffset(0);
+    const target = sc.phase === 'pacing' ? SAFETY_PACE : SAFETY_RUN;
+    sc.speed += Math.sign(target - sc.speed) * Math.min(Math.abs(target - sc.speed), 22 * dt);
+    if (sc.phase === 'returning') {
+      // Pull into the safety lane and stop at the bay.
+      const toSpot = track.forwardDistance(sc.s, track.safetySpotS);
+      if (track.inSafetyLane(sc.s) && toSpot < 40) {
+        sc.speed = Math.min(sc.speed, Math.sqrt(2 * 12 * Math.max(0, toSpot)) + 0.3);
+      }
+    }
+    const prev = sc.s;
+    sc.s = track.wrapS(sc.s + sc.speed * dt);
+
+    if (sc.phase === 'deploying') {
+      sc.lateral = track.inSafetyLane(sc.s) && track.forwardDistance(track.safetySpotS, sc.s) < track.length / 2
+        ? track.safetyLaneLateral(sc.s)
+        : lane0;
+      if (!track.inSafetyLane(sc.s)) {
+        sc.phase = 'pacing';
+        sc.deploying = false;
+        sc.lateral = lane0;
+      }
+    } else if (sc.phase === 'pacing') {
+      sc.lateral = lane0;
+      sc.remaining -= dt;
+      if (sc.remaining <= 0) {
+        sc.active = false;
+        sc.deploying = false;
+        sc.phase = 'returning';
+        this.emit('Safety car in this lap — racing resumes', 'good');
+      }
+    } else if (sc.phase === 'returning') {
+      if (track.inSafetyLane(sc.s)) {
+        const into = track.forwardDistance(track.safetyLaneStartS, sc.s);
+        sc.lateral = into < PIT_BRANCH_LENGTH
+          ? lane0 + (track.safetyOffset - lane0) * branchProfile(into / PIT_BRANCH_LENGTH)
+          : track.safetyOffset;
+        const toSpot = track.forwardDistance(sc.s, track.safetySpotS);
+        const passed = track.forwardDistance(prev, track.safetySpotS) < sc.speed * dt + 1e-6;
+        if (toSpot < 0.5 || passed) {
+          this.safety = this.parkedSafetyCar();
+          this.safety.duration = sc.duration;
+        }
+      } else {
+        sc.lateral = lane0;
+      }
+    }
   }
 
   update(dt: number, inputs: Map<number, CarInput>): void {
@@ -190,19 +275,7 @@ export class RaceManager {
 
     if (running) {
       this.session.clock += dt;
-      if (this.safety.active) {
-        this.safety.s = this.track.wrapS(this.safety.s + this.safety.speed * dt);
-        this.safety.remaining -= dt;
-        if (this.safety.deploying && this.safety.remaining < this.safety.duration - 4) {
-          this.safety.deploying = false;
-        }
-        if (this.safety.remaining <= 0) {
-          this.safety.active = false;
-          this.safety.deploying = false;
-          this.safety.s = this.track.safetySpotS;
-          this.emit('Safety car in — racing resumes', 'good');
-        }
-      }
+      this.updateSafetyCar(dt);
     }
 
     const ctx: PhysicsContext = {
@@ -210,7 +283,7 @@ export class RaceManager {
       cars: this.cars,
       canDrive: running && !this.safety.active ? true : running,
       safetyActive: this.safety.active,
-      safetySpeed: this.safety.speed,
+      safetySpeed: SAFETY_PACE,
       addPenalty: (car, seconds, reason) => this.addPenalty(car, seconds, reason),
       emit: (text, kind) => this.emit(text, kind),
       random: Math.random,
@@ -225,7 +298,7 @@ export class RaceManager {
         this.recentDeslots.push(this.time);
         this.recentDeslots = this.recentDeslots.filter((t) => this.time - t < 6);
         const coolingDown = this.time - this.lastSafetyDeployAt < 24;
-        if (this.session.type === 'race' && !coolingDown && (this.recentDeslots.length >= 1)) {
+        if (this.session.type === 'race' && this.safetyCarEnabled && !coolingDown && (this.recentDeslots.length >= 1)) {
           this.triggerSafetyCar(this.recentDeslots.length >= 2 ? 'Multiple cars off track' : `${car.name} off track`);
         }
       }
@@ -381,6 +454,10 @@ export class RaceManager {
       wear: car.wear,
       slide: car.slide,
       finished: car.finished,
+      fuel: car.fuel,
+      pitRequest: car.pitRequest,
+      pitTimer: car.pitTimer,
+      yawOffset: car.deslotted ? 0 : wrapAngle(car.worldAngle - this.track.headingAt(car.s)),
     };
   }
 

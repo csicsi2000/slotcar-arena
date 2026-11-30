@@ -1,7 +1,30 @@
 import type { ElevationPoint, LaneChangeZone, MapDefinition, Projection, TrackSample, Vec2 } from '../core/types';
 import { lerp, smoothstep, wrapAngle } from '../core/types';
+import { findCrossings, type Crossing } from './Crossings';
 
 const SAMPLES_PER_SEGMENT = 48;
+
+/** Road lane-change branch length in metres (shared by physics and renderer). */
+export const LANE_CHANGE_LENGTH = 9;
+/** Pit-lane and safety-lane entry/exit branch length in metres. */
+export const PIT_BRANCH_LENGTH = 16;
+/** Total length of the dedicated safety-car lane. */
+export const SAFETY_LANE_LENGTH = 62;
+
+/**
+ * Lateral progress (0..1) along a lane-change branch at fraction t of its
+ * length. A smooth S-curve, like the moulded slot of a real lane changer.
+ * The renderer draws exactly this curve, so cars visibly follow the switch.
+ */
+export function branchProfile(t: number): number {
+  return smoothstep(t);
+}
+
+/** Derivative of branchProfile with respect to t. */
+export function branchSlope(t: number): number {
+  const x = Math.max(0, Math.min(1, t));
+  return 6 * x * (1 - x);
+}
 
 /**
  * A closed Catmull-Rom centreline with arc-length lookup, curvature, elevation
@@ -19,6 +42,16 @@ export class TrackModel {
   readonly laneChangeZones: { s: number; dir: -1 | 0 | 1 }[];
   /** The pit ("box") lane is modelled as one extra lane after the road lanes. */
   readonly pitLane: number;
+  /** Where cars stop in the box lane to refuel and change tyres. */
+  readonly pitBoxS: number;
+  /** Lateral offset of the dedicated safety-car lane (inside of the track). */
+  readonly safetyOffset: number;
+  /** Start of the safety-car lane (its entry branch begins here). */
+  readonly safetyLaneStartS: number;
+  /** End of the safety-car lane (its exit branch finishes here). */
+  readonly safetyLaneEndS: number;
+  /** Self-crossings of the centreline (bridges or flat crossings). */
+  readonly crossings: Crossing[];
 
   private elevations: ElevationPoint[];
   private knots: number[] = [];
@@ -28,6 +61,7 @@ export class TrackModel {
     this.laneWidth = map.width / map.laneCount;
     this.pitLane = map.laneCount;
     this.pitOffset = map.width / 2 + 2.4;
+    this.safetyOffset = -(map.width / 2 + 2.4);
     this.buildKnots();
     this.elevations = [...(map.elevations ?? [])].sort((a, b) => a.at - b.at);
     this.buildSamples();
@@ -39,13 +73,57 @@ export class TrackModel {
     // Elevation needs `length`, which is only known after sampling; fill it in
     // now so samples[].y is correct (sampleAt also recomputes it on demand).
     for (const sample of this.samples) sample.y = this.heightAtS(sample.s);
+    this.crossings = findCrossings(this);
     // Map file positions are lap fractions; everything downstream uses metres.
     this.laneChangeZones = (map.laneChanges ?? [])
       .map((z) => ({ s: this.wrapS(z.at * this.length), dir: z.dir }))
       .sort((a, b) => a.s - b.s);
     this.pitEntryS = map.pit.start * this.length;
     this.pitExitS = map.pit.end * this.length;
-    this.safetySpotS = (map.safetySpot ?? map.pit.start + 0.01) * this.length;
+    const pitLength = this.forwardDistance(this.pitEntryS, this.pitExitS);
+    this.pitBoxS = this.wrapS(this.pitEntryS + PIT_BRANCH_LENGTH + (pitLength - PIT_BRANCH_LENGTH) * 0.5);
+    // The safety car parks in its own lane on the inside of the track, a
+    // little after its entry branch; the lane is long enough to accelerate.
+    const spot = (map.safetySpot ?? map.pit.start + 0.01) * this.length;
+    this.safetyLaneStartS = this.wrapS(spot - PIT_BRANCH_LENGTH - 6);
+    this.safetyLaneEndS = this.wrapS(this.safetyLaneStartS + SAFETY_LANE_LENGTH);
+    this.safetySpotS = this.wrapS(this.safetyLaneStartS + PIT_BRANCH_LENGTH + 6);
+  }
+
+  /** True near a crossing where both passes are at table level. */
+  nearFlatCrossing(s: number, margin = 6): boolean {
+    const reach = this.map.width / 2 + 2 + margin;
+    for (const c of this.crossings) {
+      if (Math.abs(this.heightAtS(c.sA) - this.heightAtS(c.sB)) > 0.6) continue;
+      const along = reach / Math.max(0.35, Math.sin(c.angle));
+      if (Math.abs(this.signedDistance(s, c.sA)) < along || Math.abs(this.signedDistance(s, c.sB)) < along) return true;
+    }
+    return false;
+  }
+
+  /** Branch length used when moving between two lanes. */
+  branchLength(from: number, to: number): number {
+    return this.isPitLane(from) || this.isPitLane(to) ? PIT_BRANCH_LENGTH : LANE_CHANGE_LENGTH;
+  }
+
+  /** True inside the safety-car lane section (where its lane exists). */
+  inSafetyLane(s: number): boolean {
+    return this.forwardDistance(this.safetyLaneStartS, s) <= SAFETY_LANE_LENGTH;
+  }
+
+  /** Lateral position of the safety-car lane groove at s (with its branches). */
+  safetyLaneLateral(s: number): number {
+    const into = this.forwardDistance(this.safetyLaneStartS, s);
+    const lane0 = this.laneOffset(0);
+    if (into > SAFETY_LANE_LENGTH) return lane0;
+    if (into < PIT_BRANCH_LENGTH) {
+      return lane0 + (this.safetyOffset - lane0) * branchProfile(into / PIT_BRANCH_LENGTH);
+    }
+    const left = SAFETY_LANE_LENGTH - into;
+    if (left < PIT_BRANCH_LENGTH) {
+      return lane0 + (this.safetyOffset - lane0) * branchProfile(left / PIT_BRANCH_LENGTH);
+    }
+    return this.safetyOffset;
   }
 
   /**

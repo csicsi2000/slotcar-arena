@@ -10,6 +10,8 @@ interface CarObject {
   wheels: THREE.Mesh[];
   brakeGlows: THREE.Mesh[];
   sparks: THREE.Mesh[];
+  label: THREE.Sprite;
+  labelKey: string;
   disposables: { dispose(): void }[];
 }
 
@@ -43,6 +45,40 @@ function numberTexture(n: number, accentHex: number): THREE.CanvasTexture {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(String(n + 1), 62, 68);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Name tag drawn above each car so racers can tell who is who. */
+function nameTexture(name: string, accentHex: number, local: boolean): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 112;
+  const ctx = canvas.getContext('2d')!;
+  ctx.font = 'bold 56px Rajdhani, Inter, sans-serif';
+  const text = name.length > 16 ? `${name.slice(0, 15)}…` : name;
+  const width = Math.min(500, ctx.measureText(text).width + 64);
+  const x0 = (512 - width) / 2;
+  ctx.fillStyle = local ? 'rgba(10,40,52,0.88)' : 'rgba(10,13,20,0.82)';
+  ctx.beginPath();
+  ctx.roundRect(x0, 14, width, 84, 20);
+  ctx.fill();
+  ctx.fillStyle = '#' + accentHex.toString(16).padStart(6, '0');
+  ctx.beginPath();
+  ctx.roundRect(x0, 14, 18, 84, [20, 0, 0, 20]);
+  ctx.fill();
+  if (local) {
+    ctx.strokeStyle = '#2ee6ff';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.roundRect(x0 + 2.5, 16.5, width - 5, 79, 18);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#f4f7fc';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, 256 + 9, 58, width - 40);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -432,8 +468,17 @@ export class CarRenderer {
     group.add(alert);
     disposables.push(alertGeo, alertMat);
 
+    // Screen-space name tag (constant size at any zoom), filled in by sync().
+    const labelMat = new THREE.SpriteMaterial({ transparent: true, depthTest: false, sizeAttenuation: false });
+    const label = new THREE.Sprite(labelMat);
+    label.center.set(0.5, 0);
+    label.position.set(0, 1.9, 0);
+    label.renderOrder = 10;
+    group.add(label);
+    disposables.push(labelMat);
+
     group.scale.setScalar(CAR_SCALE);
-    return { group, ring, alert, wheels, brakeGlows, sparks, disposables };
+    return { group, ring, alert, wheels, brakeGlows, sparks, label, labelKey: '', disposables };
   }
 
   /** A detailed yellow safety car with lightbar and roof beacons. */
@@ -497,6 +542,7 @@ export class CarRenderer {
     const ids = new Set(visuals.map((v) => v.id));
     for (const [id, obj] of this.cars) {
       if (!ids.has(id)) {
+        obj.label.material.map?.dispose();
         obj.group.removeFromParent();
         obj.disposables.forEach((d) => d.dispose());
         this.cars.delete(id);
@@ -514,7 +560,8 @@ export class CarRenderer {
       const pos: Vec2 = visual.deslotted
         ? visual.world
         : track.pointAt(visual.s, visual.lateral);
-      const angle = visual.deslotted ? visual.worldAngle : track.headingAt(visual.s);
+      // On a lane-change branch the car yaws to follow the moulded slot.
+      const angle = visual.deslotted ? visual.worldAngle : track.headingAt(visual.s) + (visual.yawOffset ?? 0);
       const y = sample ? sample.y : 0.1;
       obj.group.position.set(pos.x, y + 0.08, pos.z);
 
@@ -526,6 +573,18 @@ export class CarRenderer {
       obj.group.rotation.z = visual.deslotted ? Math.sin(time * 6) * 0.1 : visual.slide * 0.07;
 
       obj.ring.visible = visual.id === localId;
+
+      const key = `${visual.name}|${visual.id === localId}`;
+      if (key !== obj.labelKey) {
+        const mat = obj.label.material;
+        mat.map?.dispose();
+        mat.map = nameTexture(visual.name, CAR_COLORS[visual.colorIndex % CAR_COLORS.length], visual.id === localId);
+        mat.needsUpdate = true;
+        obj.labelKey = key;
+      }
+      // sizeAttenuation=false: scale is in screen units, so tags stay readable
+      // but small at every zoom level (the group scale also applies).
+      obj.label.scale.set(0.016 * (512 / 112), 0.016, 1);
       obj.alert.visible = visual.deslotted;
       if (obj.alert.visible) obj.alert.position.y = 2.3 + Math.sin(time * 5) * 0.18;
 
@@ -549,6 +608,7 @@ export class CarRenderer {
   dispose(): void {
     for (const obj of this.cars.values()) {
       obj.group.removeFromParent();
+      obj.label.material.map?.dispose();
       obj.disposables.forEach((d) => d.dispose());
     }
     this.cars.clear();

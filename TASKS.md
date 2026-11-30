@@ -1,0 +1,34 @@
+# Task list
+
+Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
+
+## Physics & handling
+
+- [x] Raise the deslotting limit further so there is more tolerance before a car comes off the slot.
+- [x] Make deslotting physics look realistic — especially which direction the car flies out.
+- [x] Make the car decelerate faster when no power is detected, like a real slot car.
+- [x] Automatically reslot the player's car after it falls out (instead of requiring manual recovery).
+- [x] Overall: give the game the feel of real slot-car racing.
+
+## Lane switching
+
+- [x] Make the lane-switching graphics less barebone: more natural and smoother.
+- [x] When a car uses a lane switcher, make it visibly follow the switch itself, not drift off at a separate, longer random angle.
+- [x] Polish the lane-switching lines so they are not just slapped-on lines — use real Carrera Digital tracks as a visual reference.
+
+## Pit lane & safety car
+
+- [x] Fix the pit lane entry and exit so they follow a proper painted line.
+- [x] Give the pit lane real functionality: tyre-wear and fuel simulation that forces players to pit during a run.
+- [x] Add a dedicated safety-car pit lane that the player cannot enter; the safety car should deploy from it and be faster.
+- [x] Make the safety car an optional feature — automatic reslotting is already enough of a penalty for a deslotting player.
+
+## Tracks
+
+- [x] Create more interesting circuits instead of just ovals — use real F1 tracks as references.
+- [x] Have the track editor automatically generate bridges where track parts overlap; allow setting each crossing as a bridge or a flat crossing.
+- [x] Fix track generation so props do not clip into each other.
+
+## Multiplayer
+
+- [x] Show each player's name on their car so players can tell who they are racing against.

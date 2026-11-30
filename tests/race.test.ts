@@ -67,6 +67,7 @@ describe('RaceManager', () => {
     const track = makeTrack();
     const race = new RaceManager(track);
     const car = race.addCar(0, 'P1', 0);
+    race.setSafetyCarEnabled(true);
     race.startSession('race');
     race.update(4, new Map());
 
@@ -171,7 +172,63 @@ describe('RaceManager', () => {
       race.update(0.02, new Map([[100, input]]));
     }
     expect(aiCar.deslotted).toBe(false);
-    expect(aiCar.penalties.length).toBeGreaterThan(0);
+    expect(aiCar.lateral).toBeCloseTo(track.laneOffset(aiCar.lane), 6);
+  });
+
+  it('never deploys the safety car while it is disabled', () => {
+    const track = makeTrack();
+    const race = new RaceManager(track);
+    race.addCar(0, 'P1', 0);
+    race.startSession('race');
+    race.update(4, new Map());
+    race.triggerSafetyCar('test');
+    expect(race.safety.active).toBe(false);
+    expect(race.safety.phase).toBe('parked');
+  });
+
+  it('deploys the safety car out of its own lane and parks it again', () => {
+    const track = makeTrack();
+    const race = new RaceManager(track);
+    race.addCar(0, 'P1', 0);
+    race.setSafetyCarEnabled(true);
+    race.startSession('race');
+    race.update(4, new Map());
+    race.triggerSafetyCar('test');
+    expect(race.safety.active).toBe(true);
+    expect(race.safety.lateral).toBeCloseTo(track.safetyOffset, 6);
+    let joined = false;
+    let parked = false;
+    for (let i = 0; i < 6000 && !parked; i++) {
+      race.update(0.02, new Map());
+      if (race.safety.phase === 'pacing') {
+        joined = true;
+        expect(race.safety.lateral).toBeCloseTo(track.laneOffset(0), 6);
+      }
+      parked = joined && race.safety.phase === 'parked';
+    }
+    expect(joined).toBe(true);
+    expect(parked).toBe(true);
+    expect(race.safety.s).toBeCloseTo(track.safetySpotS, 3);
+  });
+
+  it('runs a full race where AI cars pit for fuel and tyres', () => {
+    disableDeslots();
+    const track = makeTrack();
+    const race = new RaceManager(track);
+    for (let id = 0; id < 2; id++) race.addCar(100 + id, `AI ${id}`, id);
+    const drivers = race.cars.map((c) => new AIDriver(c.id, 'hard'));
+    race.startSession('race');
+    race.update(4, new Map());
+    let serviced = false;
+    for (let frame = 0; frame < 60 * 400 && race.session.phase === 'running'; frame++) {
+      const inputs = new Map();
+      race.cars.forEach((car, i) => inputs.set(car.id, drivers[i].update(car, track, race.cars, 1 / 60)));
+      race.update(1 / 60, inputs);
+      if (race.cars.some((c) => c.pitTimer > 0)) serviced = true;
+      for (const car of race.cars) expect(car.fuel).toBeGreaterThan(0);
+    }
+    expect(serviced).toBe(true);
+    expect(race.session.phase).toBe('finished');
   });
 
   it('adds penalties and keeps positions in order', () => {

@@ -44,7 +44,12 @@ export interface MapDefinition {
   laneChanges?: LaneChangeZone[];
   /** Fraction of the lap where the safety car waits in its bay. */
   safetySpot?: number;
+  /** Editor-managed: one entry per self-crossing of the centreline, ordered by
+   * the arc length of its first pass. 'bridge' raises one pass over the other. */
+  crossings?: CrossingMode[];
 }
+
+export type CrossingMode = 'bridge' | 'flat';
 
 export interface TrackSample {
   pos: Vec2;
@@ -146,6 +151,16 @@ export interface CarState {
   deslotTime: number;
   /** Count of deslots, used by the safety-car director. */
   offCount: number;
+  /** 0..1 fuel left in the tank. An empty tank limits power. */
+  fuel: number;
+  /** Armed by the pit button: the car turns into the box lane at the pit entry. */
+  pitRequest: boolean;
+  /** Seconds of pit service left while stationary in the box. */
+  pitTimer: number;
+  /** Set once the car has been serviced on this visit to the box lane. */
+  serviced: boolean;
+  /** Warning flags so low-fuel / worn-tyre messages are sent only once per stint. */
+  fuelWarned: boolean;
 }
 
 export interface CarVisual {
@@ -169,6 +184,12 @@ export interface CarVisual {
   wear: number;
   slide: number;
   finished: boolean;
+  fuel: number;
+  pitRequest: boolean;
+  /** Seconds left of an ongoing pit stop (0 when not stopped in the box). */
+  pitTimer: number;
+  /** Yaw relative to the track tangent (lane changes), in radians. */
+  yawOffset: number;
 }
 
 export type SessionType = 'practice' | 'qualifying' | 'race';
@@ -211,6 +232,12 @@ export interface SafetyCarState {
   spotS: number;
   /** True while driving from its bay to join the track. */
   deploying: boolean;
+  /** Lateral offset of the safety car (its own lane while in the bay). */
+  lateral: number;
+  /** parked in its lane, deploying out of it, pacing the field or returning. */
+  phase: 'parked' | 'deploying' | 'pacing' | 'returning';
+  /** Whether the race director may deploy the safety car at all. */
+  enabled: boolean;
 }
 
 export interface GameEvent {

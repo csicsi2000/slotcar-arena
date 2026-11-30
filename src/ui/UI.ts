@@ -16,6 +16,7 @@ export interface MenuData {
   aiCount: number;
   difficulty: string;
   soundEnabled: boolean;
+  safetyCarEnabled: boolean;
 }
 
 export interface HUDData {
@@ -36,6 +37,9 @@ export interface HUDData {
   deslotted: boolean;
   penalties: number;
   wear: number;
+  fuel: number;
+  pitRequest: boolean;
+  pitTimer: number;
   localName: string;
   isHost: boolean;
   soundEnabled: boolean;
@@ -190,6 +194,9 @@ export class UI {
         <div class="row"><span>Position</span><b id="hud-pos">P1</b></div>
         <div class="row"><span>Lane</span><b id="hud-lane">1</b></div>
         <div class="row"><span>Tyres</span><b id="hud-tyres">100%</b></div>
+        <div class="row"><span>Fuel</span><b id="hud-fuel">100%</b></div>
+        <div class="fuel-bar"><div id="hud-fuel-bar"></div></div>
+        <div class="pit-status" id="hud-pit"></div>
         <div class="row"><span>Next change</span><b id="hud-next-change">—</b></div>
         <div class="corner-warn" id="hud-corner"></div>
         <div class="deslot-warn" id="hud-deslot"></div>
@@ -440,6 +447,7 @@ export class UI {
             <option value="hard" ${data.difficulty === 'hard' ? 'selected' : ''}>Hard</option>
           </select>
           <button class="btn small" data-menu="sound">${data.soundEnabled ? 'Sound: On' : 'Sound: Off'}</button>
+          <button class="btn small" data-menu="toggle-safety" title="With the safety car off, a deslotted car is simply reslotted by the marshal">${data.safetyCarEnabled ? 'Safety car: On' : 'Safety car: Off'}</button>
         </div>
         <div class="menu-section-title">Select circuit</div>
         <div class="map-grid">${cards}</div>
@@ -516,6 +524,21 @@ export class UI {
     const tyresEl = $('hud-tyres');
     tyresEl.textContent = `${tyreHealth}%`;
     tyresEl.style.color = tyreHealth < 35 ? 'var(--red)' : tyreHealth < 65 ? 'var(--amber)' : 'var(--green)';
+    const fuel = Math.round(Math.max(0, data.fuel) * 100);
+    const fuelEl = $('hud-fuel');
+    fuelEl.textContent = fuel <= 0 ? 'EMPTY' : `${fuel}%`;
+    const fuelColor = fuel < 22 ? 'var(--red)' : fuel < 45 ? 'var(--amber)' : 'var(--green)';
+    fuelEl.style.color = fuelColor;
+    const fuelBar = $('hud-fuel-bar');
+    fuelBar.style.width = `${fuel}%`;
+    fuelBar.style.background = fuelColor;
+    const pit = $('hud-pit');
+    pit.textContent = data.pitTimer > 0
+      ? `PIT STOP — ${data.pitTimer.toFixed(1)}s`
+      : data.pitRequest ? 'BOX THIS LAP — stay in the outer lane'
+        : data.inPit ? 'BOX LANE — speed limited'
+          : fuel < 22 || tyreHealth < 35 ? 'BOX, BOX — press P / B / BOX' : '';
+    pit.classList.toggle('urgent', !data.pitRequest && !data.inPit && (fuel < 22 || tyreHealth < 35));
     $('hud-net').textContent = data.netStatus;
 
     const corner = $('hud-corner');
@@ -526,7 +549,7 @@ export class UI {
 
     const deslot = $('hud-deslot');
     deslot.textContent = data.deslotted
-      ? 'DESLOTTED — tap RESLOT (R) or drag back onto the track.'
+      ? 'DESLOTTED — the marshal reslots you (or press R).'
       : data.penalties > 0 ? `Penalties +${data.penalties.toFixed(0)}s` : '';
 
     const next = $('hud-next-change');
@@ -553,6 +576,10 @@ export class UI {
     if (pad) pad.textContent = data.gamepadConnected ? '🎮 Controller connected' : '⌨ Keyboard + mouse';
     const soundBtn = this.hud.querySelector<HTMLButtonElement>('[data-hud="sound"]');
     if (soundBtn) soundBtn.textContent = data.soundEnabled ? 'Sound: On' : 'Sound: Off';
+
+    this.hud.querySelectorAll<HTMLButtonElement>('[data-hud="safety"]').forEach((btn) => {
+      btn.style.display = data.safety.enabled ? '' : 'none';
+    });
 
     $('hud-standings').innerHTML = data.standings.map((s) => `
       <div class="stand-row ${s.prefix === 'me' ? 'me' : ''}">

@@ -61,6 +61,7 @@ export class Game {
   private remoteInputs = new Map<number, CarInput>();
   private aiDrivers = new Map<number, AIDriver>();
   private aiCount = 2;
+  private safetyCarEnabled = localStorage.getItem('slotcar.safetycar') === 'on';
   private difficulty: Difficulty = 'medium';
   private sound = new SoundManager();
   private lastCountdownBeep = -1;
@@ -86,6 +87,7 @@ export class Game {
 
   private createAuthority(): void {
     this.race = new RaceManager(this.track);
+    this.race.setSafetyCarEnabled(this.safetyCarEnabled);
     this.race.addCar(0, this.playerName, 0);
     for (const [peerId, carId] of this.peerCars) {
       this.race.addCar(carId, this.peerNames.get(peerId) ?? `Player ${carId}`, carId % CAR_COLORS.length);
@@ -128,6 +130,7 @@ export class Game {
       aiCount: this.aiCount,
       difficulty: this.difficulty,
       soundEnabled: this.sound.enabled,
+      safetyCarEnabled: this.safetyCarEnabled,
     };
   }
 
@@ -326,6 +329,9 @@ export class Game {
       deslotted: local?.deslotted ?? false,
       penalties: local?.penalties ?? 0,
       wear: local?.wear ?? 0,
+      fuel: local?.fuel ?? 1,
+      pitRequest: local?.pitRequest ?? false,
+      pitTimer: local?.pitTimer ?? 0,
       localName: this.playerName,
       isHost: this.role === 'host',
       soundEnabled: this.sound.enabled,
@@ -682,6 +688,7 @@ export class Game {
         return;
       case 'safety':
         if (this.role === 'guest') { this.ui.toast('Only the host can deploy the safety car', 'warn'); return; }
+        if (!this.safetyCarEnabled) { this.ui.toast('Enable the safety car in the menu first', 'warn'); return; }
         this.race?.triggerSafetyCar('Manual deployment');
         return;
       case 'camera':
@@ -695,6 +702,13 @@ export class Game {
         return;
       case 'reslot':
         this.reslot();
+        return;
+      case 'toggle-safety':
+        if (this.role === 'guest') { this.ui.toast('The host decides on the safety car', 'warn'); return; }
+        this.safetyCarEnabled = !this.safetyCarEnabled;
+        localStorage.setItem('slotcar.safetycar', this.safetyCarEnabled ? 'on' : 'off');
+        this.race?.setSafetyCarEnabled(this.safetyCarEnabled);
+        this.refreshMenu();
         return;
       case 'sound':
         this.sound.unlock();

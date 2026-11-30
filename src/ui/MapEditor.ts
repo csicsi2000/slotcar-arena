@@ -1,4 +1,5 @@
-import type { MapDefinition, Theme, Vec2 } from '../core/types';
+import type { CrossingMode, MapDefinition, Theme, Vec2 } from '../core/types';
+import { planBridges } from '../track/Crossings';
 import { uid } from '../core/types';
 import { validateMap } from '../track/MapFormat';
 import { TrackModel } from '../track/TrackModel';
@@ -26,6 +27,11 @@ export class MapEditor {
   private status: HTMLElement;
   private scale = 1;
   private offset: Vec2 = { x: 0, z: 0 };
+  /** Generate bridges at crossings automatically (new and editor-made maps). */
+  private autoBridges: boolean;
+  private bridgeHeight = 5;
+  private crossingList: HTMLElement;
+  private crossingKey = '';
 
   constructor(root: HTMLElement, source: MapDefinition | undefined, callbacks: EditorCallbacks) {
     this.callbacks = callbacks;
@@ -66,12 +72,13 @@ export class MapEditor {
             <input id="ed-pit0" type="range" min="0" max="80" step="1" value="${Math.round(this.map.pit.start * 100)}" /></label>
           <label>Pit end <span class="value" id="ed-pit1-v">${Math.round(this.map.pit.end * 100)}%</span>
             <input id="ed-pit1" type="range" min="5" max="95" step="1" value="${Math.round(this.map.pit.end * 100)}" /></label>
-          <label style="display:flex;gap:8px;align-items:center"><input id="ed-bridge" type="checkbox" style="width:auto;margin:0" /> Elevated bridge section</label>
+          <label style="display:flex;gap:8px;align-items:center"><input id="ed-bridge" type="checkbox" style="width:auto;margin:0" /> Auto bridges where the track crosses itself</label>
           <label>Bridge height <span class="value" id="ed-bridge-h-v">5 m</span>
-            <input id="ed-bridge-h" type="range" min="2" max="10" step="0.5" value="5" /></label>
+            <input id="ed-bridge-h" type="range" min="3" max="10" step="0.5" value="5" /></label>
+          <div class="crossing-list" id="ed-crossings"></div>
           <label>Lane-change points <span class="value" id="ed-lc-v">6</span>
             <input id="ed-lc" type="range" min="0" max="12" step="1" value="6" /></label>
-          <p class="hint">The pit lane runs along the outside of the track between these two points of the lap. Lane-change points alternate between two-way and one-way.</p>
+          <p class="hint">The pit lane runs along the outside of the track between these two points of the lap. Lane-change points alternate between two-way and one-way. Wherever the track crosses itself, choose a bridge (one pass is lifted over the other) or a flat crossing.</p>
           <div class="editor-actions">
             <button class="btn primary" data-act="save">Save to library</button>
             <button class="btn" data-act="test">Race this track</button>
@@ -87,14 +94,20 @@ export class MapEditor {
     this.canvas = this.root.querySelector('#ed-canvas') as HTMLCanvasElement;
     this.ctx = this.canvas.getContext('2d')!;
     this.status = this.root.querySelector('#ed-status') as HTMLElement;
+    this.crossingList = this.root.querySelector('#ed-crossings') as HTMLElement;
+    // Older maps with a hand-made elevation profile keep it until the author
+    // opts into automatic bridges.
+    this.autoBridges = this.map.crossings !== undefined || !(this.map.elevations?.length);
     (this.root.querySelector('#ed-theme') as HTMLSelectElement).value = this.map.theme;
     (this.root.querySelector('#ed-lanes') as HTMLSelectElement).value = String(this.map.laneCount);
     const bridge = this.root.querySelector('#ed-bridge') as HTMLInputElement;
     const bridgeH = this.root.querySelector('#ed-bridge-h') as HTMLInputElement;
     const lc = this.root.querySelector('#ed-lc') as HTMLInputElement;
-    bridge.checked = (this.map.elevations?.length ?? 0) > 0;
+    bridge.checked = this.autoBridges;
     const heights = (this.map.elevations ?? []).map((e) => e.height);
-    bridgeH.value = String(Math.max(2, ...heights));
+    this.bridgeHeight = Math.max(3, Math.min(10, Math.max(5, ...heights.filter((h) => h > 0.6))));
+    if (!heights.some((h) => h > 0.6)) this.bridgeHeight = 5;
+    bridgeH.value = String(this.bridgeHeight);
     (this.root.querySelector('#ed-bridge-h-v') as HTMLElement).textContent = `${bridgeH.value} m`;
     lc.value = String(this.map.laneChanges?.length ?? 6);
     (this.root.querySelector('#ed-lc-v') as HTMLElement).textContent = lc.value;
@@ -139,15 +152,10 @@ export class MapEditor {
     const bridgeH = this.root.querySelector('#ed-bridge-h') as HTMLInputElement;
     const lc = this.root.querySelector('#ed-lc') as HTMLInputElement;
     const updateElevation = () => {
-      if (!bridge.checked) {
-        this.map.elevations = [];
-      } else {
-        const h = Number(bridgeH.value);
-        this.map.elevations = [
-          { at: 0, height: 0 }, { at: 0.30, height: 0 }, { at: 0.38, height: h },
-          { at: 0.50, height: h }, { at: 0.58, height: 0 },
-        ];
-      }
+      this.autoBridges = bridge.checked;
+      this.bridgeHeight = Number(bridgeH.value);
+      if (!this.autoBridges) delete this.map.crossings;
+      this.crossingKey = '';
       this.draw();
     };
     bridge.onchange = updateElevation;
@@ -343,10 +351,12 @@ export class MapEditor {
     if (pts.length >= 4) {
       try {
         model = new TrackModel(this.map);
+        model = this.applyBridges(model);
       } catch {
         model = null;
       }
     }
+    if (!model) this.renderCrossingList([], []);
 
     if (model) {
       // Draw pit lane zone along the outside edge
@@ -424,6 +434,24 @@ export class MapEditor {
       ctx.strokeStyle = '#4ee36a';
       ctx.stroke();
 
+      // Crossings: bridges in violet, flat crossings in amber.
+      model.crossings.forEach((c, i) => {
+        const p = this.toScreen(c.pos);
+        const mode = this.map.crossings?.[i] ?? 'bridge';
+        const bridged = Math.abs(model!.heightAtS(c.sA) - model!.heightAtS(c.sB)) > 0.6;
+        ctx.beginPath();
+        ctx.arc(p.x, p.z, 9, 0, Math.PI * 2);
+        ctx.fillStyle = bridged ? 'rgba(123,107,255,0.9)' : mode === 'flat' ? 'rgba(255,176,46,0.9)' : 'rgba(255,59,92,0.9)';
+        ctx.fill();
+        ctx.fillStyle = '#0b0e15';
+        ctx.font = 'bold 11px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(i + 1), p.x, p.z + 0.5);
+        ctx.textAlign = 'start';
+        ctx.textBaseline = 'alphabetic';
+      });
+
       // Draw lane-change markers
       for (const zone of model.laneChangeZones) {
         const p = this.toScreen(model.pointAt(zone.s, 0));
@@ -461,6 +489,51 @@ export class MapEditor {
     ctx.fillStyle = '#7f8ba3';
     ctx.font = '12px system-ui, sans-serif';
     ctx.fillText(`${pts.length} control points`, 12, 20);
+  }
+
+  /** Regenerate the elevation profile from the crossing choices. */
+  private applyBridges(model: TrackModel): TrackModel {
+    if (!this.autoBridges) {
+      this.renderCrossingList(model.crossings.map(() => 'bridge'), [], false);
+      return model;
+    }
+    const modes: CrossingMode[] = model.crossings.map((_, i) => this.map.crossings?.[i] ?? 'bridge');
+    const plan = planBridges(model, modes, this.bridgeHeight);
+    this.map.crossings = modes;
+    this.map.elevations = plan.elevations;
+    this.renderCrossingList(modes, plan.conflicts);
+    return new TrackModel(this.map);
+  }
+
+  private renderCrossingList(modes: CrossingMode[], conflicts: number[], auto = this.autoBridges): void {
+    const key = `${auto}|${modes.join(',')}|${conflicts.join(',')}`;
+    if (key === this.crossingKey) return;
+    this.crossingKey = key;
+    if (!modes.length) {
+      this.crossingList.innerHTML = '';
+      return;
+    }
+    if (!auto) {
+      this.crossingList.innerHTML = `<p class="hint">${modes.length} crossing(s) — automatic bridges are off, the saved elevation profile is kept.</p>`;
+      return;
+    }
+    this.crossingList.innerHTML = modes.map((mode, i) => `
+      <label class="crossing-row">Crossing ${i + 1}
+        <select data-crossing="${i}">
+          <option value="bridge" ${mode === 'bridge' ? 'selected' : ''}>Bridge</option>
+          <option value="flat" ${mode === 'flat' ? 'selected' : ''}>Flat crossing</option>
+        </select>
+        ${conflicts.includes(i) ? '<span class="hint">Too close to another crossing for a ramp — stays flat</span>' : ''}
+      </label>`).join('');
+    this.crossingList.querySelectorAll<HTMLSelectElement>('[data-crossing]').forEach((select) => {
+      select.onchange = () => {
+        const idx = Number(select.dataset.crossing);
+        const next = [...(this.map.crossings ?? [])];
+        next[idx] = select.value as CrossingMode;
+        this.map.crossings = next;
+        this.draw();
+      };
+    });
   }
 
   destroy(): void {

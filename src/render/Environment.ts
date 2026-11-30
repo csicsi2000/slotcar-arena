@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Theme, Vec2 } from '../core/types';
 import type { TrackModel } from '../track/TrackModel';
+import type { PropSpace } from './PropSpace';
 
 /** Subtle tabletop grid: gives a sense of speed and reads well from above. */
 function tableTexture(theme: Theme): THREE.CanvasTexture {
@@ -62,7 +63,7 @@ export class Environment {
     this.rebuild(track, theme);
   }
 
-  rebuild(track: TrackModel, theme: Theme): void {
+  rebuild(track: TrackModel, theme: Theme, props?: PropSpace): void {
     this.disposeContents();
     this.theme = theme;
     const bounds = track.bounds();
@@ -129,11 +130,11 @@ export class Environment {
 
     this.streetlights = [];
     if (theme !== 'day') {
-      this.buildStreetlights(track, theme);
+      this.buildStreetlights(track, theme, props);
     }
   }
 
-  private buildStreetlights(track: TrackModel, theme: Theme): void {
+  private buildStreetlights(track: TrackModel, theme: Theme, props?: PropSpace): void {
     const spacing = 26;
     const count = Math.min(20, Math.floor(track.length / spacing));
     const poleGeo = new THREE.CylinderGeometry(0.11, 0.17, 6.2, 10);
@@ -150,10 +151,15 @@ export class Environment {
 
     for (let i = 0; i < count; i++) {
       const s = track.wrapS((i / count) * track.length);
-      if (track.inPitZone(s)) continue;
       const y = track.sampleAt(s).y;
+      // Lamps stand on the table, beside the road, clear of every lane and prop.
+      if (y > 0.3) continue;
       const lateral = track.map.width / 2 + 2.8;
       const pos = track.pointAt(s, lateral);
+      if (props) {
+        if (props.blocked(pos, 0.4, 0.3)) continue;
+        props.reserve(pos, 0.5);
+      } else if (track.inPitZone(s)) continue;
       const lampPos = track.pointAt(s, lateral - 1.6);
       this.streetlights.push({ x: lampPos.x, y: y + 5.9, z: lampPos.z });
 
