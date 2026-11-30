@@ -30,6 +30,23 @@ describe('speed tuning', () => {
     }
   });
 
+  it('carries well past the corner target without deslotting', () => {
+    // 1.35x the HUD/AI corner target used to be past the deslot threshold;
+    // the wider grip margin must let the player keep the car in the slot.
+    const track = makeTrack();
+    let bendS = 0;
+    for (const sample of track.samples) {
+      if (Math.abs(sample.curvature) > Math.abs(track.sampleAt(bendS).curvature)) bendS = sample.s;
+    }
+    const car = createCar(0, 'P1', 0, track, bendS, 0);
+    car.speed = track.cornerSpeedLimit(bendS) * 1.35;
+    const ctx = makeCtx(track, [car]);
+    for (let i = 0; i < 20 && !car.deslotted; i++) {
+      stepCar(car, { ...emptyInput() }, 1 / 60, ctx);
+    }
+    expect(car.deslotted).toBe(false);
+  });
+
   it('exceeds the old speed cap on a straight without deslotting', () => {
     const track = makeTrack();
     // s = 60 is mid-straight on the test oval (the old 46 m/s global cap was

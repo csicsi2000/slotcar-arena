@@ -312,7 +312,7 @@ export class TrackModel {
   }
 
   /** Maximum safe speed through the corner at s, in m/s. */
-  cornerSpeedLimit(s: number, grip = 3.6): number {
+  cornerSpeedLimit(s: number, grip = 4.6): number {
     const k = Math.abs(this.curvatureAt(s));
     if (k < 1e-4) return Infinity;
     return Math.sqrt((grip * 9.81) / k);

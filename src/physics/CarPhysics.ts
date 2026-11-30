@@ -28,13 +28,13 @@ export const PHYSICS = {
    * the exception, not the routine. Raising this raises the deslot threshold,
    * letting cars carry more speed through corners. Keep in sync with the
    * default grip in TrackModel.cornerSpeedLimit (HUD warnings and AI targets). */
-  grip: 3.6,
+  grip: 4.6,
   /** Demand/grip ratio above which the car starts to slide. */
-  slideRatio: 0.95,
+  slideRatio: 1.05,
   /** Ratio that throws the car out of the slot immediately. */
-  deslotRatio: 1.75,
+  deslotRatio: 2.15,
   /** Ratio that deslots a car that is already sliding hard. */
-  slideDeslotRatio: 1.3,
+  slideDeslotRatio: 1.6,
   /** Sliding friction (m/s²) of a car skating across the table off the slot. */
   offSlotFriction: 9,
   /** A marshal puts a deslotted car back after this many seconds. */
@@ -449,7 +449,9 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
       if (unsafeChange && impactSpeed > 5) {
         ctx.addPenalty(trailer, 5, 'Unsafe lane change — contact');
         ctx.emit(`${trailer.name} hits ${leader.name} while changing lanes (+5s)`, 'penalty');
-        if (impactSpeed > 34) deslot(leader, ctx, `Knocked off by ${trailer.name}`);
+        // Only a genuinely heavy high-speed hit knocks a car off; ordinary
+        // contact at racing speed should not end a lap.
+        if (impactSpeed > 44) deslot(leader, ctx, `Knocked off by ${trailer.name}`);
       } else if (impactSpeed > 26) {
         ctx.emit(`${trailer.name} bumps ${leader.name}`, 'warn');
       }
