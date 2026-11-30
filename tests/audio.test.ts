@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { skidIntensity } from '../src/audio/SoundManager';
+import { skidIntensity } from '../src/core/types';
 
 describe('tyre-squeal feedback', () => {
   it('stays quiet well below the grip limit and at walking speed', () => {

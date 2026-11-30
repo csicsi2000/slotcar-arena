@@ -40,6 +40,10 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Start the tyre-squeal / drift sound sooner, as the car approaches its grip limit, so players get feedback before deslotting.
 - [x] Make the screech louder and kick in from half the grip budget so "almost too fast" is always audible.
 
+## Visuals
+
+- [x] Proper tyre-smoke effect on screeching and sliding: puffs spawn at the rear wheels in world space, driven by the same strain curve as the squeal, growing into a plume as the car reaches its limit.
+
 ## HUD & camera
 
 - [x] Make fuel and tyres prominent HUD elements with icons, plus a clear on-screen "pit now" alert when they run out.

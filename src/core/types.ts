@@ -303,6 +303,22 @@ export function smoothstep(t: number): number {
   return x * x * (3 - 2 * x);
 }
 
+/**
+ * Normalised tyre-strain feedback, 0..1 — how close the car is to losing
+ * grip. It does not wait for an actual slide: it starts building as soon as
+ * the corner uses ~42% of the available grip, so the driver hears the limit
+ * coming long before the car is in danger. One curve drives both the tyre
+ * squeal and the smoke so the two effects always agree. `gripLoad` is
+ * demand / available grip (1 = the slide threshold).
+ */
+export function skidIntensity(slide: number, gripLoad: number, speed: number): number {
+  if (speed < 5) return 0;
+  const speedFade = clamp(speed / 12, 0, 1);
+  const strain = smoothstep((gripLoad - 0.42) / 0.43);
+  const slip = clamp(slide, 0, 1);
+  return Math.min(1, Math.max(slip, strain * 0.9)) * speedFade;
+}
+
 export function wrapAngle(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;

@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import type { CameraMode, CarVisual, SafetyCarState, Vec2 } from '../core/types';
-import { wrapAngle } from '../core/types';
+import { skidIntensity, wrapAngle } from '../core/types';
 import { TrackModel } from '../track/TrackModel';
 import { CameraController } from './CameraController';
 import { CarRenderer } from './CarRenderer';
 import { Environment } from './Environment';
+import { SmokeSystem } from './SmokeSystem';
 import { TrackRenderer } from './TrackRenderer';
 
 /** Owns the WebGL scene and produces smooth visuals from authoritative state. */
@@ -18,6 +19,9 @@ export class GameRenderer {
   private trackRenderer: TrackRenderer | null = null;
   private environment: Environment;
   private carRenderer = new CarRenderer();
+  private smoke = new SmokeSystem();
+  /** Per-car emission budget so smoke rate is frame-rate independent. */
+  private smokeCarry = new Map<number, number>();
   private safetyCar = CarRenderer.createSafetyCar();
   private smooth = new Map<number, CarVisual>();
   private time = 0;
@@ -38,6 +42,7 @@ export class GameRenderer {
     this.environment = new Environment(this.scene, this.placeholderTrack(), 'day');
     this.scene.add(this.environment.group);
     this.scene.add(this.carRenderer.group);
+    this.scene.add(this.smoke.group);
     this.scene.add(this.safetyCar.group);
     this.resize();
   }
@@ -66,6 +71,7 @@ export class GameRenderer {
     this.environment.rebuild(track, track.map.theme, this.trackRenderer.props);
     this.camera.setTrack(track);
     this.smooth.clear();
+    this.smokeCarry.clear();
   }
 
   update(dt: number, visuals: CarVisual[], localId: number, mode: CameraMode, safety?: SafetyCarState): void {
@@ -73,12 +79,53 @@ export class GameRenderer {
     this.camera.setMode(mode);
     const smoothed = this.smoothVisuals(visuals, dt);
     this.carRenderer.sync(smoothed, localId, this.track!, this.time);
+    this.emitTyreSmoke(smoothed, dt);
+    this.smoke.update(dt);
     if (safety) this.updateSafetyCar(safety);
     const focus = smoothed.find((v) => v.id === localId) ?? smoothed[0];
     this.camera.update(dt, focus);
     if (focus) {
       const pos = focus.deslotted ? focus.world : this.track!.pointAt(focus.s, focus.lateral);
       this.environment.update(pos);
+    }
+  }
+
+  /**
+   * Tyre smoke from the rear wheels, driven by the same strain curve as the
+   * squeal: a haze as the car approaches its grip limit, a proper plume as it
+   * slides. Puffs spawn in world space at the wheel, so they linger behind
+   * the car exactly like real tyre smoke.
+   */
+  private emitTyreSmoke(visuals: CarVisual[], dt: number): void {
+    const track = this.track;
+    if (!track) return;
+    for (const v of visuals) {
+      if (v.deslotted || v.speed < 5) continue;
+      const intensity = skidIntensity(v.slide, v.gripLoad, v.speed);
+      if (intensity <= 0.04) continue;
+      // Budget accumulates per car: at 60 fps a full-intensity car sheds a
+      // puff every ~3 frames, regardless of frame rate.
+      const carry = (this.smokeCarry.get(v.id) ?? 0) + dt * (2 + intensity * 16);
+      if (carry < 1) {
+        this.smokeCarry.set(v.id, carry);
+        continue;
+      }
+      this.smokeCarry.set(v.id, carry % 1);
+      const angle = track.headingAt(v.s) + (v.yawOffset ?? 0);
+      const fx = Math.cos(angle);
+      const fz = Math.sin(angle);
+      const base = track.pointAt(v.s, v.lateral);
+      const y = track.sampleAt(v.s).y + 0.5;
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const sideThrow = 0.4 + Math.random() * 0.8;
+      this.smoke.spawn(
+        base.x - fx * 1.35 - fz * side * 1.0,
+        y,
+        base.z - fz * 1.35 + fx * side * 1.0,
+        -fx * (1.5 + v.speed * 0.06) - fz * side * sideThrow,
+        -fz * (1.5 + v.speed * 0.06) + fx * side * sideThrow,
+        intensity,
+      );
     }
   }
 
@@ -180,6 +227,7 @@ export class GameRenderer {
 
   dispose(): void {
     this.carRenderer.dispose();
+    this.smoke.dispose();
     this.safetyCar.dispose();
     this.trackRenderer?.dispose();
     this.environment.dispose();

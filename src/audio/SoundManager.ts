@@ -1,21 +1,6 @@
 /** Fully synthesised audio — no external sound files or network requests. */
-import { clamp, smoothstep } from '../core/types';
+import { clamp, skidIntensity } from '../core/types';
 import { PHYSICS } from '../physics/CarPhysics';
-
-/**
- * How loud the tyres should squeal, 0..1. The squeal no longer waits for an
- * actual slide: it starts building as soon as the corner uses ~42% of the
- * available grip, so the player hears the car approaching its limit long
- * before it is in danger. `gripLoad` is demand / available grip (1 = the slide
- * threshold).
- */
-export function skidIntensity(slide: number, gripLoad: number, speed: number): number {
-  if (speed < 5) return 0;
-  const speedFade = clamp(speed / 12, 0, 1);
-  const strain = smoothstep((gripLoad - 0.42) / 0.43);
-  const slip = clamp(slide, 0, 1);
-  return Math.min(1, Math.max(slip, strain * 0.9)) * speedFade;
-}
 
 export class SoundManager {
   enabled = true;
