@@ -155,8 +155,9 @@ function flatDecal(
  * branches, pit and safety-lane grooves, painted lines). Offsets are scaled by
  * the curve's slope so the strip keeps its true width where it runs at an
  * angle across the road — branch slots look as wide as the straight ones.
+ * Exported for tests.
  */
-function makeCenterStrip(
+export function makeCenterStrip(
   track: TrackModel,
   startS: number,
   length: number,
@@ -174,10 +175,17 @@ function makeCenterStrip(
   const indices: number[] = [];
   const c = new THREE.Color();
   for (let i = 0; i <= count; i++) {
-    const s = track.wrapS(startS + (i / count) * length);
+    const u = startS + (i / count) * length;
+    const s = track.wrapS(u);
     const sample = track.sampleAt(s);
     const lat = center(s);
-    const slope = (center(track.wrapS(s + 0.05)) - center(track.wrapS(s - 0.05))) / 0.1;
+    // Sample the slope only inside the strip's own range: branch centres
+    // jump straight to the far lane just outside their start, and a sample
+    // straddling that jump scales the width ~30x, spraying a huge stripe
+    // across — and far past — the road at every branch mouth.
+    const aU = Math.max(u - 0.05, startS);
+    const bU = Math.min(u + 0.05, startS + length);
+    const slope = (center(track.wrapS(bU)) - center(track.wrapS(aU))) / (bU - aU || 1e-9);
     const k = Math.sqrt(1 + slope * slope);
     const y = sample.y + yOffset;
     positions.push(
