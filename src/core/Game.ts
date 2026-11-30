@@ -9,7 +9,7 @@ import {
 } from './types';
 import { nearestTrackPosition, PHYSICS } from '../physics/CarPhysics';
 import { GameRenderer } from '../render/GameRenderer';
-import { P2P, type NetMessage } from '../net/P2P';
+import { codeToLink, inviteCodeFromLocation, P2P, type NetMessage } from '../net/P2P';
 import { UI } from '../ui/UI';
 import { AIDriver } from '../game/AIDriver';
 import { SoundManager } from '../audio/SoundManager';
@@ -79,6 +79,10 @@ export class Game {
     this.bindInput();
     window.addEventListener('resize', () => this.renderer.resize());
     this.ui.showMenu(this.menuData());
+    // Opening a shared invite link joins the race by itself: the guest modal
+    // appears with the invite pre-filled and the reply generated automatically.
+    const linkedInvite = inviteCodeFromLocation();
+    if (linkedInvite) this.setupNetwork('guest', linkedInvite);
     if (import.meta.env.DEV) (window as any).__game = this;
     requestAnimationFrame(this.frame);
   }
@@ -519,7 +523,7 @@ export class Game {
 
   // ---------- Network ----------
 
-  private setupNetwork(role: 'host' | 'guest'): void {
+  private setupNetwork(role: 'host' | 'guest', prefillInvite?: string): void {
     this.p2p?.close();
     this.role = role;
     this.peerCars.clear();
@@ -536,7 +540,7 @@ export class Game {
     this.menuOpen = false;
     this.ui.hideMenu();
     this.loadMap(this.map);
-    this.ui.showNetwork(role, [...this.peerNames.values()], P2P.useStun);
+    this.ui.showNetwork(role, [...this.peerNames.values()], P2P.useStun, prefillInvite);
   }
 
   private onPeerConnected(peerId: number): void {
@@ -814,13 +818,17 @@ export class Game {
       case 'set-stun':
         P2P.useStun = !!payload;
         return;
-      case 'host-invite':
-        return this.p2p?.createInvite() ?? '';
+      case 'host-invite': {
+        const code = await this.p2p?.createInvite() ?? '';
+        return code ? codeToLink(code) : '';
+      }
       case 'host-accept':
         await this.p2p?.acceptAnswer(String(payload));
         return;
-      case 'guest-answer':
-        return this.p2p?.answerInvite(String(payload)) ?? '';
+      case 'guest-answer': {
+        const code = await this.p2p?.answerInvite(String(payload)) ?? '';
+        return code ? codeToLink(code) : '';
+      }
       case 'chat':
         this.p2p?.send(null, { type: 'chat', text: String(payload) });
         return;

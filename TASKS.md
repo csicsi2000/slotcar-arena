@@ -45,3 +45,4 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 ## Multiplayer
 
 - [x] Show each player's name on their car so players can tell who they are racing against.
+- [x] Simplify joining: the host shares one link, opening or pasting it joins automatically and the guest's reply link is generated and copied for them.

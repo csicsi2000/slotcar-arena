@@ -33,10 +33,51 @@ interface Peer {
 }
 
 const PREFIX = 'SCA1:';
+/** Marks an invite/reply link: `#sca=<encoded code>` at the end of the game URL. */
+const LINK_MARKER = '#sca=';
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
 ];
+
+/**
+ * Wrap an invite or reply code in a shareable link. The code rides in the URL
+ * fragment, so it never touches a server; chat apps also make links one-tap
+ * openable, which raw base64 blobs are not. `base` defaults to the current page.
+ */
+export function codeToLink(code: string, base = location.origin + location.pathname): string {
+  return `${base}${LINK_MARKER}${encodeURIComponent(code)}`;
+}
+
+/**
+ * Accept a raw code, a full link (`https://…#sca=…`) or a bare fragment and
+ * return the code inside. Anything that is not a link is passed through
+ * untouched so the caller's code validation can produce its own error.
+ */
+export function codeFromText(text: string): string {
+  const trimmed = text.trim();
+  const at = trimmed.lastIndexOf(LINK_MARKER);
+  if (at < 0) return trimmed;
+  // The encoded fragment contains no whitespace, so cut at the first gap to
+  // survive links pasted with surrounding prose or chat quoting.
+  const raw = trimmed.slice(at + LINK_MARKER.length).split(/\s/, 1)[0];
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/** The invite code carried by the URL the page was opened with, or null. */
+export function inviteCodeFromLocation(): string | null {
+  const at = location.hash.lastIndexOf(LINK_MARKER);
+  if (at < 0) return null;
+  const code = codeFromText(location.hash.slice(at));
+  // Consume the link so a refresh or a shared bookmark cannot re-run a stale
+  // invite against a session that no longer exists.
+  history.replaceState(null, '', location.pathname + location.search);
+  return code.startsWith(PREFIX) ? code : null;
+}
 
 function waitForIce(pc: RTCPeerConnection, timeoutMs = 7000): Promise<void> {
   return new Promise((resolve) => {
@@ -63,7 +104,8 @@ function encodeDescription(desc: RTCSessionDescription | RTCSessionDescriptionIn
 }
 
 function decodeDescription(text: string): { desc: RTCSessionDescriptionInit; inviteId?: string } {
-  const trimmed = text.trim();
+  // Pasted text may be a whole link, a bare fragment or the raw code.
+  const trimmed = codeFromText(text);
   if (!trimmed.startsWith(PREFIX)) throw new Error('This is not a SlotCar Arena invite code');
   const json = decodeURIComponent(escape(atob(trimmed.slice(PREFIX.length))));
   const parsed = JSON.parse(json) as { type: string; sdp: string; inviteId?: string };

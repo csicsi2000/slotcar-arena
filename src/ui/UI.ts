@@ -788,13 +788,13 @@ export class UI {
     };
   }
 
-  showNetwork(role: 'host' | 'guest', peers: string[], useStun = true): void {
+  showNetwork(role: 'host' | 'guest', peers: string[], useStun = true, prefillInvite?: string): void {
     this.netPeers = peers.length;
     // A fresh session starts with a fresh log, not messages from an old one.
     this.netLog = '';
     const modal = this.openModal(`
       <div class="modal-head"><h2>${role === 'host' ? 'Host a race' : 'Join a race'}</h2><button class="btn ghost small" data-modal="close">Close</button></div>
-      <p class="hint" style="margin-bottom:8px">Connection is direct peer-to-peer. Copy the code to your friend and paste their reply back. Nothing is stored on a server.</p>
+      <p class="hint" style="margin-bottom:8px">Direct peer-to-peer — share one link and paste one reply back; the game handles the rest. Nothing is stored on a server.</p>
       <label class="hint" style="display:flex;gap:8px;align-items:center;margin-bottom:16px">
         <input type="checkbox" id="net-stun" ${useStun ? 'checked' : ''} /> Use STUN (needed across different networks — turn off for a local network)
       </label>
@@ -802,20 +802,20 @@ export class UI {
         ${role === 'host' ? `
         <div class="net-panel">
           <h3>1 · Invite a player</h3>
-          <button class="btn primary" data-net="invite">Create invite code</button>
-          <textarea id="net-offer" placeholder="Invite code appears here — send it to your friend" readonly></textarea>
-          <button class="btn small" data-net="copy-offer">Copy invite</button>
-          <h3 style="margin-top:18px">2 · Paste their answer</h3>
-          <textarea id="net-answer" placeholder="Paste the answer code here"></textarea>
-          <button class="btn" data-net="accept">Connect player</button>
+          <button class="btn primary" data-net="invite">Create invite link</button>
+          <textarea id="net-offer" placeholder="The invite link appears here, already copied — just send it to your friend" readonly></textarea>
+          <button class="btn small" data-net="copy-offer">Copy link</button>
+          <h3 style="margin-top:18px">2 · Paste their reply</h3>
+          <textarea id="net-answer" placeholder="Paste the reply link your friend sends back — it connects automatically"></textarea>
+          <button class="btn small" data-net="accept">Connect player</button>
         </div>` : `
         <div class="net-panel">
-          <h3>1 · Paste the host's invite</h3>
-          <textarea id="net-offer" placeholder="Paste the invite code from the host"></textarea>
-          <button class="btn primary" data-net="answer">Generate answer code</button>
-          <h3 style="margin-top:18px">2 · Send this back</h3>
-          <textarea id="net-answer" placeholder="Answer code appears here" readonly></textarea>
-          <button class="btn small" data-net="copy-answer">Copy answer</button>
+          <h3>1 · Paste the host's invite link</h3>
+          <textarea id="net-offer" placeholder="Paste the invite link here — the reply is generated automatically">${esc(prefillInvite ?? '')}</textarea>
+          <button class="btn small" data-net="answer">Generate reply link</button>
+          <h3 style="margin-top:18px">2 · Send this back to the host</h3>
+          <textarea id="net-answer" placeholder="The reply link appears here, already copied — send it to the host" readonly></textarea>
+          <button class="btn small" data-net="copy-answer">Copy reply link</button>
         </div>`}
         <div class="net-panel">
           <h3>Session status</h3>
@@ -828,29 +828,88 @@ export class UI {
     (modal.querySelector('#net-stun') as HTMLInputElement).onchange = (e) => {
       this.emit('set-stun', (e.target as HTMLInputElement).checked);
     };
+    const offer = modal.querySelector('#net-offer') as HTMLTextAreaElement | null;
+    const answer = modal.querySelector('#net-answer') as HTMLTextAreaElement | null;
+
+    /** Clipboard writes can fail outside a fresh user gesture; never fatal. */
+    const tryCopy = async (text: string): Promise<boolean> => {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    // Guest: whatever invite text is in the box becomes a reply link.
+    const autoAnswer = async (): Promise<void> => {
+      const inviteText = offer?.value.trim() ?? '';
+      if (!inviteText) throw new Error('Paste the invite link first');
+      const reply = String(await this.emit('guest-answer', inviteText));
+      if (answer) answer.value = reply;
+      const copied = await tryCopy(reply);
+      this.setNetLog(copied
+        ? 'Reply link copied — send it back to the host.'
+        : 'Reply link ready — press "Copy reply link" and send it to the host.');
+    };
+    const showError = (err: unknown): void => {
+      this.setNetLog(`Error: ${(err as Error).message}`, true);
+      this.toast((err as Error).message, 'warn');
+    };
+
+    // A paste is all it takes: the reply is generated / the player connects
+    // without touching another button. The buttons below remain as a fallback
+    // for drag-and-drop or typed input.
+    if (role === 'host') {
+      answer?.addEventListener('paste', () => window.setTimeout(async () => {
+        const text = answer.value.trim();
+        if (!text) return;
+        try {
+          await this.emit('host-accept', text);
+          if (answer) answer.value = '';
+          this.setNetLog('Player connected.');
+        } catch (err) {
+          showError(err);
+        }
+      }, 0));
+    } else {
+      offer?.addEventListener('paste', () => window.setTimeout(async () => {
+        if (!offer.value.trim()) return;
+        try {
+          await autoAnswer();
+        } catch (err) {
+          showError(err);
+        }
+      }, 0));
+      // Arriving via a shared invite link: no paste needed at all.
+      if (prefillInvite) autoAnswer().catch(showError);
+    }
+
     modal.querySelectorAll<HTMLButtonElement>('[data-net]').forEach((b) => {
       b.onclick = async () => {
-        const offer = modal.querySelector('#net-offer') as HTMLTextAreaElement | null;
-        const answer = modal.querySelector('#net-answer') as HTMLTextAreaElement | null;
         try {
           switch (b.dataset.net) {
-            case 'invite':
+            case 'invite': {
               if (offer) offer.value = String(await this.emit('host-invite'));
-              this.setNetLog('Invite ready — send it to a friend.');
+              const copied = offer ? await tryCopy(offer.value) : false;
+              this.setNetLog(copied
+                ? 'Invite link copied — send it to your friend.'
+                : 'Invite link ready — press "Copy link" and send it to your friend.');
               break;
+            }
             case 'copy-offer':
-              if (offer?.value) await navigator.clipboard.writeText(offer.value);
+              if (offer?.value) await tryCopy(offer.value);
               break;
             case 'accept':
               await this.emit('host-accept', answer?.value ?? '');
+              if (answer) answer.value = '';
               this.setNetLog('Player connected.');
               break;
             case 'answer':
-              if (answer) answer.value = String(await this.emit('guest-answer', offer?.value ?? ''));
-              this.setNetLog('Answer ready — paste it back to the host.');
+              await autoAnswer();
               break;
             case 'copy-answer':
-              if (answer?.value) await navigator.clipboard.writeText(answer.value);
+              if (answer?.value) await tryCopy(answer.value);
               break;
             case 'leave':
               this.closeModal();
@@ -858,8 +917,7 @@ export class UI {
               break;
           }
         } catch (err) {
-          this.setNetLog(`Error: ${(err as Error).message}`, true);
-          this.toast((err as Error).message, 'warn');
+          showError(err);
         }
       };
     });

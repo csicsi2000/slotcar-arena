@@ -1,6 +1,6 @@
 # SlotCar Arena
 
-A 3D slot-car racing game that runs entirely in the browser. **No game server, no account, no downloads.** Multiplayer is real peer-to-peer WebRTC: one player creates an invite code, the other pastes a reply code back, and the two browsers connect directly.
+A 3D slot-car racing game that runs entirely in the browser. **No game server, no account, no downloads.** Multiplayer is real peer-to-peer WebRTC: the host shares one link, the guest opens (or pastes) it and sends a reply link back, and the two browsers connect directly.
 
 Built with TypeScript, Vite and Three.js. Deployed as a static site on GitHub Pages.
 
@@ -70,12 +70,11 @@ Only the host can start or skip sessions and deploy the safety car manually.
 
 ## Multiplayer (no server)
 
-1. Host clicks **Host Multiplayer**, then **Create invite code**.
-2. They send the `SCA1:...` code to their friend (chat, email, anything).
-3. The guest clicks **Join Multiplayer**, pastes the invite and clicks **Generate answer code**, then sends the resulting code back.
-4. The host pastes the answer into **Paste their answer** and clicks **Connect player**.
+1. Host clicks **Host Multiplayer**, then **Create invite link** — the link is copied automatically; send it to a friend (chat, email, anything).
+2. The friend opens the link and the game joins by itself: the reply link is generated and copied for them, so they just send it back. (They can also paste the link into **Join Multiplayer** instead of opening it — pasting alone is enough, no buttons to press.)
+3. The host pastes the reply into **Paste their reply** and the player connects automatically.
 
-Repeat steps 1–4 for each additional driver. The host simulates the race (including AI cars) and broadcasts state; guests send only their inputs. There is no authoritative server anywhere.
+Repeat steps 1–3 for each additional driver. The host simulates the race (including AI cars) and broadcasts state; guests send only their inputs. There is no authoritative server anywhere. The old raw `SCA1:...` codes still work in the paste boxes.
 
 **STUN:** the network dialog has a *Use STUN* checkbox. Keep it on for players on different networks — it only asks public STUN servers for your IP/port, it does not host the game. If both players are on the same LAN (or two tabs on the same machine) and the connection stalls, turn it off and create a fresh invite.
 
