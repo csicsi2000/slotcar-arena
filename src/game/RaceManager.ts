@@ -31,10 +31,9 @@ const LIGHT_INTERVAL = 1.0;
  * start). The host picks the value; guests just render the snapshot. */
 const LIGHTS_HOLD_MIN = 0.3;
 const LIGHTS_HOLD_MAX = 3.0;
-/** Seconds added to a driver who moves before the lights go out. */
-const JUMP_START_PENALTY = 5;
 /** A staged car above this speed has physically jumped the start (creeping
- * below it gains nothing and stays legal). */
+ * below it gains nothing and stays legal). The punishment is demotion: the
+ * field is restaged with the offender at the back of the grid. */
 const JUMP_START_SPEED = 0.8;
 /** The grid stage starts the race by itself after this many seconds, so one
  * absent driver can never stall the whole weekend. */
@@ -60,6 +59,9 @@ export class RaceManager {
   private gridAutoAt = 0;
   /** The random lights-out hold chosen for the current race start. */
   private lightsHold = 0;
+  /** Car ids in the order they are currently staged on the grid, pole first.
+   * Recorded by resetCarsToGrid so a false-start demotion can reorder it. */
+  private stagedOrder: number[] = [];
   /** Per-AI launch delay after lights out, so robots react like humans. */
   private robotLaunch = new Map<number, number>();
 
@@ -155,6 +157,7 @@ export class RaceManager {
 
   /** Stage every car on the starting grid: pole ahead, staggered per row. */
   private resetCarsToGrid(order: number[]): void {
+    this.stagedOrder = [...order];
     order.forEach((id, index) => {
       const car = this.getCar(id);
       if (!car) return;
@@ -201,6 +204,29 @@ export class RaceManager {
       car.jumpStart = false;
       car.inPit = false;
     });
+  }
+
+  /** Punish a false start: restage the whole field on its boxes with the
+   * offenders moved behind everyone else. The countdown keeps running; the
+   * qualifying grid is left untouched so a race restart stages the original
+   * order again. */
+  private demoteToGridRear(jumpers: CarState[]): void {
+    // Remember who was already flagged — resetCarsToGrid clears the flag on
+    // every car it stages, and a demoted driver must stay locked out.
+    const flagged = this.cars.filter((c) => c.jumpStart).map((c) => c.id);
+    const demoted = new Set(jumpers.map((c) => c.id));
+    const order = [
+      ...this.stagedOrder.filter((id) => !demoted.has(id)),
+      ...jumpers.map((c) => c.id),
+    ];
+    this.resetCarsToGrid(order);
+    for (const id of flagged) {
+      const car = this.getCar(id);
+      if (car) car.jumpStart = true;
+    }
+    for (const car of jumpers) {
+      this.emit(`${car.name}: jump start — to the back of the grid`, 'penalty');
+    }
   }
 
   // ---------- Race weekend (practice → qualifying → race) ----------
@@ -377,7 +403,7 @@ export class RaceManager {
 
     // The race countdown is the F1 start procedure: lights come on while the
     // cars are already live on the controller, so a driver *can* jump the
-    // start — and pays a penalty for it.
+    // start — and is sent to the back of the grid for it.
     const raceCountdown = this.session.phase === 'countdown' && this.session.type === 'race';
 
     if (this.session.phase === 'countdown') {
@@ -420,16 +446,19 @@ export class RaceManager {
       random: Math.random,
     };
 
+    const jumpers: CarState[] = [];
+
     for (const car of this.cars) {
       const wasDeslotted = car.deslotted;
       let input = inputs.get(car.id) ?? emptyInput();
-      // Robots wait for lights out like every professional; afterwards they
-      // still launch after a short, human-like reaction delay.
+      // Robots wait for lights out like every professional; so does a driver
+      // who has already been demoted for jumping the start — the throttle is
+      // dead until the lights go out, so flooring it again changes nothing.
       const launchLeft = this.robotLaunch.get(car.id) ?? 0;
       if (launchLeft > 0) {
         this.robotLaunch.set(car.id, Math.max(0, launchLeft - dt));
         input = emptyInput();
-      } else if (raceCountdown && car.robot) {
+      } else if (raceCountdown && (car.robot || car.jumpStart)) {
         input = emptyInput();
       }
       stepCar(car, input, dt, ctx);
@@ -437,7 +466,7 @@ export class RaceManager {
       // False start: the car moved before the lights went out.
       if (raceCountdown && !car.robot && !car.jumpStart && car.speed > JUMP_START_SPEED) {
         car.jumpStart = true;
-        this.addPenalty(car, JUMP_START_PENALTY, 'Jump start');
+        jumpers.push(car);
       }
 
       if (running && !wasDeslotted && car.deslotted) {
@@ -449,6 +478,10 @@ export class RaceManager {
         }
       }
     }
+
+    // A false start costs grid position, not time: the field is restaged with
+    // the offenders moved behind everyone else.
+    if (jumpers.length > 0) this.demoteToGridRear(jumpers);
 
     // Resolve all car-to-car interaction after everyone moved. This is what
     // stops a faster car from driving through (and passing) a slower car in

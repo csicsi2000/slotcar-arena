@@ -100,7 +100,8 @@ export interface CarState {
   colorIndex: number;
   /** True for AI drivers: they never ready up and never jump the start. */
   robot: boolean;
-  /** Set once this car is penalised for a false start at the race lights. */
+  /** Set once this car false-starts at the lights: it is demoted to the back
+   * of the grid and its throttle is ignored until lights out. */
   jumpStart: boolean;
   /** Arc length along the centreline. */
   s: number;

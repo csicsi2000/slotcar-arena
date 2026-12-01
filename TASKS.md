@@ -66,4 +66,5 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Gate the race the same way: qualifying sets the grid, parks the field on its grid boxes and waits for everyone to ready up (with a timer so one absent driver cannot stall the weekend).
 - [x] Give every race start the real F1 procedure: five red lights at one-second intervals on the 3D gantry and a HUD panel, then lights out after a random hold so the start cannot be timed.
 - [x] Add jump-start detection: the grid is live while the lights are on, and a car that moves before lights out takes a +5 s penalty; AI drivers wait and launch with a human-like reaction delay.
+- [x] Punish a jump start by grid demotion instead of a time penalty: the offender is restaged at the very back of the grid and its throttle is dead until lights out.
 - [x] Base the starting grid on the qualifying classification — pole ahead, staggered rows, everyone else at the back.

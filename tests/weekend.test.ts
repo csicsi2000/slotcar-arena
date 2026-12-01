@@ -32,12 +32,16 @@ describe('F1 start lights', () => {
     expect(race.getCar(0)!.speed).toBe(0);
   });
 
-  it('penalises a false start but lets a perfect anticipation start clean', () => {
+  it('sends a false starter to the back of the grid but lets a perfect anticipation start clean', () => {
     disableDeslots();
-    const race = new RaceManager(makeTrack());
+    const track = makeTrack();
+    const race = new RaceManager(track);
     const human = race.addCar(0, 'H', 0);
     const robot = race.addCar(1, 'AI', 1, true);
     race.startSession('race');
+    // With no qualifying behind it, the grid is the join order: the human on
+    // pole, the AI in the second box behind.
+    expect(track.forwardDistance(robot.s, human.s)).toBeCloseTo(7.5, 4);
 
     // The human floors it while the lights are still coming on.
     const full = new Map<number, ReturnType<typeof emptyInput>>([
@@ -47,14 +51,19 @@ describe('F1 start lights', () => {
     let jumped = false;
     while (race.session.phase === 'countdown') {
       race.update(0.02, full);
-      if (!jumped && human.penalties.length > 0) jumped = true;
+      if (!jumped && human.jumpStart) jumped = true;
     }
-    // Moved before lights out → one jump-start penalty of 5 s, exactly once.
+    // Moved before lights out → demoted behind everyone else, exactly once,
+    // with no time penalty on the result.
     expect(jumped).toBe(true);
     expect(human.jumpStart).toBe(true);
-    expect(human.penalties).toHaveLength(1);
-    expect(human.penalties[0].reason).toBe('Jump start');
-    expect(penaltyTime(human)).toBe(5);
+    expect(human.penalties).toHaveLength(0);
+    expect(penaltyTime(human)).toBe(0);
+    expect(race.events.some((e) => e.kind === 'penalty' && e.text.includes('jump start'))).toBe(true);
+    // The offender is restaged on the rearmost box and held there: its
+    // throttle is ignored until lights out.
+    expect(track.forwardDistance(human.s, robot.s)).toBeCloseTo(7.5, 4);
+    expect(human.speed).toBe(0);
     // The AI was given the same throttle but waits for lights out.
     expect(robot.jumpStart).toBe(false);
     expect(robot.penalties).toHaveLength(0);

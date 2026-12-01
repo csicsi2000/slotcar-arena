@@ -63,7 +63,7 @@ Play single sessions, or run a full **Race Weekend** F1-style:
 - **Qualifying** – hot laps set the starting grid, ordered by best lap.
 - **Race** – an 8-lap race from that grid with live positions, per-driver lap times (the **Lap Times** panel) and a final classification including penalties. Started directly (Quick Race or the Race button) it uses the last known grid.
 
-**Every race start is the full F1 procedure.** Five red lights come on one a second — on the overhead gantry in the 3D world and on the big start panel — and then go out together after a **random hold of up to three seconds**. The grid is live the whole time: throttle works while the lights are on, so anticipating the start is a skill — but a car that moves before the lights go out gets a **+5 s jump-start penalty**. AI drivers never jump and react to lights-out with a human-like delay.
+**Every race start is the full F1 procedure.** Five red lights come on one a second — on the overhead gantry in the 3D world and on the big start panel — and then go out together after a **random hold of up to three seconds**. The grid is live the whole time: throttle works while the lights are on, so anticipating the start is a skill — but a car that moves before the lights go out is **sent to the back of the grid**. AI drivers never jump and react to lights-out with a human-like delay.
 
 Before a session you can add **0–7 AI opponents** and choose **Easy / Medium / Hard**. AI drivers brake for corners, use lane-change points, defend their line, pit when worn and occasionally make mistakes; the difficulty changes their pace, reaction time and error rate.
 
