@@ -260,6 +260,82 @@ describe('car-to-car contact', () => {
     }
   });
 
+  it('pushes the car ahead along faster than its own controller allows', () => {
+    const track = makeTrack();
+    // The pair starts nose-to-tail at the same speed, so nothing is rammed:
+    // what follows is a sustained push, not an incident.
+    const rear = createCar(0, 'Rear', 0, track, 100, 0);
+    const front = createCar(1, 'Front', 1, track, 103.4, 0);
+    rear.speed = 33;
+    front.speed = 33;
+    const ctx = makeCtx(track, [rear, front]);
+    // The leader's driver holds a mid controller setting (≈ 33 free-running);
+    // the trailer floors it and shoves the pair along from behind.
+    for (let i = 0; i < 600; i++) {
+      stepCar(rear, input({ throttle: 1 }), 1 / 60, ctx);
+      stepCar(front, input({ throttle: 0.5 }), 1 / 60, ctx);
+      resolveCarContacts([rear, front], ctx);
+    }
+    // The pushed leader cruises well above what its own voltage supports...
+    expect(front.speed).toBeGreaterThan(38);
+    // ...the pair rides coupled at a common pace, trailer still behind.
+    expect(Math.abs(rear.speed - front.speed)).toBeLessThan(2);
+    expect(track.forwardDistance(rear.s, front.s)).toBeGreaterThanOrEqual(PHYSICS.carLength - 1e-6);
+    // A push is racing, not an incident.
+    expect(front.gripPenalty).toBeLessThan(0.5);
+  });
+
+  it('couples a gentle catch without treating it as an incident', () => {
+    const track = makeTrack();
+    const rear = createCar(0, 'Rear', 0, track, 50, 0);
+    const front = createCar(1, 'Front', 1, track, 54, 0);
+    rear.speed = 12;
+    front.speed = 8;
+    const ctx = makeCtx(track, [rear, front]);
+    resolveCarContacts([rear, front], ctx);
+    // The closing speed is shared: the leader is nudged forward, the trailer sheds.
+    expect(front.speed).toBeGreaterThan(8);
+    expect(rear.speed).toBeLessThan(12);
+    expect(rear.speed).toBeGreaterThan(8);
+    // Gentle contact brings no bash: no grip penalty, no cooldown, no scrub.
+    expect(rear.gripPenalty).toBe(0);
+    expect(front.gripPenalty).toBe(0);
+    expect(rear.contactCooldown).toBe(0);
+    expect(track.forwardDistance(rear.s, front.s)).toBeGreaterThanOrEqual(PHYSICS.carLength - 1e-6);
+  });
+
+  it('counts a hard ram as an incident but still shoves the leader', () => {
+    const track = makeTrack();
+    const rear = createCar(0, 'Rear', 0, track, 50, 0);
+    const front = createCar(1, 'Front', 1, track, 54, 0);
+    rear.speed = 30;
+    front.speed = 0;
+    const ctx = makeCtx(track, [rear, front]);
+    resolveCarContacts([rear, front], ctx);
+    // Momentum still goes forward: the rammed car is thrown down the road...
+    expect(front.speed).toBeGreaterThan(6);
+    // ...while the rammer pays in bodywork, grip and cooldown.
+    expect(rear.speed).toBeLessThan(20);
+    expect(rear.gripPenalty).toBeGreaterThan(1);
+    expect(rear.contactCooldown).toBeGreaterThan(0);
+    expect(track.forwardDistance(rear.s, front.s)).toBeGreaterThanOrEqual(PHYSICS.carLength - 1e-6);
+  });
+
+  it('queues behind a car being serviced in the box instead of shoving it', () => {
+    const track = makeTrack();
+    const rear = createCar(0, 'Rear', 0, track, 50, 0);
+    const front = createCar(1, 'Front', 1, track, 54, 0);
+    front.pitTimer = 2;
+    rear.speed = 18;
+    front.speed = 0;
+    const ctx = makeCtx(track, [rear, front]);
+    resolveCarContacts([rear, front], ctx);
+    // The marshal holds the car at its box: the one behind stops and waits.
+    expect(front.speed).toBe(0);
+    expect(rear.speed).toBe(0);
+    expect(track.forwardDistance(rear.s, front.s)).toBeGreaterThanOrEqual(PHYSICS.carLength - 1e-6);
+  });
+
   it('lets cars in different lanes run side by side', () => {
     const track = makeTrack();
     const a = createCar(0, 'A', 0, track, 50, 0);

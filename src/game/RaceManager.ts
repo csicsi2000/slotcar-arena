@@ -486,7 +486,8 @@ export class RaceManager {
 
     // Resolve all car-to-car interaction after everyone moved. This is what
     // stops a faster car from driving through (and passing) a slower car in
-    // the same lane, and applies unsafe lane-change penalties.
+    // the same lane, lets it shove the slower car along instead, and applies
+    // unsafe lane-change penalties.
     resolveCarContacts(this.cars, ctx);
 
     if (running) {

@@ -23,6 +23,15 @@ export const PHYSICS = {
   /** Footprint is kept close to the (upscaled) visual car so contacts look right. */
   carLength: 4.2,
   carWidth: 1.9,
+  /** Bumper restitution: slot-car bodies are plastic, so a rear-end hit
+   * barely bounces — most of the closing speed is absorbed and shared
+   * between the two cars instead. */
+  pushRestitution: 0.15,
+  /** Closing speed (m/s) above which bumper contact counts as a genuine ram
+   * (body scrub, grip penalty, bump message). Catching the car ahead below
+   * this simply couples the pair — the trailer settles in behind and
+   * pushes the leader along. */
+  pushBashSpeed: 12,
   /** Base grip in g before wear and bumps are applied. Magnet-downforce cars
    * hook up hard, so the ceiling is deliberately high — deslotting should be
    * the exception, not the routine. Raising this raises the deslot threshold,
@@ -423,7 +432,12 @@ export function laneYaw(track: TrackModel, car: CarState): number {
 /**
  * Resolve car-to-car interaction once per simulation frame, after every car
  * has moved. A car may never overtake another car in the same lane: the
- * trailing car is held one car-length behind and matches the leader's speed.
+ * trailing car is held one car-length behind. Contact is a bumper-to-bumper
+ * nudge that shares the closing speed between the two cars, so a faster car
+ * shoves the one ahead forward instead of just braking down to match it —
+ * with the throttle held it keeps pressing, and the pushed leader ends up
+ * running faster than its own controller voltage allows (its back-EMF and
+ * motor brake are what fight back).
  */
 export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void {
   const track = ctx.track;
@@ -446,18 +460,40 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
       const leader = bAhead ? b : a;
       const trailer = bAhead ? a : b;
       const overlap = PHYSICS.carLength - gap;
+      // Judge the hit by the speeds the cars actually arrived with.
+      const closing = trailer.speed - leader.speed;
+      const impactSpeed = Math.max(trailer.speed, leader.speed);
+
+      if (leader.pitTimer > 0) {
+        // A car in the mechanic's hands is pinned at its box: the marshal
+        // holds it, so the queue behind stops rather than shoving it
+        // through its own pit stop.
+        trailer.speed = Math.min(trailer.speed, leader.speed);
+      } else if (closing > 0) {
+        // Inelastic nudge: the closing speed is shared between two equal
+        // masses, with a hint of bounce so the pair parts again unless the
+        // trailer keeps pressing. Sustained throttle from behind re-closes
+        // the gap every frame, so the trailer's motor ends up driving both
+        // cars while the leader's own drag resists.
+        const share = (1 + PHYSICS.pushRestitution) / 2 * closing;
+        leader.speed += share;
+        trailer.speed -= share;
+      }
+
       trailer.s = track.wrapS(trailer.s - overlap);
       // Do not touch prevS: overwriting it here would erase a genuine start-line
       // crossing in the same frame (checkLap already rejects false laps using
       // forwardDistance).
-      trailer.speed = Math.min(trailer.speed, leader.speed);
       trailer.world = track.pointAt(trailer.s, trailer.lateral);
       trailer.worldAngle = track.headingAt(trailer.s) + laneYaw(track, trailer);
 
       if (trailer.contactCooldown > 0 || leader.contactCooldown > 0) continue;
       const unsafeChange = (trailer.laneT > 0.02 && trailer.laneT < 0.98)
         || (leader.laneT > 0.02 && leader.laneT < 0.98);
-      const impactSpeed = Math.max(trailer.speed, leader.speed);
+      // The event layer is for genuine hits only: a side-swipe during a lane
+      // change, or ramming the car ahead at real closing speed. Rolling up
+      // gently and settling into a push is racing, not an incident.
+      if (!unsafeChange && closing < PHYSICS.pushBashSpeed) continue;
       trailer.speed *= 0.7;
       leader.speed *= 0.85;
       trailer.gripPenalty = 2.4;
@@ -473,7 +509,7 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
         // Only a genuinely heavy high-speed hit knocks a car off; ordinary
         // contact at racing speed should not end a lap.
         if (impactSpeed > 44) deslot(leader, ctx, `Knocked off by ${trailer.name}`);
-      } else if (impactSpeed > 26) {
+      } else if (impactSpeed > 26 || closing >= PHYSICS.pushBashSpeed) {
         ctx.emit(`${trailer.name} bumps ${leader.name}`, 'warn');
       }
     }
