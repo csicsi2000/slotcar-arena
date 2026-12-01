@@ -36,6 +36,9 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Create more interesting circuits instead of just ovals — use real F1 tracks as references.
 - [x] Have the track editor automatically generate bridges where track parts overlap; allow setting each crossing as a bridge or a flat crossing.
 - [x] Fix track generation so props do not clip into each other.
+- [x] Stack multi-level bridges when three or more passes overlap (0 / 5 / 10 m), with a fixpoint so every pass clears the one below it.
+- [x] Validate custom tracks live in the editor: overlapping sections, impossible corners, tiny laps and crossed pit/safety lanes block saving and racing.
+- [x] Make "Race this track" a round trip: a Back-to-editor button on the HUD and menu reopens the draft exactly as raced.
 
 ## Sound
 
@@ -46,12 +49,15 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 ## Visuals
 
 - [x] Proper tyre-smoke effect on screeching and sliding: puffs spawn at the rear wheels in world space, driven by the same strain curve as the squeal, growing into a plume as the car reaches its limit.
+- [x] Angle cars to the track elevation: the body pitches nose-up on climbs and nose-down on descents (and banks through slides) instead of sitting horizontal on slopes.
+- [x] Proper Carrera Digital 124-style slide: the tail hangs out as soon as a corner eats into the grip budget, growing with speed, so a merely-too-fast corner already looks like drifting.
 
 ## HUD & camera
 
 - [x] Make fuel and tyres prominent HUD elements with icons, plus a clear on-screen "pit now" alert when they run out.
 - [x] Default the camera to follow view.
 - [x] Move the fuel and tyre cards to the bottom-right corner and make them bigger.
+- [x] Add a cockpit view: the camera rides in front of the driver's helmet, looks down the road, pitches with the gradients and swings with the drift.
 
 ## Multiplayer
 
@@ -67,4 +73,5 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Give every race start the real F1 procedure: five red lights at one-second intervals on the 3D gantry and a HUD panel, then lights out after a random hold so the start cannot be timed.
 - [x] Add jump-start detection: the grid is live while the lights are on, and a car that moves before lights out takes a +5 s penalty; AI drivers wait and launch with a human-like reaction delay.
 - [x] Punish a jump start by grid demotion instead of a time penalty: the offender is restaged at the very back of the grid and its throttle is dead until lights out.
+- [x] Tell a false starter why they were demoted: a centre-screen verdict ("JUMP START!") stays up through the light sequence, plus the immediate penalty chime.
 - [x] Base the starting grid on the qualifying classification — pole ahead, staggered rows, everyone else at the back.

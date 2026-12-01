@@ -28,8 +28,8 @@ Then open the URL Vite prints (usually `http://localhost:5173`). Build with `npm
 | Lane change / enter box (hold) | **Space**, **F**, or the **LANE CHANGE** button | **A / Cross** or **RB / R1** |
 | Enter the box (pit) lane | Hold lane change at the painted pit-entry line — any lane works, no separate pit button | Same lane-change button at the pit line |
 | Ready up (race weekend) | **R** or the **READY** button | — |
-| Follow view (toggle) | **C** or the **FOLLOW VIEW / VIEW** button | **Y / Triangle** |
-| Zoom / pan | Mouse wheel, pinch, on-screen **ZOOM + / −** (also zooms the follow view), middle-mouse drag to pan | — |
+| Camera view (cycle) | **C** or the **VIEW** button — Follow → **Cockpit** → Overview | **Y / Triangle** |
+| Zoom / pan | Mouse wheel, pinch, on-screen **ZOOM + / −** (also zooms the follow view; the cockpit has no zoom), middle-mouse drag to pan | — |
 | Menu | **Esc** | **Start** |
 
 There is always a compact **Controls** card on screen while driving, and a full **Controls** dialog in the menu and HUD.
@@ -42,11 +42,11 @@ Every built-in circuit has **two parallel lanes** and several lane-change points
 
 The **box lane** is modelled as a real extra lane: hold lane change at the painted pit-entry line to enter it smoothly **from any road lane** — even with a car alongside you, and never blocked by traffic (a busy pit simply queues, since the box is speed-capped and cars in the same lane cannot pass each other). It refuels/changes tyres; at the end it **merges back into the outer lane automatically**, queueing if that lane is occupied. Big **FUEL** and **TYRES** cards with icons sit in the bottom-right corner, and a flashing **BOX, BOX!** warning appears in the middle of the display when you need to stop.
 
-The camera starts in **follow view** behind your car; press **C** / **Y** or the view button to switch to the tabletop overview.
+The camera starts in **follow view** behind your car; press **C** / **Y** or the view button to switch to the tabletop overview, and again for the **cockpit view** — the camera rides just in front of your driver's helmet, so you see the nose of your car and the road rushing at you, pitch with the bridge gradients, and swing with the drift. Press **C** once more to return to the follow view.
 
 ### Physics
 
-Corners have a radius-based grip limit. Grip demand combines corner curvature, the abruptness of corner entry, and the extra lateral load of a lane change; available grip falls with tyre wear and briefly after a bump (it cools off over a few clean seconds). Track curvature is smoothed in metres so spline wiggle cannot become fake grip demand — deslotting is caused by real corners, not jitter. Exceed the limit and the car first slides — the tail stepping out toward the outside of the corner, more so the faster it goes, like a real slot car pivoting on its guide pin — then deslots; brief spikes are forgiven, sustained abuse is not. The tyre screech starts at about half the grip budget and rises to a scream as the limit nears, so you always hear it coming — and the rear wheels shed tyre smoke over the same curve, from a faint haze when the car is merely flirting with its limit to a proper plume when it is sliding. A deslot means waiting for the marshal: the car drops back on (or onto the table if it fell off a bridge) and is put back into its slot automatically after a moment — there is no manual recovery, so coming off always costs the same fixed time. Collisions (especially during a lane change) cost 5 seconds, and a heavy hit can knock the other car off, adding another penalty. A deslot during a race automatically deploys the safety car from its bay.
+Corners have a radius-based grip limit. Grip demand combines corner curvature, the abruptness of corner entry, and the extra lateral load of a lane change; available grip falls with tyre wear and briefly after a bump (it cools off over a few clean seconds). Track curvature is smoothed in metres so spline wiggle cannot become fake grip demand — deslotting is caused by real corners, not jitter. Like a real **Carrera Digital 124**, the car pivots on its guide pin long before it lets go: as soon as a corner eats into the grip budget the tail starts stepping out and the car visibly drifts through the bend, more and more the faster you take it — the same curve drives the body yaw, the roll, the tyre smoke and the cockpit camera, so what you see, hear and feel always agree. Exceed the limit and the car deslots; brief spikes are forgiven, sustained abuse is not. The tyre screech starts at about half the grip budget and rises to a scream as the limit nears, so you always hear it coming — and the rear wheels shed tyre smoke over the same curve, from a faint haze when the car is merely flirting with its limit to a proper plume when it is sliding. A deslot means waiting for the marshal: the car drops back on (or onto the table if it fell off a bridge) and is put back into its slot automatically after a moment — there is no manual recovery, so coming off always costs the same fixed time. Collisions (especially during a lane change) cost 5 seconds, and a heavy hit can knock the other car off, adding another penalty. A deslot during a race automatically deploys the safety car from its bay.
 
 ### Tests
 
@@ -85,7 +85,13 @@ Repeat steps 1–3 for each additional driver. The host simulates the race (incl
 
 ## Custom tracks
 
-**Track Editor** lets you click points onto a top-down canvas, drag them around, right-click to remove them, and set the name, author, theme (day / dusk / night), width, lane count, pit-lane section, an optional elevated bridge with supports and guardrails, and the number of lane-change points. Tracks are saved to `localStorage` and appear in **Track Library** and on the main menu. **Export JSON** downloads a portable `.slotcar.json` file; **Import JSON file** in the library loads one from disk. Anyone can share map files and import them.
+**Track Editor** lets you click points onto a top-down canvas, drag them around, right-click to remove them, and set the name, author, theme (day / dusk / night), width, lane count, pit-lane section, automatic bridges with supports and guardrails, and the number of lane-change points.
+
+The editor **validates the track live** while you draw: a panel lists every problem it can find — overlapping sections, corners too tight for a slot car, a lap too short to race, a pit or safety-car lane crossed by another part of the track. Errors (red) must be fixed before the track can be saved or raced; warnings (amber) are only advice. **Race this track** drops you straight into a practice session — and a **Back to editor** button on the HUD (and in the menu) puts you back in the editor with your draft exactly as you raced it, so trying out a track is a round trip, not a one-way door.
+
+**Bridges are planned automatically.** Wherever the centreline crosses itself the editor offers a bridge (one pass lifted over the other) or a flat crossing, and where **three or more passes overlap it stacks real multi-level bridges** — a triple crossing becomes a 5 m viaduct over a 10 m viaduct over the table (the level height is yours to choose). Crossings whose ramps could not fit without dragging the other pass up stay flat and are marked as conflicts.
+
+Tracks are saved to `localStorage` and appear in **Track Library** and on the main menu. **Export JSON** downloads a portable `.slotcar.json` file; **Import JSON file** in the library loads one from disk. Anyone can share map files and import them.
 
 ### Map file format
 
@@ -121,7 +127,7 @@ Repeat steps 1–3 for each additional driver. The host simulates the race (incl
 - `points` are control points of a closed **centripetal** Catmull–Rom spline in world **metres** (X/Z plane). At least 4 are required.
 - `pit.start` / `pit.end` are fractions of a lap (0–1) where the parallel pit lane and its garages run.
 - `laneChanges` are lane-change points; `dir` is `0` for two-way, `1` for outward-only and `-1` for inward-only.
-- `elevations` describe smooth height changes (bridges/viaducts). `safetySpot` is where the safety car waits.
+- `elevations` describe smooth height changes (bridges/viaducts). Where several passes overlap, heights stack into multi-level bridges (5 m / 10 m / 15 m …). `safetySpot` is where the safety car waits.
 - `theme` is `day`, `dusk` or `night` (night adds streetlights and glowing edge strips).
 - Imported maps are validated and given a fresh id, so sharing never overwrites your own copy.
 

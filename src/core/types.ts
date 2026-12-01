@@ -198,6 +198,9 @@ export interface CarVisual {
   pitTimer: number;
   /** Yaw relative to the track tangent (lane changes), in radians. */
   yawOffset: number;
+  /** True while this driver is serving a jump-start demotion: the car sits
+   * at the back of the grid with a dead throttle until the lights go out. */
+  jumpStart: boolean;
 }
 
 export type SessionType = 'practice' | 'qualifying' | 'race';
@@ -285,7 +288,8 @@ export interface RaceSnapshot {
   weekend: WeekendInfo;
 }
 
-export type CameraMode = 'overview' | 'follow';
+/** Overview = tabletop, follow = chase camera, driver = cockpit view. */
+export type CameraMode = 'overview' | 'follow' | 'driver';
 export type Difficulty = 'easy' | 'medium' | 'hard';
 
 export interface LocalInputState extends CarInput {
@@ -341,6 +345,32 @@ export function wrapAngle(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
   return a;
+}
+
+/**
+ * Yaw by which a car hangs its tail out in a corner, in heading radians and
+ * signed toward the inside of the turn — the pivot-on-the-guide-pin look of a
+ * real Carrera Digital 124. It does not wait for a sustained slide: the tail
+ * starts stepping out as soon as the corner eats into the grip budget
+ * (gripLoad 0.62 → 1.0), so a driver who is merely "a bit too fast" already
+ * sees and feels the car drift, and the sustained `slide` state takes over
+ * past the limit. One curve feeds the body yaw, the roll and the cockpit
+ * camera so all three always agree.
+ */
+export function driftAngle(
+  curvature: number,
+  slide: number,
+  gripLoad: number,
+  speed: number,
+  maxSpeed = 66,
+): number {
+  if (speed < 4 || Math.abs(curvature) < 1e-4) return 0;
+  // Tail-out needs racing pace; below ~4 m/s a slot car just follows the slot.
+  const speedFade = clamp((speed - 4) / 8, 0, 1);
+  const approach = smoothstep((gripLoad - 0.62) / 0.38) * 0.62;
+  const slip = Math.max(clamp(slide, 0, 1), approach);
+  const magnitude = slip * (0.12 + 0.26 * clamp(speed / maxSpeed, 0, 1));
+  return Math.sign(curvature) * magnitude * speedFade;
 }
 
 export function uid(prefix = ''): string {

@@ -333,9 +333,11 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   // lane change at the painted line and the branch leads into the box instead
   // of the adjacent road lane — from any road lane, and never blocked by
   // traffic: the box is speed-capped and cars in the same lane cannot pass
-  // each other, so a busy pit simply queues. The AI's pitToggle request is
-  // honoured here too.
-  const wantsBox = car.laneWish > 0 || car.pitRequest;
+  // each other, so a busy pit simply queues. That hold is the human's way in;
+  // AI drivers arm pitRequest instead (via pitToggle), so a lane-change wish
+  // they merely hold while fighting for position never turns a robot into
+  // the box for no reason.
+  const wantsBox = car.pitRequest || (car.laneWish > 0 && !car.robot);
   if (wantsBox && car.laneT <= 0 && ctx.canDrive && !car.finished && ds > 0
       && !track.isPitLane(car.lane)) {
     if (track.forwardDistance(oldS, track.pitEntryS) < ds

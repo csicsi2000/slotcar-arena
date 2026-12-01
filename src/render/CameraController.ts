@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { CameraMode, CarVisual } from '../core/types';
-import { clamp, lerp } from '../core/types';
+import { clamp, driftAngle, lerp } from '../core/types';
 import type { TrackModel } from '../track/TrackModel';
 
 /** Tabletop overview plus a genuinely close follow camera that tracks your car. */
@@ -43,8 +43,10 @@ export class CameraController {
     }
   }
 
+  /** Cycle through the three views: follow → cockpit → overview. */
   toggle(): CameraMode {
-    this.setMode(this.mode === 'overview' ? 'follow' : 'overview');
+    const order: CameraMode[] = ['follow', 'driver', 'overview'];
+    this.setMode(order[(order.indexOf(this.mode) + 1) % order.length]);
     return this.mode;
   }
 
@@ -61,9 +63,11 @@ export class CameraController {
    * `scale > 1` means fingers spread outward / "+" pressed = zoom in.
    * A ratio is refresh-rate independent, unlike applying a raw pixel delta
    * once per pointermove (which made pinch zoom barely visible on phones).
+   * The cockpit view is the driver's own eyes — there is nothing to zoom.
    */
   zoomByScale(scale: number): void {
     if (!Number.isFinite(scale) || scale <= 0) return;
+    if (this.mode === 'driver') return;
     const factor = clamp(scale, 0.2, 5);
     if (this.mode === 'follow') {
       this.followZoom = clamp(this.followZoom / factor, 0.42, 2.2);
@@ -74,7 +78,7 @@ export class CameraController {
 
   /** Current zoom factor (1 = default); useful for UI feedback. */
   get zoomLevel(): number {
-    return this.mode === 'follow' ? this.followZoom : this.zoom;
+    return this.mode === 'follow' ? this.followZoom : this.mode === 'driver' ? 1 : this.zoom;
   }
 
   panBy(dx: number, dy: number): void {
@@ -93,7 +97,35 @@ export class CameraController {
     let desired: THREE.Vector3;
     let lookAt: THREE.Vector3;
 
-    if (this.mode === 'follow' && focus) {
+    if (this.mode === 'driver' && focus) {
+      // Cockpit view: the camera sits just in front of the driver's helmet,
+      // looks down the road and swings with the drift exactly like the car
+      // body does, so a slide reads as the world rotating around you.
+      const sample = focus.deslotted ? null : this.track.sampleAt(focus.s);
+      const pos = focus.deslotted ? focus.world : this.track.pointAt(focus.s, focus.lateral);
+      const slip = !focus.deslotted && sample
+        ? driftAngle(sample.curvature, focus.slide, focus.gripLoad, focus.speed)
+        : 0;
+      const angle = (focus.deslotted ? focus.worldAngle : this.track.headingAt(focus.s))
+        + (focus.yawOffset ?? 0) + slip;
+      const fx = Math.cos(angle);
+      const fz = Math.sin(angle);
+      const ground = focus.deslotted ? (focus.worldY ?? 0) : (sample?.y ?? 0);
+      // Helmet top of the chunky visual car, a touch forward so the helmet
+      // itself never blocks the view — the nose and front wing stay visible.
+      const eye = 1.38;
+      const ahead = 0.55;
+      desired = new THREE.Vector3(pos.x + fx * ahead, ground + eye, pos.z + fz * ahead);
+      // Look straight down the road, pitching with the gradient like the
+      // car's body does on climbs and descents.
+      const slope = focus.deslotted ? 0 : this.track.slopeAt(focus.s);
+      const lead = 16;
+      lookAt = new THREE.Vector3(
+        pos.x + fx * (ahead + lead),
+        ground + eye + Math.tan(slope) * lead,
+        pos.z + fz * (ahead + lead),
+      );
+    } else if (this.mode === 'follow' && focus) {
       const sample = focus.deslotted ? null : this.track.sampleAt(focus.s);
       const pos = focus.deslotted
         ? focus.world
@@ -119,7 +151,8 @@ export class CameraController {
       lookAt = new THREE.Vector3(this.center.x + this.pan.x, 0, this.center.z + this.pan.y);
     }
 
-    const t = 1 - Math.exp(-7 * dt);
+    // The cockpit is welded to the car; everything else eases in.
+    const t = 1 - Math.exp(-(this.mode === 'driver' ? 30 : 7) * dt);
     this.camera.position.lerp(desired, t);
     this.look.x = lerp(this.look.x, lookAt.x, t);
     this.look.y = lerp(this.look.y, lookAt.y, t);
@@ -127,9 +160,10 @@ export class CameraController {
     this.camera.lookAt(this.look);
 
     // A narrower field of view in follow mode makes the car and the road ahead
-    // much easier to read, especially on a phone in landscape.
-    const following = this.mode === 'follow' && !!focus;
-    const targetFov = following ? 44 : 48;
+    // much easier to read, especially on a phone in landscape. The cockpit
+    // needs the wide, immersive end instead.
+    const following = this.mode !== 'overview' && !!focus;
+    const targetFov = this.mode === 'driver' ? 62 : following ? 44 : 48;
     if (Math.abs(this.camera.fov - targetFov) > 0.02) {
       this.camera.fov = lerp(this.camera.fov, targetFov, 1 - Math.exp(-8 * dt));
       this.camera.updateProjectionMatrix();

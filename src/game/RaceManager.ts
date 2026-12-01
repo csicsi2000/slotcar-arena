@@ -39,6 +39,14 @@ const JUMP_START_SPEED = 0.8;
 /** The grid stage starts the race by itself after this many seconds, so one
  * absent driver can never stall the whole weekend. */
 const GRID_AUTO_DELAY = 25;
+/** After the leader takes the flag the stragglers get this long to cross the
+ * line before the race is called. */
+const FINISH_GRACE = 18;
+/** With only AI cars left out on the track — every human has finished or
+ * left — nobody is still driving for the result, so the race is called
+ * after this short grace instead of watching the robots run out the
+ * remaining laps. */
+const AI_ONLY_GRACE = 5;
 
 /** Authoritative race simulation. The host always owns one of these. */
 export class RaceManager {
@@ -65,6 +73,10 @@ export class RaceManager {
   private stagedOrder: number[] = [];
   /** Per-AI launch delay after lights out, so robots react like humans. */
   private robotLaunch = new Map<number, number>();
+  /** Simulation time when the last human left the race (finished or
+   * disconnected). Negative while any human car is still out on the track;
+   * once set, the race is called after AI_ONLY_GRACE. */
+  private aiOnlySince = -1;
 
   private eventId = 0;
   private recentDeslots: number[] = [];
@@ -144,6 +156,7 @@ export class RaceManager {
     this.events = [];
     this.eventId = 0;
     this.robotLaunch.clear();
+    this.aiOnlySince = -1;
 
     // The race grid comes from qualifying; everyone else (late joiners, cars
     // missing from a stale grid) still gets a slot at the back.
@@ -226,7 +239,7 @@ export class RaceManager {
       if (car) car.jumpStart = true;
     }
     for (const car of jumpers) {
-      this.emit(`${car.name}: jump start — to the back of the grid`, 'penalty');
+      this.emit(`${car.name}: jump start — sent to the back of the grid`, 'penalty');
     }
   }
 
@@ -526,7 +539,20 @@ export class RaceManager {
       } else if (this.session.totalLaps > 0) {
         const leader = this.leader();
         const allDone = this.cars.length > 0 && this.cars.every((c) => c.finished);
-        if (allDone || (leader?.finished && this.time - leader.finishTime > 18)) {
+        // Only AI cars left racing: every human has finished (or left the
+        // session, which turns their car over to the robots). Arm the short
+        // grace — an all-AI field at lights out (nobody ever entered) is left
+        // alone, so a robot-only demo still runs its full distance.
+        const humansRacing = this.cars.some((c) => !c.robot && !c.finished);
+        const hasHumans = this.cars.some((c) => !c.robot);
+        if (hasHumans && !humansRacing) {
+          if (this.aiOnlySince < 0) this.aiOnlySince = this.time;
+        } else {
+          this.aiOnlySince = -1;
+        }
+        const aiOnlyOver = this.aiOnlySince >= 0 && this.time - this.aiOnlySince > AI_ONLY_GRACE;
+        if (allDone || (leader?.finished && this.time - leader.finishTime > FINISH_GRACE) || aiOnlyOver) {
+          if (aiOnlyOver && !allDone) this.emit('Only AI cars left on the track — the race is called', 'info');
           this.session.phase = 'finished';
           this.buildResults();
           if (this.weekendActive) {
@@ -664,6 +690,7 @@ export class RaceManager {
       pitRequest: car.pitRequest,
       pitTimer: car.pitTimer,
       yawOffset: car.deslotted ? 0 : wrapAngle(car.worldAngle - this.track.headingAt(car.s)),
+      jumpStart: car.jumpStart,
     };
   }
 

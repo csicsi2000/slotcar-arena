@@ -91,13 +91,13 @@ describe('RaceManager', () => {
     disableDeslots();
     const track = makeTrack();
     const race = new RaceManager(track);
-    for (let id = 0; id < 3; id++) race.addCar(id, `AI ${id}`, id);
+    for (let id = 0; id < 3; id++) race.addCar(id, `AI ${id}`, id, true);
     const drivers = race.cars.map((c) => new AIDriver(c.id, 'hard'));
     race.startSession('race');
     race.update(4, new Map());
     for (let frame = 0; frame < 600; frame++) {
       const inputs = new Map();
-      race.cars.forEach((car, i) => inputs.set(car.id, drivers[i].update(car, track, race.cars, 1 / 60)));
+      race.cars.forEach((car, i) => inputs.set(car.id, drivers[i].update(car, track, race.cars, 1 / 60, race.session)));
       race.update(1 / 60, inputs);
       for (const car of race.cars) {
         expect(Number.isFinite(car.s)).toBe(true);
@@ -176,7 +176,7 @@ describe('RaceManager', () => {
     disableDeslots();
     const track = makeTrack();
     const race = new RaceManager(track);
-    for (let id = 0; id < 2; id++) race.addCar(100 + id, `AI ${id}`, id);
+    for (let id = 0; id < 2; id++) race.addCar(100 + id, `AI ${id}`, id, true);
     const drivers = race.cars.map((c) => new AIDriver(c.id, 'hard'));
     race.startSession('race');
     // The F1 start (five lights + a random hold) can run up to 7 s.
@@ -184,13 +184,72 @@ describe('RaceManager', () => {
     let serviced = false;
     for (let frame = 0; frame < 60 * 400 && race.session.phase === 'running'; frame++) {
       const inputs = new Map();
-      race.cars.forEach((car, i) => inputs.set(car.id, drivers[i].update(car, track, race.cars, 1 / 60)));
+      race.cars.forEach((car, i) => inputs.set(car.id, drivers[i].update(car, track, race.cars, 1 / 60, race.session)));
       race.update(1 / 60, inputs);
       if (race.cars.some((c) => c.pitTimer > 0)) serviced = true;
       for (const car of race.cars) expect(car.fuel).toBeGreaterThan(0);
     }
     expect(serviced).toBe(true);
     expect(race.session.phase).toBe('finished');
+  });
+
+  it('calls the race early once only AI cars are left racing', () => {
+    disableDeslots();
+    const track = makeTrack();
+    const race = new RaceManager(track);
+    const human = race.addCar(0, 'P1', 0);
+    const ai = race.addCar(100, 'AI 1', 1, true);
+    race.startSession('race');
+    // The F1 start (five lights + a random hold) can run up to 7 s.
+    race.update(8, new Map());
+
+    // The human takes the flag while the AI is still mid-race.
+    human.finished = true;
+    human.finishTime = race.time;
+
+    // Under the old rule the AI would get a full 18 s grace to run out the
+    // distance; with only robots left the race is called after ~5 s.
+    let steps = 0;
+    while (race.session.phase === 'running' && steps < 200) {
+      race.update(0.05, new Map());
+      steps++;
+    }
+    expect(steps).toBeLessThan(200);
+    expect(race.session.phase).toBe('finished');
+    // The straggling AI is classified by laps without ever crossing the line.
+    expect(ai.finished).toBe(false);
+    expect(race.session.results[0].carId).toBe(0);
+  });
+
+  it('keeps racing while a human is still out on the track', () => {
+    disableDeslots();
+    const track = makeTrack();
+    const race = new RaceManager(track);
+    const human = race.addCar(0, 'P1', 0);
+    const ai = race.addCar(100, 'AI 1', 1, true);
+    race.startSession('race');
+    race.update(8, new Map());
+
+    // The AI leader takes the flag first; the human is still mid-race.
+    ai.finished = true;
+    ai.finishTime = race.time;
+
+    // Well past the AI-only grace, the race must not be called early.
+    for (let i = 0; i < 160; i++) race.update(0.05, new Map());
+    expect(race.session.phase).toBe('running');
+    expect(human.finished).toBe(false);
+  });
+
+  it('does not call a robot-only field early', () => {
+    disableDeslots();
+    const race = new RaceManager(makeTrack());
+    race.addCar(100, 'AI 1', 0, true);
+    race.addCar(101, 'AI 2', 1, true);
+    race.startSession('race');
+    race.update(8, new Map());
+    // No human ever entered this race, so the fast call must not fire.
+    for (let i = 0; i < 200; i++) race.update(0.05, new Map());
+    expect(race.session.phase).toBe('running');
   });
 
   it('adds penalties and keeps positions in order', () => {

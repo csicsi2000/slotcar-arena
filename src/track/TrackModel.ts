@@ -289,6 +289,18 @@ export class TrackModel {
     return d > this.length / 2 ? d - this.length : d;
   }
 
+  /**
+   * Pitch of the track surface along the direction of travel at s, in
+   * radians: positive on a climb (nose up), negative on a descent. Sampled
+   * across a couple of metres either side — roughly one car wheelbase — so
+   * a pitched car's axles rest on the gradient the way its wheels do.
+   */
+  slopeAt(s: number): number {
+    const halfWheelbase = 1.35;
+    const rise = this.heightAtS(s + halfWheelbase) - this.heightAtS(s - halfWheelbase);
+    return Math.atan2(rise, halfWheelbase * 2);
+  }
+
   /** Smoothly interpolated track height at an arc length. */
   heightAtS(s: number): number {
     if (this.elevations.length < 2) return this.elevations.length === 1 ? this.elevations[0].height : 0;

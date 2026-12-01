@@ -18,6 +18,8 @@ export interface MenuData {
   difficulty: string;
   soundEnabled: boolean;
   safetyCarEnabled: boolean;
+  /** True while the current session is a test drive of an editor draft. */
+  testingCustom: boolean;
 }
 
 export interface HUDData {
@@ -46,9 +48,13 @@ export interface HUDData {
   soundEnabled: boolean;
   netStatus: string;
   cameraMode: CameraMode;
+  /** True while this session test-drives an editor draft (shows "Back to editor"). */
+  testingCustom: boolean;
   /** Distance/direction of the next marker ahead, for the "see ahead" HUD chip. */
   nextLaneChange: { distance: number; dir: -1 | 0 | 1 } | null;
   gamepadConnected: boolean;
+  /** True while the local driver is serving a jump-start demotion at the lights. */
+  jumpStart: boolean;
   events: GameEvent[];
   /** Race-weekend progress; `ready` is non-null while the READY gate is open. */
   weekend: {
@@ -154,6 +160,7 @@ export class UI {
         <div class="hud-top-right">
           <div class="hud-chip"><div class="small">Network</div><div class="big" id="hud-net" style="font-size:14px">Offline</div></div>
           <button class="btn small" data-hud="camera">View: Follow</button>
+          <button class="btn small" data-hud="edit-track" style="display:none">Back to editor</button>
           <button class="btn small" data-hud="safety">Safety Car</button>
           <button class="btn small" data-hud="practice">Practice</button>
           <button class="btn small" data-hud="qualifying">Qualify</button>
@@ -172,7 +179,7 @@ export class UI {
           <div class="ctrl-line"><span>Lane change / box</span><b id="ctrl-lane">Space / F / A</b></div>
           <div class="ctrl-line"><span>Brake</span><b>S / LT</b></div>
           <div class="ctrl-line"><span>Enter box</span><b>Hold lane change at pit line</b></div>
-          <div class="ctrl-line"><span>Camera view</span><b>C / Y</b></div>
+          <div class="ctrl-line"><span>Camera view</span><b>C / Y — Follow · Cockpit · Overview</b></div>
           <div class="ctrl-pad" id="ctrl-pad">⌨ Keyboard + mouse</div>
         </div>
         <div class="throttle" id="throttle">
@@ -242,6 +249,10 @@ export class UI {
       <div class="pit-alert" id="hud-pit-alert" style="display:none">
         <span class="pit-alert-flag" aria-hidden="true">⚑</span>
         <span class="pit-alert-text"><strong>BOX, BOX!</strong><span id="hud-pit-alert-detail">Pit this lap</span></span>
+      </div>
+      <div class="pit-alert jump-alert" id="hud-jump-alert" style="display:none">
+        <span class="pit-alert-flag" aria-hidden="true">🚥</span>
+        <span class="pit-alert-text"><strong>JUMP START!</strong><span>You moved before lights out — you've been sent to the back of the grid. Hold on until the lights go out.</span></span>
       </div>
       <div class="speed-card">
         <div class="speed" id="hud-speed">0</div>
@@ -445,6 +456,11 @@ export class UI {
     return !!this.menu || this.modalHost.childElementCount > 0;
   }
 
+  /** True while the track editor is open — the sim must pause behind it. */
+  get editorOpen(): boolean {
+    return !!this.editor;
+  }
+
   // ---------- Menu ----------
 
   /** Inner HTML of the session players panel: big count, status pill, driver list. */
@@ -518,6 +534,7 @@ export class UI {
           <button class="btn red" data-menu="weekend" title="Practice → Qualifying → Race, chained automatically">Race Weekend</button>
           <button class="btn" data-menu="host">Host Multiplayer</button>
           <button class="btn" data-menu="join">Join Multiplayer</button>
+          ${data.testingCustom ? '<button class="btn" data-menu="edit-track">Back to Track Editor</button>' : ''}
           <button class="btn" data-menu="editor">Track Editor</button>
           <button class="btn ghost" data-menu="library">Track Library</button>
           <button class="btn ghost" data-menu="controls">Controls</button>
@@ -542,7 +559,7 @@ export class UI {
         <div class="menu-section-title">Select circuit</div>
         <div class="map-grid">${cards}</div>
         <div class="menu-footer">
-          <div class="hint"><b>Throttle:</b> drag the lever up / hold W / right trigger · <b>Lane change:</b> hold Space, F, LANE CHANGE button or controller A/RB at the lane-change points (works for the box/pit lane too) · <b>Box lane:</b> P or B · <b>Brake:</b> S or left trigger · <b>Follow view:</b> C / Y / FOLLOW VIEW button zooms onto your car · <b>Zoom:</b> wheel, pinch or + / − buttons · <b>If you come off:</b> the marshal puts you back on after a moment · <b>On touch screens:</b> use the big pedal and LANE CHANGE button; two-finger drag pans and pinch or ZOOM +/− zooms (also in follow view); keep the phone in landscape</div>
+          <div class="hint"><b>Throttle:</b> drag the lever up / hold W / right trigger · <b>Lane change:</b> hold Space, F, LANE CHANGE button or controller A/RB at the lane-change points (works for the box/pit lane too) · <b>Box lane:</b> P or B · <b>Brake:</b> S or left trigger · <b>Camera view:</b> C / Y / VIEW button cycles Follow → Cockpit (driver's helmet) → Overview · <b>Zoom:</b> wheel, pinch or + / − buttons (cockpit has no zoom) · <b>If you come off:</b> the marshal puts you back on after a moment · <b>On touch screens:</b> use the big pedal and LANE CHANGE button; two-finger drag pans and pinch or ZOOM +/− zooms (also in follow view); keep the phone in landscape</div>
         </div>
       </div>`;
     this.root.appendChild(menu);
@@ -677,6 +694,12 @@ export class UI {
         : lowFuel ? 'Fuel is critical — pit this lap!' : 'Tyres are worn — pit this lap!';
     }
 
+    // The jump-start verdict stays up for the whole light sequence — the
+    // demoted driver must see why they are suddenly at the back.
+    const jumped = data.jumpStart
+      && data.session.phase === 'countdown' && data.session.type === 'race';
+    $('hud-jump-alert').style.display = jumped ? '' : 'none';
+
     const pit = $('hud-pit');
     pit.textContent = data.pitTimer > 0
       ? `PIT STOP — ${data.pitTimer.toFixed(1)}s`
@@ -707,12 +730,16 @@ export class UI {
       next.style.color = '';
     }
 
-    const following = data.cameraMode === 'follow';
+    const viewLabel = data.cameraMode === 'driver' ? 'Cockpit' : data.cameraMode === 'follow' ? 'Follow' : 'Overview';
     this.hud.querySelectorAll<HTMLButtonElement>('[data-hud="camera"]').forEach((btn) => {
       btn.textContent = btn.classList.contains('mobile-follow')
-        ? (following ? 'FOLLOW VIEW ●' : 'FOLLOW VIEW')
-        : `View: ${following ? 'Follow' : 'Overview'}`;
-      btn.classList.toggle('active-mode', following);
+        ? (data.cameraMode === 'driver' ? 'COCKPIT VIEW' : data.cameraMode === 'follow' ? 'FOLLOW VIEW' : 'OVERVIEW')
+        : `View: ${viewLabel}`;
+      btn.classList.toggle('active-mode', data.cameraMode !== 'overview');
+    });
+    // The way back into the editor exists only during an editor test drive.
+    this.hud.querySelectorAll<HTMLButtonElement>('[data-hud="edit-track"]').forEach((btn) => {
+      btn.style.display = data.testingCustom ? '' : 'none';
     });
     const pad = this.hud.querySelector<HTMLElement>('#ctrl-pad');
     if (pad) pad.textContent = data.gamepadConnected ? '🎮 Controller connected' : '⌨ Keyboard + mouse';
@@ -903,14 +930,14 @@ export class UI {
           <tr><td>Brake (optional)</td><td>Right mouse, S / ↓</td><td>Left trigger (LT / L2)</td></tr>
           <tr><td>Lane change / enter box (hold)</td><td>Space, F, or the LANE CHANGE button</td><td>A / Cross, or RB / R1</td></tr>
           <tr><td>Enter box lane</td><td>Hold lane change at the painted pit-entry line — any lane works</td><td>A / Cross or RB / R1 at the pit line</td></tr>
-          <tr><td>Follow view (toggle)</td><td>C or the FOLLOW VIEW / CAMERA button</td><td>Y / Triangle</td></tr>
+          <tr><td>Camera view (cycle)</td><td>C or the VIEW button — Follow → Cockpit (driver's helmet) → Overview</td><td>Y / Triangle</td></tr>
           <tr><td>Zoom / pan camera</td><td>Mouse wheel, + / − keys, pinch or ZOOM buttons; middle-mouse drag to pan</td><td>—</td></tr>
           <tr><td>Menu</td><td>Esc</td><td>Start</td></tr>
           <tr><td>Touch screens</td><td>Big pedal and LANE CHANGE button (also the box) · CAMERA</td><td>Two-finger drag = pan overview, pinch = zoom in overview or follow view</td></tr>
         </tbody>
       </table>
       <p class="hint">Hold the lane-change button: the car switches at the next lane-change point, where a slot branch line crosses between the lanes — a single branch switches one way, a crossed pair switches both ways. The box lane is just another lane: hold the same button at the painted pit-entry line and the branch takes you into the box — from any lane, even beside another car. It merges back automatically at the end. Cars in the same lane cannot pass each other.</p>
-      <p class="hint">Watch the FUEL and TYRES cards on the left — when either runs low a large BOX, BOX! warning appears in the middle of the screen. On a phone or tablet, keep the device in landscape — the portrait view is locked. Press the on-screen pedal and slide up for analog throttle and hold LANE CHANGE at the markers (including the pit-entry line). If you come off, the marshal puts you back on after a moment — just wait. Two fingers pan and pinch to zoom, or tap the on-screen ZOOM + / − buttons.</p>
+      <p class="hint">Watch the FUEL and TYRES cards on the left — when either runs low a large BOX, BOX! warning appears in the middle of the screen. On a phone or tablet, keep the device in landscape — the portrait view is locked. Press the on-screen pedal and slide up for analog throttle and hold LANE CHANGE at the markers (including the pit-entry line). If you come off, the marshal puts you back on after a moment — just wait. Two fingers pan and pinch to zoom, or tap the on-screen ZOOM + / − buttons. Press C twice for the cockpit view: the camera sits in the driver's helmet, and when you take a corner a bit too fast the whole world swings around you as the tail steps out — lift off before the marshal has to come.</p>
       <div class="modal-actions"><button class="btn primary" data-modal="close">Got it</button></div>
       <div class="hint" style="margin-top:10px">${gamepadConnected ? '🎮 Controller detected.' : 'No controller detected — connect a gamepad and press a button to enable it.'}</div>`);
     modal.querySelectorAll<HTMLButtonElement>('[data-modal]').forEach((b) => { b.onclick = () => this.closeModal(); });

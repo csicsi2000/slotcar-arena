@@ -9,7 +9,7 @@ function car(partial: Partial<CarVisual> & { id: number; s: number }): CarVisual
     world: { x: 0, z: 0 }, worldY: 0, falling: false, worldAngle: 0, gripLoad: 0,
     lane: 0, lap: 0, position: 1, bestLap: 0, lastLap: 0, laps: [], penalties: 0,
     wear: 0, slide: 0, finished: false, fuel: 1, pitRequest: false, pitTimer: 0,
-    yawOffset: 0, ...partial,
+    yawOffset: 0, jumpStart: false, ...partial,
   };
 }
 

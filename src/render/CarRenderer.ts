@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CAR_COLORS, clamp } from '../core/types';
+import { CAR_COLORS, driftAngle } from '../core/types';
 import type { CarVisual, Vec2 } from '../core/types';
 import { PHYSICS } from '../physics/CarPhysics';
 import type { TrackModel } from '../track/TrackModel';
@@ -138,6 +138,12 @@ export class CarRenderer {
     const color = CAR_COLORS[colorIndex % CAR_COLORS.length];
     const style = colorIndex % 4;
     const group = new THREE.Group();
+    // Vehicle orientation order: yaw about the world up axis, then pitch
+    // about the car's own lateral axis, then roll about its forward axis
+    // (three.js applies the last-listed axis first, in local space). The
+    // default 'XYZ' order would roll about the WORLD x axis, which is only
+    // the car's forward axis when the heading happens to point that way.
+    group.rotation.order = 'YZX';
     const disposables: { dispose(): void }[] = [];
 
     const addMesh = (
@@ -498,6 +504,9 @@ export class CarRenderer {
   /** A detailed yellow safety car with lightbar and roof beacons. */
   static createSafetyCar(): { group: THREE.Group; beacon: THREE.Mesh; dispose(): void } {
     const group = new THREE.Group();
+    // Same vehicle orientation order as the racing cars: yaw, then pitch,
+    // then roll in the car's own frame.
+    group.rotation.order = 'YZX';
     const disposables: { dispose(): void }[] = [];
     const bodyMat = new THREE.MeshPhysicalMaterial({
       color: 0xffcf2e, roughness: 0.22, metalness: 0.35, clearcoat: 0.9,
@@ -581,16 +590,24 @@ export class CarRenderer {
 
       // Oversteer slip: the tail steps out, so the nose points INTO the
       // corner (heading +sign(k)·angle from the tangent — rotation.y is the
-      // negated heading, hence the minus). The angle grows with speed like a
-      // real slot car pivoting on its guide pin at racing pace.
-      const slipYaw = !visual.deslotted && sample
-        ? -Math.sign(sample.curvature) * visual.slide
-          * (0.1 + 0.22 * clamp(visual.speed / PHYSICS.maxSpeed, 0, 1))
+      // negated heading, hence the minus). One shared curve (driftAngle)
+      // drives this, the roll below and the cockpit camera, so all three
+      // always agree; it starts as soon as the corner eats into the grip
+      // budget, so a car that is merely a bit too fast already drifts like a
+      // real Carrera Digital 124 pivoting on its guide pin.
+      const slipHeading = !visual.deslotted && sample
+        ? driftAngle(sample.curvature, visual.slide, visual.gripLoad, visual.speed, PHYSICS.maxSpeed)
         : 0;
-      obj.group.rotation.y = -angle + slipYaw;
+      obj.group.rotation.y = -angle - slipHeading;
+      // Pitch: the body follows the track gradient — nose up on a climb, down
+      // on a descent — instead of sitting horizontal on slopes. Off the slot
+      // the free car rocks on its tyres instead.
       obj.group.rotation.z = visual.deslotted
         ? Math.sin(time * 6) * 0.1 + (visual.falling ? Math.sin(time * 11) * 0.22 : 0)
-        : visual.slide * 0.07;
+        : track.slopeAt(visual.s);
+      // Roll: weight transfer banks a drifting car toward the outside of the
+      // corner, curvature-signed like the slip yaw above.
+      obj.group.rotation.x = !visual.deslotted && sample ? slipHeading * 0.22 : 0;
 
       obj.ring.visible = visual.id === localId;
 

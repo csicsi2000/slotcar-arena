@@ -60,6 +60,10 @@ describe('F1 start lights', () => {
     expect(human.penalties).toHaveLength(0);
     expect(penaltyTime(human)).toBe(0);
     expect(race.events.some((e) => e.kind === 'penalty' && e.text.includes('jump start'))).toBe(true);
+    // The snapshot carries the verdict, so the offender's own HUD can say
+    // why they suddenly sit at the back.
+    expect(race.snapshot().cars.find((c) => c.id === 0)!.jumpStart).toBe(true);
+    expect(race.snapshot().cars.find((c) => c.id === 1)!.jumpStart).toBe(false);
     // The offender is restaged on the rearmost box and held there: its
     // throttle is ignored until lights out.
     expect(track.forwardDistance(human.s, robot.s)).toBeCloseTo(7.5, 4);

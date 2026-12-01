@@ -79,4 +79,19 @@ describe('TrackModel', () => {
     expect(Math.max(...k)).toBeGreaterThan(0.02);
     expect(Math.min(...k)).toBeLessThan(-0.02);
   });
+
+  it('reports the surface pitch along the lap so cars can angle on slopes', () => {
+    // A circuit without elevations is table-flat: no pitch anywhere.
+    const flat = makeTrack();
+    expect(flat.slopeAt(0)).toBe(0);
+    expect(flat.slopeAt(flat.length * 0.5)).toBe(0);
+
+    // Lombardy Speedway's bridge: a climb, a plateau, then the descent.
+    const bridge = new TrackModel(BUILTIN_MAPS.find((m) => m.id === 'builtin_monza_day')!);
+    const at = (frac: number) => frac * bridge.length;
+    expect(bridge.slopeAt(at(0.345))).toBeGreaterThan(0.02);
+    expect(bridge.slopeAt(at(0.45))).toBeCloseTo(0, 2);
+    expect(bridge.slopeAt(at(0.555))).toBeLessThan(-0.02);
+    expect(bridge.slopeAt(at(0.1))).toBeCloseTo(0, 2);
+  });
 });

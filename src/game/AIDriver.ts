@@ -1,4 +1,4 @@
-import { emptyInput, type CarInput, type CarState, type Difficulty } from '../core/types';
+import { emptyInput, type CarInput, type CarState, type Difficulty, type SessionType } from '../core/types';
 import { gripAvailable, gripDemand, PHYSICS } from '../physics/CarPhysics';
 import type { TrackModel } from '../track/TrackModel';
 
@@ -29,7 +29,14 @@ export class AIDriver {
     this.skill = 0.94 + Math.random() * 0.12;
   }
 
-  update(car: CarState, track: TrackModel, cars: CarState[], dt: number): CarInput {
+  /** Session facts the pit strategy needs; a full SessionState satisfies it. */
+  update(
+    car: CarState,
+    track: TrackModel,
+    cars: CarState[],
+    dt: number,
+    session?: { type: SessionType; totalLaps: number },
+  ): CarInput {
     const input = emptyInput();
     // Deslotted cars are put back by the marshal automatically.
     if (car.deslotted || car.finished) return input;
@@ -94,14 +101,42 @@ export class AIDriver {
     }
     input.laneChangeHeld = this.wishTimer > 0;
 
-    // Pit strategy: box for fuel or tyres when approaching the pit entry.
-    // The box can be taken from any lane now, so arming the request is all
-    // that is needed.
-    const needsService = car.fuel < 0.3 || car.wear > 0.65;
+    // Pit strategy: box for fuel or tyres when the car cannot reach the end of
+    // the race without service. The box can be taken from any lane now, so
+    // arming the request is all that is needed.
+    const needsService = this.needsService(car, track, session);
     const toEntry = track.forwardDistance(car.s, track.pitEntryS);
-    if (needsService && !car.inPit && toEntry < 260) {
-      if (!car.pitRequest) input.pitToggle = true;
+    if (!car.inPit) {
+      if (needsService && !car.pitRequest && toEntry < 260) input.pitToggle = true;
+      // The reason for a stop can disappear again once the finish line is
+      // close enough to reach on what is left: take the box call back.
+      if (!needsService && car.pitRequest) input.pitToggle = true;
     }
     return input;
+  }
+
+  /**
+   * True when the car should be boxed: fuel or tyres are past their stop
+   * threshold — unless the race can be finished on what is left, in which
+   * case there is no reason to stop at all. Without session info (practice,
+   * qualifying, tests) the plain thresholds decide.
+   */
+  private needsService(
+    car: CarState,
+    track: TrackModel,
+    session?: { type: SessionType; totalLaps: number },
+  ): boolean {
+    let needed = car.fuel < 0.3 || car.wear > 0.65;
+    if (needed && session && session.type === 'race' && session.totalLaps > 0) {
+      // Distance still to drive, in laps; the finish line is the lap wrap.
+      const lapsLeft = Math.max(0, session.totalLaps - car.lap)
+        + track.forwardDistance(car.s, 0) / track.length;
+      // A tank lasts fuelLaps laps even flat out, so keep a small margin.
+      const fuelLasts = car.fuel * PHYSICS.fuelLaps > lapsLeft + 0.15;
+      // Grip loss only turns heavy well past the stop threshold.
+      const tyresLast = car.wear + lapsLeft * PHYSICS.wearPerLap < 0.8;
+      if (fuelLasts && tyresLast) needed = false;
+    }
+    return needed;
   }
 }

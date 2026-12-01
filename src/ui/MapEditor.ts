@@ -2,6 +2,7 @@ import type { CrossingMode, MapDefinition, Theme, Vec2 } from '../core/types';
 import { planBridges } from '../track/Crossings';
 import { uid } from '../core/types';
 import { validateMap } from '../track/MapFormat';
+import { checkTrack, type TrackIssues } from '../track/TrackCheck';
 import { TrackModel } from '../track/TrackModel';
 
 interface EditorCallbacks {
@@ -32,6 +33,10 @@ export class MapEditor {
   private bridgeHeight = 5;
   private crossingList: HTMLElement;
   private crossingKey = '';
+  private issues: HTMLElement;
+  /** Debounce handle for the usability check — it must not run per drag frame. */
+  private checkTimer: number | null = null;
+  private issueKey = '';
 
   constructor(root: HTMLElement, source: MapDefinition | undefined, callbacks: EditorCallbacks) {
     this.callbacks = callbacks;
@@ -54,7 +59,7 @@ export class MapEditor {
       <div class="editor-head">
         <div>
           <h2>Track Editor</h2>
-          <p class="muted">Click empty space to add a point · drag points to move · right-click a point to delete</p>
+          <p class="muted">Click empty space to add a point · drag points to move · right-click a point to delete · “Race this track” brings you straight back here afterwards</p>
         </div>
         <button class="btn ghost" data-act="close">Close</button>
       </div>
@@ -73,12 +78,14 @@ export class MapEditor {
           <label>Pit end <span class="value" id="ed-pit1-v">${Math.round(this.map.pit.end * 100)}%</span>
             <input id="ed-pit1" type="range" min="5" max="95" step="1" value="${Math.round(this.map.pit.end * 100)}" /></label>
           <label style="display:flex;gap:8px;align-items:center"><input id="ed-bridge" type="checkbox" style="width:auto;margin:0" /> Auto bridges where the track crosses itself</label>
-          <label>Bridge height <span class="value" id="ed-bridge-h-v">5 m</span>
+          <label>Level height <span class="value" id="ed-bridge-h-v">5 m</span>
             <input id="ed-bridge-h" type="range" min="3" max="10" step="0.5" value="5" /></label>
+          <p class="hint">Where several passes overlap, the levels stack automatically: a triple crossing becomes 5 m over 10 m over the table.</p>
           <div class="crossing-list" id="ed-crossings"></div>
           <label>Lane-change points <span class="value" id="ed-lc-v">6</span>
             <input id="ed-lc" type="range" min="0" max="12" step="1" value="6" /></label>
           <p class="hint">The pit lane runs along the outside of the track between these two points of the lap. Lane-change points alternate between two-way and one-way. Wherever the track crosses itself, choose a bridge (one pass is lifted over the other) or a flat crossing.</p>
+          <div class="editor-issues" id="ed-issues"></div>
           <div class="editor-actions">
             <button class="btn primary" data-act="save">Save to library</button>
             <button class="btn" data-act="test">Race this track</button>
@@ -95,6 +102,7 @@ export class MapEditor {
     this.ctx = this.canvas.getContext('2d')!;
     this.status = this.root.querySelector('#ed-status') as HTMLElement;
     this.crossingList = this.root.querySelector('#ed-crossings') as HTMLElement;
+    this.issues = this.root.querySelector('#ed-issues') as HTMLElement;
     // Older maps with a hand-made elevation profile keep it until the author
     // opts into automatic bridges.
     this.autoBridges = this.map.crossings !== undefined || !(this.map.elevations?.length);
@@ -194,7 +202,17 @@ export class MapEditor {
       return;
     }
     this.map = result.map;
-    this.setStatus('Track looks good!', false);
+    // A track may only be saved, exported or raced once it is actually
+    // usable: no overlapping sections, no impossible corners, drivable lanes.
+    const issues = this.runCheck(true);
+    if (issues.errors.length) {
+      this.setStatus(`Not raceable — ${issues.errors[0]}${issues.errors.length > 1
+        ? ` (and ${issues.errors.length - 1} more)` : ''}`, true);
+      return;
+    }
+    const warn = issues.warnings.length
+      ? ` — ${issues.warnings.length} warning${issues.warnings.length === 1 ? '' : 's'}, see the list` : '';
+    this.setStatus(`Track looks good!${warn}`, false);
     if (mode === 'save') this.callbacks.onSave(this.map);
     else if (mode === 'test') this.callbacks.onTest(this.map);
     else this.callbacks.onExport(this.map);
@@ -203,6 +221,35 @@ export class MapEditor {
   private setStatus(text: string, error: boolean): void {
     this.status.textContent = text;
     this.status.className = `editor-status ${error ? 'error' : 'ok'}`;
+  }
+
+  /**
+   * Run the usability check and paint the issue list. The editor redraws on
+   * every drag frame, so `scheduleCheck` debounces it: the list refreshes a
+   * moment after the last edit instead of stalling the pointer.
+   */
+  private scheduleCheck(): void {
+    if (this.checkTimer !== null) return;
+    this.checkTimer = window.setTimeout(() => {
+      this.checkTimer = null;
+      this.runCheck();
+    }, 350);
+  }
+
+  private runCheck(force = false): TrackIssues {
+    const issues = checkTrack(this.map);
+    const key = JSON.stringify(issues);
+    if (!force && key === this.issueKey) return issues;
+    this.issueKey = key;
+    if (!issues.errors.length && !issues.warnings.length) {
+      this.issues.innerHTML = '<div class="issue ok">✓ No problems found — this track is good to race</div>';
+    } else {
+      this.issues.innerHTML = [
+        ...issues.errors.map((e) => `<div class="issue error">✕ ${escapeHtml(e)}</div>`),
+        ...issues.warnings.map((w) => `<div class="issue warn">⚠ ${escapeHtml(w)}</div>`),
+      ].join('');
+    }
+    return issues;
   }
 
   private updateTransform(): void {
@@ -356,7 +403,7 @@ export class MapEditor {
         model = null;
       }
     }
-    if (!model) this.renderCrossingList([], []);
+    if (!model) this.renderCrossingList([], [], []);
 
     if (model) {
       // Draw pit lane zone along the outside edge
@@ -489,24 +536,40 @@ export class MapEditor {
     ctx.fillStyle = '#7f8ba3';
     ctx.font = '12px system-ui, sans-serif';
     ctx.fillText(`${pts.length} control points`, 12, 20);
+
+    // Debounced so dragging a point around does not rebuild the check
+    // every frame.
+    this.scheduleCheck();
   }
 
   /** Regenerate the elevation profile from the crossing choices. */
   private applyBridges(model: TrackModel): TrackModel {
     if (!this.autoBridges) {
-      this.renderCrossingList(model.crossings.map(() => 'bridge'), [], false);
+      this.renderCrossingList(model.crossings.map(() => 'bridge'), [], []);
       return model;
     }
     const modes: CrossingMode[] = model.crossings.map((_, i) => this.map.crossings?.[i] ?? 'bridge');
     const plan = planBridges(model, modes, this.bridgeHeight);
     this.map.crossings = modes;
     this.map.elevations = plan.elevations;
-    this.renderCrossingList(modes, plan.conflicts);
-    return new TrackModel(this.map);
+    const next = new TrackModel(this.map);
+    // How high each bridged pass ends up — with stacked levels this shows
+    // 5 m, 10 m, 15 m … so the author can see the multi-level plan.
+    const heights: (number | null)[] = next.crossings.map((c) => {
+      const rise = Math.abs(next.heightAtS(c.sA) - next.heightAtS(c.sB));
+      return rise > 0.6 ? Math.max(next.heightAtS(c.sA), next.heightAtS(c.sB)) : null;
+    });
+    this.renderCrossingList(modes, plan.conflicts, heights);
+    return next;
   }
 
-  private renderCrossingList(modes: CrossingMode[], conflicts: number[], auto = this.autoBridges): void {
-    const key = `${auto}|${modes.join(',')}|${conflicts.join(',')}`;
+  private renderCrossingList(
+    modes: CrossingMode[],
+    conflicts: number[],
+    heights: (number | null)[],
+    auto = this.autoBridges,
+  ): void {
+    const key = `${auto}|${modes.join(',')}|${conflicts.join(',')}|${heights.join(',')}`;
     if (key === this.crossingKey) return;
     this.crossingKey = key;
     if (!modes.length) {
@@ -517,14 +580,20 @@ export class MapEditor {
       this.crossingList.innerHTML = `<p class="hint">${modes.length} crossing(s) — automatic bridges are off, the saved elevation profile is kept.</p>`;
       return;
     }
-    this.crossingList.innerHTML = modes.map((mode, i) => `
+    this.crossingList.innerHTML = modes.map((mode, i) => {
+      const note = mode !== 'bridge' || heights[i] == null ? ''
+        : conflicts.includes(i)
+          ? '<span class="hint">No room for a ramp — stays flat</span>'
+          : `<span class="crossing-level">${Math.round(heights[i]!)} m${Math.round(heights[i]!) > this.bridgeHeight + 0.5 ? ' — stacked level' : ''}</span>`;
+      return `
       <label class="crossing-row">Crossing ${i + 1}
         <select data-crossing="${i}">
           <option value="bridge" ${mode === 'bridge' ? 'selected' : ''}>Bridge</option>
           <option value="flat" ${mode === 'flat' ? 'selected' : ''}>Flat crossing</option>
         </select>
-        ${conflicts.includes(i) ? '<span class="hint">Too close to another crossing for a ramp — stays flat</span>' : ''}
-      </label>`).join('');
+        ${note}
+      </label>`;
+    }).join('');
     this.crossingList.querySelectorAll<HTMLSelectElement>('[data-crossing]').forEach((select) => {
       select.onchange = () => {
         const idx = Number(select.dataset.crossing);
@@ -537,6 +606,8 @@ export class MapEditor {
   }
 
   destroy(): void {
+    if (this.checkTimer !== null) window.clearTimeout(this.checkTimer);
+    this.checkTimer = null;
     this.observer?.disconnect();
     this.observer = null;
     this.root.remove();

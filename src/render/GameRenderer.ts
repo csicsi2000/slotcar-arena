@@ -148,6 +148,9 @@ export class GameRenderer {
     this.scPrev = { s: safety.s, lat: lateral };
     group.position.set(p.x, sample.y + 0.08, p.z);
     group.rotation.y = -(this.track.headingAt(safety.s) + this.scYaw);
+    // Like the racers, the safety car pitches with the track gradient
+    // instead of sitting level on climbs and descents.
+    group.rotation.z = this.track.slopeAt(safety.s);
     this.safetyCar.beacon.visible = safety.phase !== 'parked' && Math.sin(this.time * 12) > 0;
   }
 

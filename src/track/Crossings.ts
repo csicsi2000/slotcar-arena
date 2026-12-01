@@ -1,4 +1,4 @@
-import type { CrossingMode, ElevationPoint, MapDefinition, Vec2 } from '../core/types';
+import { smoothstep, type CrossingMode, type ElevationPoint, type MapDefinition, type Vec2 } from '../core/types';
 import type { TrackModel } from './TrackModel';
 
 /** A place where the centreline crosses itself. */
@@ -52,7 +52,12 @@ export function findCrossings(track: TrackModel): Crossing[] {
       const sB = track.wrapS(c.s + track.forwardDistance(c.s, d.s) * hit.u);
       const dot = Math.abs(a.tangent.x * c.tangent.x + a.tangent.z * c.tangent.z);
       const pos = { x: a.pos.x + (b.pos.x - a.pos.x) * hit.t, z: a.pos.z + (b.pos.z - a.pos.z) * hit.t };
-      if (result.some((r) => Math.hypot(r.pos.x - pos.x, r.pos.z - pos.z) < 4)) continue;
+      // Only the *same* pair of passes dedupes (a near-tangent double hit).
+      // Distinct pairs that cross at the same spot — a triple overlap, where
+      // three passes meet — must all be kept so every pass can be given its
+      // own bridge level.
+      if (result.some((r) => Math.abs(track.signedDistance(r.sA, sA)) < 3
+        && Math.abs(track.signedDistance(r.sB, sB)) < 3)) continue;
       result.push({ sA, sB, pos, angle: Math.acos(Math.min(1, dot)) });
     }
   }
@@ -67,68 +72,142 @@ export interface BridgePlan {
   raised: (number | null)[];
 }
 
+/** One raised stretch of road: a trapezoid over the arc window [start, end]. */
+interface Bridge {
+  start: number;
+  end: number;
+  /** Full height reached over the plateau (ramp + plateau + ramp). */
+  height: number;
+  /** Ramp length in metres on each side, sized from the final height. */
+  ramp: number;
+  /** Crossing index that created this bridge (excluded when judging its own level). */
+  from: number;
+}
+
+/** Height of the trapezoid stack at arc length s (wrap-safe). */
+function bridgeHeightAt(bridges: Bridge[], s: number, track: TrackModel): number {
+  let h = 0;
+  for (const b of bridges) {
+    const span = b.end - b.start;
+    const into = track.forwardDistance(b.start, s);
+    if (into > span) continue;
+    let hb = b.height;
+    if (into < b.ramp) hb *= smoothstep(into / b.ramp);
+    else if (into > span - b.ramp) hb *= smoothstep((span - into) / b.ramp);
+    h = Math.max(h, hb);
+  }
+  return h;
+}
+
+/** Which pass of a crossing is lifted, and which stays low. */
+function pickPasses(c: Crossing, track: TrackModel, busy: (s: number) => boolean): { up: number; low: number } {
+  const up = busy(c.sB) && !busy(c.sA) ? c.sA : c.sB;
+  return { up, low: up === c.sA ? c.sB : c.sA };
+}
+
 /**
  * Build an elevation profile that lifts one pass over the other at every
  * crossing marked 'bridge'. The pass away from the pits and the start line is
  * preferred, so the grid and the box lane stay on the table.
+ *
+ * Where three or more passes overlap, the levels stack: a pass that crosses
+ * another already-raised pass is lifted by a further `height` on top of it,
+ * so a triple overlap becomes a real multi-level bridge (table / `height` /
+ * `2 × height`). Heights relax to a fixpoint — each pass only ever needs to
+ * clear what it actually crosses — and any crossing that cannot be given a
+ * clear level (its ramp would drag the other pass up with it) falls back to
+ * a flat crossing and is reported as a conflict.
  */
 export function planBridges(track: TrackModel, modes: CrossingMode[], height = 5): BridgePlan {
   const crossings = findCrossings(track);
   const L = track.length;
-  const ramp = Math.max(30, height * 7);
-  const intervals: { start: number; end: number; idx: number }[] = [];
   const raised: (number | null)[] = crossings.map(() => null);
   const conflicts: number[] = [];
 
   const busy = (s: number) => track.inPitZone(s) || track.forwardDistance(s, 0) < 40
     || track.forwardDistance(0, s) < 25;
 
-  crossings.forEach((c, idx) => {
-    if ((modes[idx] ?? 'bridge') !== 'bridge') return;
-    const up = busy(c.sB) && !busy(c.sA) ? c.sA : c.sB;
-    const low = up === c.sA ? c.sB : c.sA;
-    const plateau = Math.min(40, (track.map.width + 4) / (2 * Math.max(0.35, Math.sin(c.angle))) + 4);
-    const start = up - plateau - ramp;
-    const end = up + plateau + ramp;
-    // The other pass must stay flat, so it may not sit under this ramp.
-    const lowInside = track.forwardDistance(track.wrapS(start), low) < end - start;
-    if (lowInside) {
-      conflicts.push(idx);
-      return;
-    }
-    raised[idx] = up;
-    intervals.push({ start, end, idx });
-  });
+  // Start optimistic: every 'bridge' crossing wants a bridge. Crossings that
+  // cannot be satisfied drop out one at a time and the rest re-plan without
+  // them, so the survivors always form a consistent stack.
+  let active = crossings
+    .map((c, idx) => ({ c, idx }))
+    .filter(({ idx }) => (modes[idx] ?? 'bridge') === 'bridge');
 
-  // Merge overlapping raised sections into one long viaduct.
-  intervals.sort((a, b) => a.start - b.start);
-  const merged: { start: number; end: number }[] = [];
-  for (const iv of intervals) {
-    const last = merged[merged.length - 1];
-    if (last && iv.start <= last.end) last.end = Math.max(last.end, iv.end);
-    else merged.push({ start: iv.start, end: iv.end });
-  }
-  if (merged.length > 1) {
-    const first = merged[0];
-    const last = merged[merged.length - 1];
-    if (last.end - L >= first.start) {
-      first.start = last.start - L;
-      merged.pop();
+  let bridges: Bridge[] = [];
+  while (active.length) {
+    // Height fixpoint: raising one pass can put it under another, so repeat
+    // until no bridge grows any further. Heights only ever rise, and every
+    // level costs one iteration, so this converges in at most one per
+    // crossing — the cap is just belt and braces.
+    for (let iter = 0; iter <= crossings.length + 1; iter++) {
+      let changed = false;
+      const next: Bridge[] = [];
+      for (const { c, idx } of active) {
+        const { up, low } = pickPasses(c, track, busy);
+        // Exclude this crossing's own bridge when judging what the low pass
+        // already carries: including it would feed the ramp's own height back
+        // into its target and spiral upwards.
+        const lowH = bridgeHeightAt(bridges.filter((b) => b.from !== idx), low, track);
+        const target = Math.max(height, lowH + height);
+        const plateau = Math.min(40, (track.map.width + 4) / (2 * Math.max(0.35, Math.sin(c.angle))) + 4);
+        const ramp = Math.max(30, target * 7);
+        next.push({ start: up - plateau - ramp, end: up + plateau + ramp, height: target, ramp, from: idx });
+        const prev = bridges.find((b) => b.from === idx);
+        if (!prev || prev.height !== target) changed = true;
+      }
+      bridges = next;
+      if (!changed) break;
     }
+
+    // A crossing is only satisfied when its two passes really ended up a full
+    // level apart — the ramp of another bridge may still cover the low pass,
+    // or the up window may have swallowed the low pass's own arc.
+    const failed = active.filter(({ c }) => {
+      const { up, low } = pickPasses(c, track, busy);
+      return bridgeHeightAt(bridges, up, track) - bridgeHeightAt(bridges, low, track) < height * 0.75;
+    });
+    if (!failed.length) break;
+
+    // Demote the deepest-stack offender to a flat crossing and re-plan the
+    // rest around it; its own bridge must not count as an "excluded" level.
+    failed.sort((a, b) =>
+      bridgeHeightAt(bridges, pickPasses(b.c, track, busy).up, track)
+      - bridgeHeightAt(bridges, pickPasses(a.c, track, busy).up, track));
+    const worst = failed[0];
+    conflicts.push(worst.idx);
+    active = active.filter((a) => a !== worst);
+    bridges = [];
   }
 
+  for (const { c, idx } of active) {
+    raised[idx] = pickPasses(c, track, busy).up;
+  }
+
+  // Envelope of all bridges: every trapezoid contributes its corners, and
+  // each corner is lifted to the max of every bridge covering it, so stacked
+  // and overlapping viaducts never dip below a level they must clear.
   const points: ElevationPoint[] = [];
-  for (const m of merged) {
-    const at = (s: number) => track.wrapS(s) / L;
-    points.push(
-      { at: at(m.start), height: 0 },
-      { at: at(m.start + ramp), height },
-      { at: at(m.end - ramp), height },
-      { at: at(m.end), height: 0 },
-    );
+  const cornerAt = (s: number) => {
+    points.push({ at: track.wrapS(s) / L, height: bridgeHeightAt(bridges, s, track) });
+  };
+  for (const b of bridges) {
+    cornerAt(b.start);
+    cornerAt(b.start + b.ramp);
+    if (b.end - b.start > 2 * b.ramp + 0.5) cornerAt(b.end - b.ramp);
+    cornerAt(b.end);
   }
   points.sort((a, b) => a.at - b.at);
-  return { elevations: points, conflicts, raised };
+  // Collapse corners that land on (almost) the same fraction of the lap,
+  // keeping the tallest — a stack's inner corner is also the outer corner of
+  // the level below it.
+  const merged: ElevationPoint[] = [];
+  for (const p of points) {
+    const last = merged[merged.length - 1];
+    if (last && Math.abs(p.at - last.at) < 1e-4) last.height = Math.max(last.height, p.height);
+    else merged.push({ ...p });
+  }
+  return { elevations: merged, conflicts: conflicts.sort((a, b) => a - b), raised };
 }
 
 /** Return a copy of the map with bridges generated from its crossing modes. */

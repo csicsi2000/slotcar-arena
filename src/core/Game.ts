@@ -52,6 +52,9 @@ export class Game {
   private touchPoints = new Map<number, { x: number; y: number }>();
   private gesture: { dist: number; mx: number; my: number } | null = null;
   private cameraMode: CameraMode = 'follow';
+  /** The map being test-driven from the editor, if any — gives the HUD its
+   * "back to the editor" button so a test lap is never a one-way trip. */
+  private testMap: MapDefinition | null = null;
 
   private menuOpen = true;
   private resultShown = false;
@@ -149,6 +152,7 @@ export class Game {
       difficulty: this.difficulty,
       soundEnabled: this.sound.enabled,
       safetyCarEnabled: this.safetyCarEnabled,
+      testingCustom: !!this.testMap,
     };
   }
 
@@ -175,7 +179,9 @@ export class Game {
   private frame = (now: number): void => {
     const dt = Math.min(0.05, Math.max(0, (now - this.lastFrame) / 1000));
     this.lastFrame = now;
-    const active = !this.menuOpen && !this.ui.hasOverlay && !this.ui.isRotationLocked;
+    // The track editor covers the screen: a test drive parked behind it must
+    // freeze, exactly like the menu does.
+    const active = !this.menuOpen && !this.ui.hasOverlay && !this.ui.editorOpen && !this.ui.isRotationLocked;
     this.pollGamepad(active);
 
     if (active && this.role !== 'guest' && this.race) {
@@ -211,7 +217,10 @@ export class Game {
       ? this.predictor.update(dt, this.localInput(), this.snapshot, this.track, now)
       : null;
     const driven = ghost ?? local;
-    this.sound.update(
+    // A frozen frame (menu or editor open) must not leave the engine droning
+    // at its last speed for as long as the overlay stays up.
+    if (!active) this.sound.update(0, 0, 0, false, 0);
+    else this.sound.update(
       driven?.speed ?? 0,
       driven ? this.localInput().throttle : 0,
       driven?.slide ?? 0,
@@ -304,7 +313,9 @@ export class Game {
     if (this.race) {
       for (const [id, driver] of this.aiDrivers) {
         const car = this.race.getCar(id);
-        if (car) inputs.set(id, driver.update(car, this.track, this.race.cars, dt));
+        // The session tells the robots how much race is left, so they only
+        // box when a stop is actually needed to reach the flag.
+        if (car) inputs.set(id, driver.update(car, this.track, this.race.cars, dt, this.race.session));
       }
     }
     return inputs;
@@ -336,6 +347,11 @@ export class Game {
         this.lastCountdownBeep = 0;
         this.sound.play('go');
       }
+    }
+    // Event cues also run while the lights are still on: a jump start is
+    // demoted mid-countdown and its chime must not wait for — and then be
+    // mistaken for something at — lights out.
+    if (session.phase === 'countdown' || session.phase === 'running') {
       for (const ev of snap.events) {
         if (ev.id <= this.lastEventId) continue;
         this.lastEventId = ev.id;
@@ -346,6 +362,8 @@ export class Game {
           this.sound.play('finish');
         }
       }
+    }
+    if (session.phase === 'running') {
       if (snap.safety.active && !this.wasSafetyActive) this.sound.play('penalty');
       this.wasSafetyActive = snap.safety.active;
     }
@@ -431,7 +449,9 @@ export class Game {
         ? `Host · ${this.peerCars.size} rival(s)`
         : this.role === 'guest' ? 'Connected' : 'Solo',
       cameraMode: this.cameraMode,
+      testingCustom: !!this.testMap,
       nextLaneChange,
+      jumpStart: local?.jumpStart ?? false,
       events: snap.events,
       standings,
       weekend: {
@@ -559,7 +579,7 @@ export class Game {
   }
 
   private toggleCamera(): void {
-    this.cameraMode = this.cameraMode === 'overview' ? 'follow' : 'overview';
+    this.cameraMode = this.renderer.camera.toggle();
   }
 
   private remoteInput(carId: number): CarInput {
@@ -647,7 +667,7 @@ export class Game {
         }
         break;
       case 'map':
-        if (this.role === 'guest') this.loadMap(msg.map);
+        if (this.role === 'guest') { this.testMap = null; this.loadMap(msg.map); }
         break;
       case 'state':
         if (this.role === 'guest') {
@@ -701,6 +721,7 @@ export class Game {
     this.role = 'solo';
     this.localId = 0;
     this.carIdAssigned = false;
+    this.testMap = null;
     this.peerCars.clear();
     this.peerNames.clear();
     this.hostName = '';
@@ -726,6 +747,7 @@ export class Game {
       return;
     }
     if (!this.race) return;
+    this.testMap = null;
     if (this.race.weekendActive) this.race.cancelWeekend();
     this.race.startSession(type);
     this.afterSessionBegin();
@@ -738,6 +760,7 @@ export class Game {
       return;
     }
     if (!this.race) return;
+    this.testMap = null;
     this.race.startWeekend();
     this.afterSessionBegin();
   }
@@ -875,6 +898,7 @@ export class Game {
         const map = BUILTIN_MAPS.find((m) => m.id === id) ?? this.store.get(id);
         if (!map) return;
         if (this.role === 'guest') { this.ui.toast('The host chooses the circuit', 'warn'); return; }
+        this.testMap = null;
         this.loadMap(map);
         this.ui.closeModal();
         this.refreshMenu();
@@ -882,13 +906,20 @@ export class Game {
       }
       case 'open-editor':
       case 'editor':
+        this.testMap = null;
         this.ui.showEditor(undefined);
         return;
       case 'edit-map': {
         const map = this.store.get(String(payload));
+        this.testMap = null;
         if (map) this.ui.showEditor(map);
         return;
       }
+      case 'edit-track':
+        // Back into the editor from a test drive — the draft comes back
+        // exactly as it was raced, points and all.
+        if (this.testMap) this.ui.showEditor(this.testMap);
+        return;
       case 'save-map':
         try {
           this.store.save(payload as MapDefinition);
@@ -900,6 +931,9 @@ export class Game {
         if (this.role === 'guest') { this.ui.toast('The host chooses the circuit', 'warn'); return; }
         this.loadMap(map);
         this.startSession('practice');
+        // Kept after the session start (which clears any earlier test) so
+        // the HUD can offer the way back into the editor.
+        this.testMap = map;
         return;
       }
       case 'export-map': {
