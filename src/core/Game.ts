@@ -11,6 +11,7 @@ import { PHYSICS } from '../physics/CarPhysics';
 import { GameRenderer } from '../render/GameRenderer';
 import { codeToLink, inviteCodeFromLocation, P2P, type NetMessage } from '../net/P2P';
 import { SnapshotBuffer } from '../net/SnapshotBuffer';
+import { OwnCarPredictor } from '../net/OwnCarPredictor';
 import { UI, type MenuData } from '../ui/UI';
 import { AIDriver } from '../game/AIDriver';
 import { SoundManager } from '../audio/SoundManager';
@@ -36,6 +37,9 @@ export class Game {
   private snapshot: RaceSnapshot | null = null;
   /** Guest-side buffer: turns the host's periodic snapshots into smooth motion. */
   private netBuffer = new SnapshotBuffer();
+  /** Guest-side prediction of the local car: same physics, live input,
+   * eased toward the host's authoritative snapshots every arrival. */
+  private predictor = new OwnCarPredictor();
 
   private keys = new Set<string>();
   /** Polled once per frame: right trigger = throttle, A/RB = lane change. */
@@ -61,6 +65,9 @@ export class Game {
   private peerNames = new Map<number, string>();
   /** The host's racer name, learned from the welcome message on guests. */
   private hostName = '';
+  /** Guests: the welcome message has assigned our car id. Until then
+   * localId is a meaningless 0 and nothing may be predicted or replaced. */
+  private carIdAssigned = false;
   private remoteInputs = new Map<number, CarInput>();
   private aiDrivers = new Map<number, AIDriver>();
   private aiCount = 2;
@@ -124,6 +131,7 @@ export class Game {
     }
     this.snapshot = null;
     this.netBuffer.clear();
+    this.predictor.clear();
     this.resultShown = false;
     if (this.role !== 'guest' && this.p2p) this.p2p.send(null, { type: 'map', map });
   }
@@ -195,22 +203,32 @@ export class Game {
     }
 
     const local = this.snapshot ? this.localCar(this.snapshot) : undefined;
+    // The guest's own car is predicted locally from live input at full frame
+    // rate, so it answers the controller immediately like the host player's
+    // car instead of a delayed remote one. Every arrival reconciles it back
+    // toward the host's authoritative state.
+    const ghost = active && this.role === 'guest' && this.carIdAssigned && this.snapshot
+      ? this.predictor.update(dt, this.localInput(), this.snapshot, this.track, now)
+      : null;
+    const driven = ghost ?? local;
     this.sound.update(
-      local?.speed ?? 0,
-      local ? this.localInput().throttle : 0,
-      local?.slide ?? 0,
+      driven?.speed ?? 0,
+      driven ? this.localInput().throttle : 0,
+      driven?.slide ?? 0,
       this.snapshot?.safety.active ?? false,
-      local?.gripLoad ?? 0,
+      driven?.gripLoad ?? 0,
     );
 
     if (this.snapshot) {
       if (this.role === 'guest') this.playSessionSounds(this.snapshot);
       this.checkResults(this.snapshot);
       this.updateHUD(this.snapshot);
-      // Guests render from the interpolation buffer on a clock delayed past
-      // the snapshot cadence, so cars glide between arrivals instead of
-      // stepping at them. HUD and sounds still use the newest snapshot.
-      const view = this.role === 'guest' ? this.netBuffer.sample(now, this.track) : null;
+      // Guests render from the interpolation buffer on a clock that trails
+      // the host's simulation time, so cars glide between arrivals instead
+      // of stepping at them — and immune to arrival jitter, because every
+      // segment spans exactly the host time it covers. HUD and sounds still
+      // use the newest snapshot.
+      const view = this.role === 'guest' ? this.netBuffer.sample(dt, this.track) : null;
       // The F1 start lights are slow-changing, so they always come from the
       // newest snapshot rather than the delayed view.
       const startLights = this.snapshot.session.phase === 'countdown'
@@ -218,7 +236,12 @@ export class Game {
         ? this.snapshot.session.startLights
         : 0;
       if (view) {
-        this.renderer.update(dt, view.cars, this.localId, this.cameraMode, view.safety, startLights);
+        // Everyone else glides between the host's snapshots; our own car
+        // is the locally predicted ghost.
+        const cars = ghost
+          ? view.cars.map((c) => (c.id === this.localId ? ghost : c))
+          : view.cars;
+        this.renderer.update(dt, cars, this.localId, this.cameraMode, view.safety, startLights);
       } else {
         this.renderer.update(dt, this.snapshot.cars, this.localId, this.cameraMode, this.snapshot.safety, startLights);
       }
@@ -556,6 +579,7 @@ export class Game {
     this.peerCars.clear();
     this.peerNames.clear();
     this.hostName = '';
+    this.carIdAssigned = false;
     this.remoteInputs.clear();
     this.localId = 0;
     this.p2p = new P2P({
@@ -617,6 +641,7 @@ export class Game {
         if (this.role === 'guest') {
           this.localId = msg.carId;
           this.hostName = msg.hostName;
+          this.carIdAssigned = true;
           this.ui.setNetLog(`You are racing as car ${msg.carId + 1}.`);
           this.ui.updateMenuPlayers(this.menuData());
         }
@@ -626,8 +651,14 @@ export class Game {
         break;
       case 'state':
         if (this.role === 'guest') {
+          const at = performance.now();
           this.snapshot = msg.snapshot;
-          this.netBuffer.push(msg.snapshot, performance.now());
+          this.netBuffer.push(msg.snapshot, at);
+          // The newest visual for our own car also steers its prediction.
+          if (this.carIdAssigned) {
+            const own = msg.snapshot.cars.find((c) => c.id === this.localId);
+            if (own) this.predictor.reconcile(own, this.track, at);
+          }
           if (msg.snapshot.session.phase !== 'idle' && this.ui.hasOverlay) this.ui.closeModal();
         }
         break;
@@ -669,6 +700,7 @@ export class Game {
     this.p2p = null;
     this.role = 'solo';
     this.localId = 0;
+    this.carIdAssigned = false;
     this.peerCars.clear();
     this.peerNames.clear();
     this.hostName = '';

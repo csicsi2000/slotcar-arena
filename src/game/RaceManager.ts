@@ -4,8 +4,9 @@ import type {
 } from '../core/types';
 import { emptyInput, formatTime, wrapAngle } from '../core/types';
 
-/** Safety-car pace while leading the field, and its faster run in/out. */
-const SAFETY_PACE = 26;
+/** Safety-car pace while leading the field, and its faster run in/out.
+ * Exported so the guest's own-car prediction steps with the same cap. */
+export const SAFETY_PACE = 26;
 const SAFETY_RUN = 38;
 import { branchProfile, PIT_BRANCH_LENGTH, type TrackModel } from '../track/TrackModel';
 import {
