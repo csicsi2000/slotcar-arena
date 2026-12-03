@@ -9,24 +9,33 @@ import type { SpecElement } from './TrackBuilder';
  * a closed centreline — tangent offsets are exact — which means no straight
  * can ever be pulled negative or absurd to "close" the lap.
  *
- * Real grand-prix venues are scaled to slot-car size and rebuilt from proper
- * track pieces — every corner is ONE constant-radius arc, so the curvature
- * through a bend is a flat plateau and never sharpens mid-turn:
+ * Every circuit is imaginary — the names and corners are invented — scaled to
+ * slot-car size and built from proper track pieces: every corner is ONE
+ * constant-radius arc, so the curvature through a bend is a flat plateau and
+ * never sharpens mid-turn.
  *
- *  - Monza: Rettifilio chicane, Curva Grande, Roggia, the Lemos, Ascari,
- *    the Parabolica. (driver-clockwise)
- *  - Spa: La Source, the Eau Rouge/Raidillon climb (with real elevation),
- *    Kemmel, Les Combes, Rivage, Malmedy, the Pouhon double-left, Fagnes,
- *    Stavelot, Blanchimont, the bus stop. (driver-clockwise)
- *  - Monaco: Ste Devote, Beau Rivage, Casino, Mirabeau, the Loews hairpin,
- *    Portier, the tunnel, the Nouvelle chicane, Tabac, the Swimming Pool,
- *    Rascasse, Anthony Noghes. (driver-clockwise)
- *  - Suzuka: First/Second Corner, the S-curves, Degner, the hairpin, Spoon,
- *    then the long back straight OVER the Degner link, 130R and the Casio
- *    chicane — a true figure-eight with a crossover bridge. (winding 0)
- *  - Interlagos: the Senna S, Curva do Sol, the Reta Oposta, Descida do
- *    Lago, Ferradura, Pinheirinho, Bico de Pato, Mergulho, Juncao and the
+ * Grand-prix style circuits:
+ *  - Pinewood Park: the first chicane, the Great Curve, the Mill chicane,
+ *    the two Woodland bends, the Ridge esses and the Long Loop.
+ *    (driver-clockwise)
+ *  - Ardenwald Ring: the Old Mill hairpin, the Red Brook/Steep Rise climb
+ *    (with elevation), the hilltop, Riverside, Chapel bend, the Twin Lefts,
+ *    Moorland, Sawmill, White Wood and the last chicane. (driver-clockwise)
+ *  - Port Lumière: harbour streets — Chapel corner, the Seafront rise, the
+ *    Grand Hotel, Belvedere, the Hotel hairpin, the tunnel, the Quay chicane,
+ *    the Lido and the Fishmarket. (driver-clockwise)
+ *  - Kurogane Eight: the first two corners, the S-curves, the Shrine bends,
+ *    the hairpin, the Ladle, then the long back straight OVER the Shrine
+ *    link, the Fast Arc and the final chicane — a true figure-eight with a
+ *    crossover bridge. (winding 0)
+ *  - Lagoa Verde: the Lagoon S, the Sun Curve, the Lake Descent, the
+ *    Horseshoe, Little Pine, the Duck Bill, the Dive, the Junction and the
  *    climb back to the line. (driver-anticlockwise)
+ *  - Hawksmoor Airfield: Hangar, Windsock, the Tower–Loop–Fuel Dump knot,
+ *    the runway straight, Runway End, Radar, the Swift–Swallow–Swoop snake,
+ *    the Perimeter, the Dip and the Clubhouse. (driver-clockwise)
+ *  - Dustbowl Ring: fourteen corners in a bowl, with the Turn 6–7 chicane
+ *    and hardly a straight to rest on. (driver-clockwise)
  *
  * House circuits:
  *  - Neon City Night: a street figure-eight — the expressway leg is lifted
@@ -38,13 +47,6 @@ import type { SpecElement } from './TrackBuilder';
  *    a dogleg on the back straight.
  *  - Canyon Knot: a trefoil — three lobes and three crossings, every one of
  *    them a bridge, so the lap runs over and under itself.
- *
- * More grand-prix venues:
- *  - Silverstone: Abbey, Farm, the Village–Loop–Aintree knot, Wellington
- *    straight, Brooklands, Luffield, Copse, Maggotts–Becketts–Chapel, Stowe,
- *    Vale and Club. (driver-clockwise)
- *  - Hungaroring: fourteen corners in a bowl, with the Turn 6–7 chicane and
- *    hardly a straight to rest on. (driver-clockwise)
  */
 
 export interface Waypoint {
@@ -179,102 +181,102 @@ function lemniscate(
   });
 }
 
-const MONZA: CircuitSpec = {
+const PINEWOOD: CircuitSpec = {
   id: 'builtin_temple_of_speed',
-  name: 'Monza',
-  description: 'The Temple of Speed in miniature: the Rettifilio chicane, the long Curva Grande, Roggia, both Lemos, Ascari and the Parabolica. Flat out wherever you dare.',
+  name: 'Pinewood Park',
+  description: 'A temple of speed in the pines: the first chicane, the long Great Curve, the Mill chicane, both Woodland bends, the Ridge esses and the sweeping Long Loop. Flat out wherever you dare.',
   theme: 'day',
   width: 6.6,
-  pitFrom: 'monza_pit0',
-  pitTo: 'monza_pit1',
-  safety: 'monza_safety',
+  pitFrom: 'pine_pit0',
+  pitTo: 'pine_pit1',
+  safety: 'pine_safety',
   points: [
-    W(95, 70, 11, 'Rettifilio (right)', { monza_pit0: 0.16, monza_pit1: 0.74, monza_safety: 0.95 }),
-    W(106, 76, 11, 'Rettifilio (left)'),
-    W(150, 64, 42, 'Curva Grande'),
-    W(150, 10, 12, 'Roggia (right)'),
-    W(162, -7, 12, 'Roggia (left)'),
-    W(162, -43, 18, 'Lesmo 1'),
-    W(128, -68, 18, 'Lesmo 2'),
-    W(-20, -78, 15, 'Ascari (right)'),
-    W(-50, -68, 15, 'Ascari (left)'),
-    W(-80, -80, 15, 'Ascari (right)'),
-    W(-124, -44, 30, 'Parabolica (entry)'),
-    W(-132, 70, 34, 'Parabolica'),
+    W(95, 70, 11, 'First chicane (right)', { pine_pit0: 0.16, pine_pit1: 0.74, pine_safety: 0.95 }),
+    W(106, 76, 11, 'First chicane (left)'),
+    W(150, 64, 42, 'Great Curve'),
+    W(150, 10, 12, 'Mill chicane (right)'),
+    W(162, -7, 12, 'Mill chicane (left)'),
+    W(162, -43, 18, 'Woodland 1'),
+    W(128, -68, 18, 'Woodland 2'),
+    W(-20, -78, 15, 'Ridge (right)'),
+    W(-50, -68, 15, 'Ridge (left)'),
+    W(-80, -80, 15, 'Ridge (right)'),
+    W(-124, -44, 30, 'Long Loop (entry)'),
+    W(-132, 70, 34, 'Long Loop'),
   ],
 };
 
-const SPA: CircuitSpec = {
+const ARDENWALD: CircuitSpec = {
   id: 'builtin_ardennes_ring',
-  name: 'Spa-Francorchamps',
-  description: 'The Ardennes roller-coaster: La Source, the climb up Eau Rouge/Raidillon, flat out down Kemmel, the descent to Rivage, the Pouhon double-left, Blanchimont and the bus-stop chicane.',
+  name: 'Ardenwald Ring',
+  description: 'The forest roller-coaster: the Old Mill hairpin, the climb up Red Brook and the Steep Rise, flat out along the hilltop, the descent to Riverside, the Twin Lefts, White Wood and the last chicane.',
   theme: 'dusk',
   width: 6.8,
-  pitFrom: 'spa_pit0',
-  pitTo: 'spa_pit1',
-  safety: 'spa_safety',
+  pitFrom: 'arden_pit0',
+  pitTo: 'arden_pit1',
+  safety: 'arden_safety',
   elevations: [
-    { mark: 'spa_climb', height: 0 },
-    { mark: 'spa_summit', height: 3.4 },
-    { mark: 'spa_kemmel_end', height: 3.4 },
-    { mark: 'spa_valley', height: 0 },
+    { mark: 'arden_climb', height: 0 },
+    { mark: 'arden_summit', height: 3.4 },
+    { mark: 'arden_hilltop_end', height: 3.4 },
+    { mark: 'arden_valley', height: 0 },
   ],
   points: [
-    W(95, 80, 12, 'La Source (in)', { spa_pit0: 0.16, spa_pit1: 0.74, spa_safety: 0.5 }),
-    W(112, 72, 10, 'La Source (out)'),
-    W(128, 84, 14, 'Eau Rouge', { spa_climb: 0.2 }),
-    W(146, 78, 14, 'Raidillon'),
-    W(175, -20, 22, 'Les Combes (in)', { spa_summit: 0.12 }),
-    W(150, -45, 20, 'Les Combes (out)', { spa_kemmel_end: 0.8 }),
-    W(40, -55, 26, 'Rivage'),
-    W(-30, -45, 20, 'Malmedy'),
-    W(-85, -60, 18, 'Pouhon 1'),
-    W(-120, -30, 16, 'Pouhon 2'),
-    W(-145, 5, 16, 'Fagnes'),
-    W(-165, 45, 16, 'Stavelot'),
-    W(-150, 72, 18, 'Blanchimont'),
-    W(-125, 86, 12, 'Bus stop (in)', { spa_valley: 0.5 }),
-    W(-105, 80, 12, 'Bus stop (out)'),
+    W(95, 80, 12, 'Old Mill (in)', { arden_pit0: 0.16, arden_pit1: 0.74, arden_safety: 0.5 }),
+    W(112, 72, 10, 'Old Mill (out)'),
+    W(128, 84, 14, 'Red Brook', { arden_climb: 0.2 }),
+    W(146, 78, 14, 'Steep Rise'),
+    W(175, -20, 22, 'Hilltop (in)', { arden_summit: 0.12 }),
+    W(150, -45, 20, 'Hilltop (out)', { arden_hilltop_end: 0.8 }),
+    W(40, -55, 26, 'Riverside'),
+    W(-30, -45, 20, 'Chapel bend'),
+    W(-85, -60, 18, 'Twin Lefts 1'),
+    W(-120, -30, 16, 'Twin Lefts 2'),
+    W(-145, 5, 16, 'Moorland'),
+    W(-165, 45, 16, 'Sawmill'),
+    W(-150, 72, 18, 'White Wood'),
+    W(-125, 86, 12, 'Last chicane (in)', { arden_valley: 0.5 }),
+    W(-105, 80, 12, 'Last chicane (out)'),
   ],
 };
 
-const MONACO: CircuitSpec = {
+const PORT_LUMIERE: CircuitSpec = {
   id: 'builtin_harbour_streets',
-  name: 'Monaco',
-  description: 'The harbour streets, slot-car scale: Ste Devote, up Beau Rivage to Casino, down to Mirabeau and the slowest hairpin of them all, through the tunnel, around the Swimming Pool and out of Rascasse. Walls everywhere — precision only.',
+  name: 'Port Lumière',
+  description: 'The harbour streets, slot-car scale: Chapel corner, up the Seafront rise to the Grand Hotel, down past Belvedere to the slowest hairpin of them all, through the tunnel, around the Lido and out of the Fishmarket. Walls everywhere — precision only.',
   theme: 'night',
   width: 6.0,
-  pitFrom: 'monaco_pit0',
-  pitTo: 'monaco_pit1',
-  safety: 'monaco_safety',
+  pitFrom: 'port_pit0',
+  pitTo: 'port_pit1',
+  safety: 'port_safety',
   points: [
-    W(80, 70, 9, 'Ste Devote', { monaco_pit0: 0.18, monaco_pit1: 0.72, monaco_safety: 0.94 }),
-    W(98, 58, 10, 'Beau Rivage'),
-    W(102, 25, 11, 'Casino'),
-    W(82, 6, 9, 'Mirabeau'),
-    W(56, 12, 7, 'Loews hairpin'),
-    W(46, 30, 9, 'Portier'),
+    W(80, 70, 9, 'Chapel corner', { port_pit0: 0.18, port_pit1: 0.72, port_safety: 0.94 }),
+    W(98, 58, 10, 'Seafront rise'),
+    W(102, 25, 11, 'Grand Hotel'),
+    W(82, 6, 9, 'Belvedere'),
+    W(56, 12, 7, 'Hotel hairpin'),
+    W(46, 30, 9, 'Harbour turn'),
     W(68, 44, 8, 'Tunnel'),
-    W(40, 60, 10, 'Nouvelle chicane (in)'),
-    W(16, 48, 10, 'Nouvelle chicane (out)'),
-    W(-10, 60, 11, 'Tabac'),
-    W(-34, 50, 10, 'Swimming Pool (in)'),
-    W(-56, 60, 10, 'Swimming Pool (out)'),
-    W(-72, 46, 8, 'Rascasse'),
-    W(-88, 70, 8, 'Anthony Noghes'),
+    W(40, 60, 10, 'Quay chicane (in)'),
+    W(16, 48, 10, 'Quay chicane (out)'),
+    W(-10, 60, 11, 'Kiosk'),
+    W(-34, 50, 10, 'Lido (in)'),
+    W(-56, 60, 10, 'Lido (out)'),
+    W(-72, 46, 8, 'Fishmarket'),
+    W(-88, 70, 8, 'Last corner'),
   ],
 };
 
-const SUZUKA: CircuitSpec = {
+const KUROGANE: CircuitSpec = {
   id: 'builtin_esses_eight',
-  name: 'Suzuka',
-  description: 'The only figure-eight on the calendar, crossover bridge and all: the First/Second corners, the flowing S-curves, Degner, the hairpin, Spoon, then the long back straight OVER the Degner link, through 130R and the Casio chicane.',
+  name: 'Kurogane Eight',
+  description: 'A figure-eight, crossover bridge and all: the first two corners, the flowing S-curves, the Shrine bends, the hairpin, the Ladle, then the long back straight OVER the Shrine link, through the Fast Arc and the final chicane.',
   theme: 'dusk',
   width: 6.4,
   bridges: true,
-  pitFrom: 'suzuka_pit0',
-  pitTo: 'suzuka_pit1',
-  safety: 'suzuka_safety',
+  pitFrom: 'kuro_pit0',
+  pitTo: 'kuro_pit1',
+  safety: 'kuro_safety',
   points: (() => {
     const p = lemniscate(160, 150, [
       { name: 'First Corner', r: 30 },
@@ -282,41 +284,41 @@ const SUZUKA: CircuitSpec = {
       { name: 'S-curve 1', r: 20 },
       { name: 'S-curve 2', r: 22 },
       { name: 'S-curve 3', r: 26 },
-      { name: 'Degner 1', r: 16 },
-      { name: 'Degner 2', r: 16 },
+      { name: 'Shrine 1', r: 16 },
+      { name: 'Shrine 2', r: 16 },
       { name: 'Hairpin', r: 14 },
-      { name: 'Spoon 1', r: 24 },
-      { name: 'Spoon 2', r: 30 },
-      { name: '130R', r: 35 },
-      { name: 'Casio chicane', r: 16 },
+      { name: 'Ladle 1', r: 24 },
+      { name: 'Ladle 2', r: 30 },
+      { name: 'Fast Arc', r: 35 },
+      { name: 'Final chicane', r: 16 },
     ]);
-    p[0].marks = { suzuka_pit0: 0.18, suzuka_pit1: 0.72, suzuka_safety: 0.94 };
+    p[0].marks = { kuro_pit0: 0.18, kuro_pit1: 0.72, kuro_safety: 0.94 };
     return p;
   })(),
 };
 
-const INTERLAGOS: CircuitSpec = {
+const LAGOA_VERDE: CircuitSpec = {
   id: 'builtin_interlagos',
-  name: 'Interlagos',
-  description: 'Anti-clockwise Sao Paulo: the Senna S drops into Curva do Sol, the Reta Oposta rushes by, Ferradura wraps you round, Bico de Pato bites, and the Juncao climb hauls you back up to the line.',
+  name: 'Lagoa Verde',
+  description: 'Anti-clockwise around the green lagoon: the Lagoon S drops into the Sun Curve, the back straight rushes by, the Horseshoe wraps you round, the Duck Bill bites, and the climb from the Junction hauls you back up to the line.',
   theme: 'day',
   width: 6.4,
-  pitFrom: 'interlagos_pit0',
-  pitTo: 'interlagos_pit1',
-  safety: 'interlagos_safety',
+  pitFrom: 'lagoa_pit0',
+  pitTo: 'lagoa_pit1',
+  safety: 'lagoa_safety',
   points: [
-    W(90, 70, 10, 'Senna S (left)', { interlagos_pit0: 0.18, interlagos_pit1: 0.74, interlagos_safety: 0.94 }),
-    W(104, 60, 12, 'Senna S (right)'),
-    W(112, 44, 20, 'Curva do Sol'),
-    W(112, -20, 24, 'Descida do Lago'),
-    W(80, -46, 16, 'Ferradura'),
-    W(30, -40, 18, 'Laranjinha'),
-    W(-10, -56, 14, 'Pinheirinho'),
-    W(-40, -40, 12, 'Bico de Pato'),
-    W(-70, -50, 20, 'Mergulho'),
-    W(-96, -20, 18, 'Juncao'),
+    W(90, 70, 10, 'Lagoon S (left)', { lagoa_pit0: 0.18, lagoa_pit1: 0.74, lagoa_safety: 0.94 }),
+    W(104, 60, 12, 'Lagoon S (right)'),
+    W(112, 44, 20, 'Sun Curve'),
+    W(112, -20, 24, 'Lake Descent'),
+    W(80, -46, 16, 'Horseshoe'),
+    W(30, -40, 18, 'Orange Grove'),
+    W(-10, -56, 14, 'Little Pine'),
+    W(-40, -40, 12, 'Duck Bill'),
+    W(-70, -50, 20, 'The Dive'),
+    W(-96, -20, 18, 'Junction'),
     W(-100, 30, 22, 'subida'),
-    W(-70, 70, 18, 'Juncao exit'),
+    W(-70, 70, 18, 'Junction exit'),
   ],
 };
 
@@ -399,45 +401,45 @@ const SUNSET: CircuitSpec = {
 };
 
 
-const SILVERSTONE: CircuitSpec = {
+const HAWKSMOOR: CircuitSpec = {
   id: 'builtin_silverstone',
-  name: 'Silverstone',
-  description: 'The old airfield at full tilt: Abbey and Farm, the Village–Loop–Aintree knot, the Wellington straight, Brooklands and Luffield, then the Maggotts–Becketts–Chapel snake down to Stowe, Vale and Club.',
+  name: 'Hawksmoor Airfield',
+  description: 'The old airfield at full tilt: Hangar and Windsock, the Tower–Loop–Fuel Dump knot, the runway straight, Runway End and Radar, then the Swift–Swallow–Swoop snake down to the Perimeter, the Dip and the Clubhouse.',
   theme: 'day',
   width: 6.6,
-  pitFrom: 'silverstone_pit0',
-  pitTo: 'silverstone_pit1',
-  safety: 'silverstone_safety',
+  pitFrom: 'hawk_pit0',
+  pitTo: 'hawk_pit1',
+  safety: 'hawk_safety',
   points: [
-    W(80, 80, 18, 'Abbey', { silverstone_pit0: 0.16, silverstone_pit1: 0.74, silverstone_safety: 0.94 }),
-    W(120, 66, 16, 'Farm'),
-    W(130, 30, 11, 'Village'),
+    W(80, 80, 18, 'Hangar', { hawk_pit0: 0.16, hawk_pit1: 0.74, hawk_safety: 0.94 }),
+    W(120, 66, 16, 'Windsock'),
+    W(130, 30, 11, 'Control Tower'),
     W(110, 18, 9, 'The Loop'),
-    W(122, -4, 14, 'Aintree'),
-    W(150, -60, 22, 'Brooklands'),
-    W(120, -80, 14, 'Luffield'),
-    W(80, -66, 18, 'Woodcote'),
-    W(40, -76, 24, 'Copse'),
-    W(10, -50, 16, 'Maggotts'),
-    W(-15, -62, 14, 'Becketts'),
-    W(-40, -44, 16, 'Chapel'),
-    W(-120, -10, 18, 'Stowe'),
-    W(-110, 30, 12, 'Vale'),
-    W(-90, 40, 14, 'Club'),
+    W(122, -4, 14, 'Fuel Dump'),
+    W(150, -60, 22, 'Runway End'),
+    W(120, -80, 14, 'Radar'),
+    W(80, -66, 18, 'Spinney'),
+    W(40, -76, 24, 'Beacon'),
+    W(10, -50, 16, 'Swift'),
+    W(-15, -62, 14, 'Swallow'),
+    W(-40, -44, 16, 'Swoop'),
+    W(-120, -10, 18, 'Perimeter'),
+    W(-110, 30, 12, 'Dip'),
+    W(-90, 40, 14, 'Clubhouse'),
   ],
 };
 
-const HUNGARORING: CircuitSpec = {
+const DUSTBOWL: CircuitSpec = {
   id: 'builtin_hungaroring',
-  name: 'Hungaroring',
-  description: 'Monaco without the walls: a dusty bowl of fourteen corners and barely a straight to breathe on. The chicane bites, Turn 4 is flat for the brave, and the last sequence decides every lap.',
+  name: 'Dustbowl Ring',
+  description: 'A street circuit without the walls: a dusty bowl of fourteen corners and barely a straight to breathe on. The chicane bites, Turn 4 is flat for the brave, and the last sequence decides every lap.',
   theme: 'day',
   width: 6.2,
-  pitFrom: 'hungaroring_pit0',
-  pitTo: 'hungaroring_pit1',
-  safety: 'hungaroring_safety',
+  pitFrom: 'dust_pit0',
+  pitTo: 'dust_pit1',
+  safety: 'dust_safety',
   points: [
-    W(70, 60, 14, 'Turn 1', { hungaroring_pit0: 0.16, hungaroring_pit1: 0.74, hungaroring_safety: 0.94 }),
+    W(70, 60, 14, 'Turn 1', { dust_pit0: 0.16, dust_pit1: 0.74, dust_safety: 0.94 }),
     W(85, 30, 18, 'Turn 2'),
     W(60, 10, 12, 'Turn 3'),
     W(80, -30, 20, 'Turn 4'),
@@ -490,6 +492,6 @@ const TRIPLE_KNOT: CircuitSpec = {
   })(),
 };
 
-export const F1_SPECS: CircuitSpec[] = [MONZA, SPA, MONACO, SUZUKA, INTERLAGOS, SILVERSTONE, HUNGARORING];
+export const F1_SPECS: CircuitSpec[] = [PINEWOOD, ARDENWALD, PORT_LUMIERE, KUROGANE, LAGOA_VERDE, HAWKSMOOR, DUSTBOWL];
 export const ORIGINAL_SPECS: CircuitSpec[] = [NEON_CITY, ALPINE, SUNSET, TRIPLE_KNOT];
 export const ALL_SPECS: CircuitSpec[] = [...F1_SPECS, ...ORIGINAL_SPECS];

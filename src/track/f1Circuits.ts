@@ -55,7 +55,7 @@ export function assembleCircuit(spec: CircuitSpec): { map: MapDefinition; corner
 
 const ASSEMBLED = ALL_SPECS.map(assembleCircuit);
 
-/** Real grand-prix circuits (Monza, Spa, Monaco, Suzuka, Interlagos). */
+/** The grand-prix style circuits (all imaginary: Pinewood Park, Ardenwald Ring, Port Lumière, Kurogane Eight, Lagoa Verde). */
 export const F1_CIRCUITS: MapDefinition[] = ASSEMBLED.slice(0, F1_SPECS.length).map((a) => a.map);
 
 /** Author metadata for diagnostics and tests: where each designed corner

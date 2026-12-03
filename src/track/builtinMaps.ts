@@ -5,7 +5,7 @@ import { ORIGINAL_SPECS } from './circuitSpecs';
 export { BUILTIN_CORNERS };
 
 /**
- * Tracks shipped with the game: the real grand-prix circuits plus the house
+ * Tracks shipped with the game: the grand-prix style circuits (all imaginary) plus the house
  * layouts. All are authored from straights and single-arc corners in
  * circuitSpecs.ts and assembled in f1Circuits.ts.
  */

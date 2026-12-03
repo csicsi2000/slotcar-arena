@@ -36,13 +36,13 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 ## Tracks
 
 - [x] Create more interesting circuits instead of just ovals — use real F1 tracks as references.
-- [x] Rebuild every built-in circuit from constant-radius corner pieces and real straights, so bends hold one clean curve instead of sharpening mid-turn; add real bridges/crossovers (Suzuka and Neon City are figure-eights).
+- [x] Rebuild every built-in circuit from constant-radius corner pieces and real straights, so bends hold one clean curve instead of sharpening mid-turn; add real bridges/crossovers (Kurogane Eight and Neon City are figure-eights).
 - [x] Have the track editor automatically generate bridges where track parts overlap; allow setting each crossing as a bridge or a flat crossing.
 - [x] Fix track generation so props do not clip into each other.
 - [x] Stack multi-level bridges when three or more passes overlap (0 / 5 / 10 m), with a fixpoint so every pass clears the one below it.
 - [x] Validate custom tracks live in the editor: overlapping sections, impossible corners, tiny laps and crossed pit/safety lanes block saving and racing.
 - [x] Make "Race this track" a round trip: a Back-to-editor button on the HUD and menu reopens the draft exactly as raced.
-- [x] Extend the track list with more complex circuits: Silverstone, the Hungaroring and Canyon Knot (a trefoil with three bridges).
+- [x] Extend the track list with more complex circuits: Hawksmoor Airfield, the Dustbowl Ring and Canyon Knot (a trefoil with three bridges).
 
 ## Sound
 
@@ -111,6 +111,5 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] AI: corner speed and braking planned from the track, racecraft (follow, set up, pass, defend), and a fuel and tyre strategy. Hard is now about 25% faster than before and Easy, Medium and Hard finish in that order.
 - [x] Code health: input moved to Input.ts and settings to Settings.ts; new screens in ui/Panels.ts.
 - [x] Browser smoke test (`npm run test:e2e`, Playwright in installed Chrome): boot, quick race, two tabs connecting.
-- [ ] Mobile performance on a real phone. Desktop measurements with an 8-car field on night Monaco at phone size: about 1000 draw calls on high or medium and 478 on low. Batching trackside objects (instancing) would help weaker phones.
+- [ ] Mobile performance on a real phone. Desktop measurements with an 8-car field on night Port Lumière at phone size: about 1000 draw calls on high or medium and 478 on low. Batching trackside objects (instancing) would help weaker phones.
 - [ ] Split the network code out of Game.ts into its own module.
-
