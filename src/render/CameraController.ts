@@ -4,6 +4,7 @@ import { clamp, driftAngle, lerp } from '../core/types';
 import type { TrackModel } from '../track/TrackModel';
 import { PHYSICS } from '../physics/CarPhysics';
 import { cockpitEye, styleOf } from './CarRenderer';
+import type { BroadcastShot } from '../game/Broadcast';
 
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -19,6 +20,13 @@ export class CameraController {
   private followZoom = 1;
   private pan = new THREE.Vector2();
   private look = new THREE.Vector3();
+  /** Party-mode broadcast shot; null for a player's own camera. */
+  shot: BroadcastShot | null = null;
+  /** The next update jumps straight to its framing (a TV cut, not a pan). */
+  private snap = false;
+  /** Trackside camera: where it stands, the arc length it covers, whose car it waits for. */
+  private tv: { pos: THREE.Vector3; s: number; carId: number } | null = null;
+  private heliAngle = 0;
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(48, aspect, 0.1, 1200);
@@ -96,8 +104,94 @@ export class CameraController {
     this.pan.set(0, 0);
   }
 
-  update(dt: number, focus?: CarVisual): void {
+  /** Party mode: set the director's shot; `cut` makes the camera jump to it. */
+  setShot(shot: BroadcastShot | null, cut = false): void {
+    if (cut) {
+      this.snap = true;
+      this.tv = null;
+      this.heliAngle = (Math.random() - 0.5) * 1.6;
+    }
+    this.shot = shot;
+  }
+
+  /** Where a car is drawn, on or off the slot. */
+  private carPos(car: CarVisual): THREE.Vector3 {
+    const track = this.track!;
+    if (car.deslotted) return new THREE.Vector3(car.world.x, (car.worldY ?? 0) + 0.6, car.world.z);
+    const p = track.pointAt(car.s, car.lateral);
+    return new THREE.Vector3(p.x, track.surfaceY(car.s, car.lateral) + 0.6, p.z);
+  }
+
+  /**
+   * Broadcast angles. `tv` is a trackside camera on a tripod: it stands
+   * ahead of the car beside the road, pans and zooms as the car approaches
+   * and passes, then the next camera down the road takes over — the classic
+   * TV look. `heli` circles slowly high above the car.
+   */
+  private updateBroadcast(dt: number, focus: CarVisual, other?: CarVisual): void {
+    const track = this.track!;
+    const target = this.carPos(focus);
+    let spread = 0;
+    if (other) {
+      const o = this.carPos(other);
+      const d = o.distanceTo(target);
+      // Frame both cars of a battle while they are close together.
+      if (d < 28) {
+        spread = d;
+        target.lerp(o, 0.5);
+      }
+    }
+    const snap = this.snap;
+    this.snap = false;
+    let desired: THREE.Vector3;
+    let fov: number;
+    if (this.shot === 'tv') {
+      const passed = this.tv
+        ? track.forwardDistance(this.tv.s, focus.s) < track.length / 2 && track.forwardDistance(this.tv.s, focus.s) > 24
+        : true;
+      if (!this.tv || this.tv.carId !== focus.id || passed || this.tv.pos.distanceTo(target) > 140) {
+        const s = track.wrapS(focus.s + 42 + focus.speed * 0.7);
+        const k = track.curvatureAt(s);
+        // Outside of the coming bend (the road turns toward +normal when k > 0).
+        const side = Math.abs(k) > 0.004 ? (k > 0 ? -1 : 1) : (Math.random() < 0.5 ? -1 : 1);
+        const lateral = side * (track.map.width / 2 + 2.4 + 8 + Math.random() * 6);
+        const p = track.pointAt(s, lateral);
+        this.tv = {
+          pos: new THREE.Vector3(p.x, track.surfaceY(s, 0) + 5 + Math.random() * 4, p.z),
+          s, carId: focus.id,
+        };
+        this.camera.position.copy(this.tv.pos);
+        this.look.copy(target);
+      }
+      desired = this.tv.pos;
+      const dist = Math.max(4, desired.distanceTo(target));
+      // Long lens when the car is far, wide when it rushes past.
+      fov = clamp(2 * Math.atan((4.5 + spread * 0.6) / dist) * (180 / Math.PI), 9, 58);
+      this.camera.position.copy(desired);
+    } else {
+      this.heliAngle += dt * 0.14;
+      const heading = focus.deslotted ? focus.worldAngle : track.headingAt(focus.s);
+      const a = heading + Math.PI + this.heliAngle;
+      const r = 30 + spread * 0.5;
+      desired = new THREE.Vector3(target.x + Math.cos(a) * r, target.y + 24 + spread * 0.3, target.z + Math.sin(a) * r);
+      fov = 40;
+      this.camera.position.lerp(desired, snap ? 1 : 1 - Math.exp(-4 * dt));
+    }
+    const t = snap ? 1 : 1 - Math.exp(-10 * dt);
+    this.look.lerp(target, t);
+    this.camera.up.copy(UP);
+    this.camera.lookAt(this.look);
+    if (snap) this.camera.fov = fov;
+    else this.camera.fov = lerp(this.camera.fov, fov, 1 - Math.exp(-6 * dt));
+    this.camera.updateProjectionMatrix();
+  }
+
+  update(dt: number, focus?: CarVisual, other?: CarVisual): void {
     if (!this.track) return;
+    if ((this.shot === 'tv' || this.shot === 'heli') && focus) {
+      this.updateBroadcast(dt, focus, other);
+      return;
+    }
 
     if (this.mode === 'driver' && focus) {
       // The eye is bolted inside the driver's helmet: same position, same
@@ -163,8 +257,9 @@ export class CameraController {
         lookAt = new THREE.Vector3(this.center.x + this.pan.x, 0, this.center.z + this.pan.y);
       }
 
-      // Follow and overview ease in gently.
-      const t = 1 - Math.exp(-7 * dt);
+      // Follow and overview ease in gently — unless the director just cut.
+      const t = this.snap ? 1 : 1 - Math.exp(-7 * dt);
+      this.snap = false;
       this.camera.position.lerp(desired, t);
       this.look.x = lerp(this.look.x, lookAt.x, t);
       this.look.y = lerp(this.look.y, lookAt.y, t);
@@ -178,7 +273,12 @@ export class CameraController {
     // needs the wide, immersive end instead.
     const following = this.mode !== 'overview' && !!focus;
     const targetFov = this.mode === 'driver' ? 62 : following ? 44 : 48;
-    if (Math.abs(this.camera.fov - targetFov) > 0.02) {
+    if (this.mode === 'driver') this.snap = false;
+    if (Math.abs(this.camera.fov - targetFov) > 0.02 && this.shot) {
+      // Broadcast cuts change lens at once.
+      this.camera.fov = targetFov;
+      this.camera.updateProjectionMatrix();
+    } else if (Math.abs(this.camera.fov - targetFov) > 0.02) {
       this.camera.fov = lerp(this.camera.fov, targetFov, 1 - Math.exp(-8 * dt));
       this.camera.updateProjectionMatrix();
     }

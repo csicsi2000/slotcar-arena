@@ -24,7 +24,7 @@ export type NetMessage =
   /** Guest → host: the driver changed their name / paint / body / setup in the menu. */
   | { type: 'profile'; name: string; colorIndex: number; design: number; setup?: CarSetup }
   /** Host → guest: your car (or -1 when spectating). */
-  | { type: 'welcome'; carId: number; hostName: string; spectator?: boolean; rejoined?: boolean }
+  | { type: 'welcome'; carId: number; hostName: string; spectator?: boolean; rejoined?: boolean; party?: boolean }
   /** Host → guest: the host's magnet and gearing, and whether every car in
    * the room runs it (`shared`) or each driver tunes their own. */
   | { type: 'setup'; setup: CarSetup; shared?: boolean }

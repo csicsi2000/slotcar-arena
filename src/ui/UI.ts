@@ -10,6 +10,8 @@ import { PlayerTwoHud, ReplayBar, type ModalApi } from './Panels';
 import { PitQteDial } from './PitQteDial';
 import { CarPreview } from '../render/CarPreview';
 import { bindStatsTabs, resultTabs, statsTabsHtml } from './ResultsStats';
+import { BroadcastHud } from './BroadcastHud';
+import { qrSvg } from './qr';
 
 /** Who this browser is in the session: alone, running the room, or a guest in it. */
 export type NetRole = 'solo' | 'host' | 'guest';
@@ -69,6 +71,20 @@ export interface MenuData {
   championship: { name: string; round: number; rounds: number } | null;
   /** A session the player started is paused behind the menu and can carry on. */
   canResume: boolean;
+  /** Party mode: the host runs the room on a big screen without a car of its own. */
+  party: PartyInfo | null;
+}
+
+/** The party lobby's room: the code and link once PeerJS has opened it. */
+export interface PartyInfo {
+  code: string | null;
+  link: string | null;
+  /** Opening the room failed — the lobby offers a retry. */
+  error: string | null;
+  /** The page runs on localhost, so phones cannot open the link. */
+  localOnly: boolean;
+  /** Names of people watching on their own screen. */
+  spectators: string[];
 }
 
 export interface HUDData {
@@ -222,6 +238,10 @@ export class UI {
   readonly p2Hud: PlayerTwoHud;
   /** Pit-crew quick-time dials, one per local driver. */
   readonly pitQteDials: PitQteDial[];
+  /** Party mode's TV graphics on the host's big screen. */
+  readonly broadcast: BroadcastHud;
+  /** Party host: the broadcast graphics replace the driving HUD. */
+  private broadcastMode = false;
 
   constructor(root: HTMLElement, emit: (action: string, payload?: any) => any) {
     this.root = root;
@@ -389,6 +409,7 @@ export class UI {
     this.replayBar = new ReplayBar(root, emit);
     this.p2Hud = new PlayerTwoHud(root);
     this.pitQteDials = [new PitQteDial(this.hud), new PitQteDial(root, 'p2')];
+    this.broadcast = new BroadcastHud(root, emit);
     this.bindDriverControls();
     this.setupMobileMode();
     this.setupOrientation();
@@ -685,7 +706,121 @@ export class UI {
   /** Live-refresh of the players panel while the menu stays open (peer join/leave). */
   updateMenuPlayers(data: MenuData): void {
     const panel = this.menu?.querySelector<HTMLElement>('#menu-players');
-    if (panel) panel.innerHTML = this.playersPanelHtml(data);
+    if (panel) panel.innerHTML = data.party ? this.partyPlayersHtml(data) : this.playersPanelHtml(data);
+  }
+
+  /** Party host: show the broadcast graphics instead of the driving HUD. */
+  setBroadcastMode(on: boolean): void {
+    this.broadcastMode = on;
+    if (!on) this.broadcast.show(false);
+    else if (!this.menu) {
+      this.hud.style.display = 'none';
+      this.broadcast.show(true);
+    }
+  }
+
+  /** The party lobby's driver tiles. */
+  private partyPlayersHtml(data: MenuData): string {
+    const drivers = data.players.filter((p) => !p.isLocal);
+    const tiles = drivers.map((p) => `
+      <div class="party-tile ${p.ready ? 'ready' : ''}" style="--paint:${hex(CAR_COLORS[p.colorIndex % CAR_COLORS.length])}">
+        <span class="party-tile-car"></span>
+        <b>${esc(p.name)}</b>
+        <span class="tag ${p.ready ? 'ready' : 'waiting'}">${p.ready ? '✓ Ready' : 'Getting ready'}</span>
+      </div>`).join('');
+    const ai = data.aiCount > 0
+      ? `<div class="party-tile ai"><span class="party-tile-car"></span><b>${data.aiCount} AI driver${data.aiCount === 1 ? '' : 's'}</b><span class="tag">${esc(data.difficulty)}</span></div>`
+      : '';
+    const watching = data.party?.spectators.length
+      ? `<div class="party-watching">Watching: ${data.party.spectators.map(esc).join(', ')}</div>` : '';
+    const empty = drivers.length === 0
+      ? '<div class="party-empty"><b>Waiting for drivers</b><span>Scan the code with a phone and it becomes your controller.</span></div>' : '';
+    const lobby = data.lobby;
+    const readyLine = lobby && lobby.guests > 0
+      ? `<div class="lobby-status ${lobby.readyCount >= lobby.guests ? 'all' : ''}">${lobby.readyCount >= lobby.guests
+        ? '✓ Every driver is READY'
+        : `${lobby.readyCount}/${lobby.guests} drivers READY: they press READY on their phone`}</div>`
+      : '';
+    return `<div class="party-count">${drivers.length} joined</div><div class="party-tiles">${tiles}${ai}</div>${empty}${watching}${readyLine}`;
+  }
+
+  /** The big-screen lobby of party mode: QR code, drivers, circuit and start. */
+  private partyLobbyHtml(data: MenuData, cards: string): string {
+    const party = data.party!;
+    const join = party.link && party.code
+      ? `<div class="party-qr">${qrSvg(party.link, 'Scan to join the race')}</div>
+         <div class="party-code-label">Room code</div>
+         <div class="party-code">${esc(party.code)}</div>
+         <div class="party-link">${esc(party.link)}</div>
+         <button class="btn small" data-menu="party-copy">Copy link</button>
+         ${party.localOnly ? '<div class="party-warn">This page runs on <b>localhost</b>, so phones cannot open the link. Open the game from your network address (for example <b>npx vite --host</b>) or from the published site.</div>' : ''}`
+      : party.error
+        ? `<div class="party-qr pending"><span>!</span></div><div class="party-warn">${esc(party.error)}</div><button class="btn primary" data-menu="party-retry">Try again</button>`
+        : '<div class="party-qr pending"><span class="spinner"></span></div><div class="party-code-label">Opening the room…</div>';
+    return `
+      <div class="menu party">
+        <header class="menu-head">
+          <div class="brand">
+            <div class="brand-mark">SC</div>
+            <div><h1>SlotCar Arena <span class="party-badge">Party</span></h1><p>Join with your phone and race on the big screen.</p></div>
+          </div>
+          <nav class="menu-tools" aria-label="Game options">
+            <button class="btn small ghost" data-menu="settings">Settings</button>
+            <button class="btn small ghost" data-menu="sound">${data.soundEnabled ? 'Sound: On' : 'Sound: Off'}</button>
+            <button class="btn small danger" data-menu="leave-net">End party</button>
+          </nav>
+        </header>
+        <div class="party-body">
+          <section class="menu-card party-join">
+            <h2 class="card-title">Scan to join</h2>
+            ${join}
+          </section>
+          <section class="menu-card party-drivers">
+            <h2 class="card-title">Drivers</h2>
+            <div id="menu-players">${this.partyPlayersHtml(data)}</div>
+            <div class="option-grid">
+              <div class="option">
+                <span class="option-label">AI opponents</span>
+                <div class="stepper">
+                  <button class="btn small" data-menu="ai-minus" aria-label="Fewer AI opponents">−</button>
+                  <b>${data.aiCount}</b>
+                  <button class="btn small" data-menu="ai-plus" aria-label="More AI opponents">+</button>
+                </div>
+              </div>
+              <label class="option">
+                <span class="option-label">Difficulty</span>
+                <select id="menu-difficulty">
+                  ${['easy', 'medium', 'hard'].map((d) => `<option value="${d}" ${data.difficulty === d ? 'selected' : ''}>${d[0].toUpperCase() + d.slice(1)}</option>`).join('')}
+                </select>
+              </label>
+              <label class="option">
+                <span class="option-label">Race length</span>
+                <select id="menu-race-length">${RACE_LENGTH_OPTIONS.map((o) => `<option value="${o.id}" ${o.id === data.raceLength ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
+              </label>
+              <div class="option">
+                <span class="option-label">Safety car</span>
+                <button class="btn small toggle ${data.safetyCarEnabled ? 'on' : ''}" data-menu="toggle-safety">${data.safetyCarEnabled ? 'On' : 'Off'}</button>
+              </div>
+              <div class="option">
+                <span class="option-label">Car setup</span>
+                <button class="btn small toggle ${data.sharedSetup ? 'on' : ''}" data-menu="toggle-shared-setup" title="Same for all: every car runs a balanced setup. Own setups: each driver tunes magnet and gearing on their phone.">${data.sharedSetup ? 'Same for all' : 'Own setups'}</button>
+              </div>
+            </div>
+            <div class="menu-actions party-start">
+              ${data.canResume ? '<button class="btn primary hero" data-menu="resume">Back to the race<small>Esc</small></button>' : ''}
+              <button class="btn ${data.canResume ? '' : 'primary'} hero" data-menu="quick">Start race<small>Straight to the grid</small></button>
+              <button class="btn red hero" data-menu="weekend">Race weekend<small>Practice · Qualifying · Race</small></button>
+            </div>
+          </section>
+        </div>
+        <section class="circuit-section">
+          <div class="card-head">
+            <h2 class="card-title">Circuit</h2>
+            <div class="card-actions"><button class="btn small ghost" data-menu="library">Track Library</button></div>
+          </div>
+          <div class="map-grid party-maps">${cards}</div>
+        </section>
+      </div>`;
   }
 
   showMenu(data: MenuData): void {
@@ -757,6 +892,7 @@ export class UI {
           <button class="btn red hero" data-menu="weekend" title="Practice → Qualifying → Race, chained automatically">Race Weekend<small>Practice · Qualifying · Race</small></button>`;
     const modeButtons = guest ? '' : `
         <div class="mode-row">
+          ${solo ? '<button class="btn mode party-mode" data-menu="party" title="Host on this screen without a car: friends join by scanning a QR code with their phones, and the race plays like a TV broadcast">Party Mode <small>Big screen · phones as controllers</small></button>' : ''}
           ${solo ? '<button class="btn mode" data-menu="timetrial" title="No rivals, no wear: race your best-lap ghost">Time Trial <small>Beat your ghost</small></button>' : ''}
           <button class="btn mode" data-menu="championship" title="A season of races with F1 points">${championshipLabel}</button>
         </div>`;
@@ -805,8 +941,10 @@ export class UI {
           <button class="btn small ghost" data-menu="library">Track Library</button>`;
 
     const menu = document.createElement('div');
-    menu.className = 'menu-wrap';
-    menu.innerHTML = `
+    menu.className = data.party ? 'menu-wrap party-wrap' : 'menu-wrap';
+    this.broadcast.show(false);
+    if (data.party) menu.innerHTML = this.partyLobbyHtml(data, cards);
+    else menu.innerHTML = `
       <div class="menu">
         <header class="menu-head">
           <div class="brand">
@@ -871,9 +1009,8 @@ export class UI {
     menu.querySelectorAll<HTMLButtonElement>('[data-menu]').forEach((btn) => {
       btn.onclick = () => this.emit(btn.dataset.menu!);
     });
-    (menu.querySelector('#menu-name') as HTMLInputElement).onchange = (e) => {
-      this.emit('set-name', (e.target as HTMLInputElement).value);
-    };
+    const nameInput = menu.querySelector<HTMLInputElement>('#menu-name');
+    if (nameInput) nameInput.onchange = () => this.emit('set-name', nameInput.value);
     menu.querySelectorAll<HTMLButtonElement>('[data-color]').forEach((btn) => {
       btn.onclick = () => this.emit('set-color', Number(btn.dataset.color));
     });
@@ -882,10 +1019,10 @@ export class UI {
     });
     const raceLength = menu.querySelector<HTMLSelectElement>('#menu-race-length');
     if (raceLength) raceLength.onchange = () => this.emit('set-race-length', raceLength.value);
-    const magnet = menu.querySelector<HTMLInputElement>('#menu-magnet')!;
-    magnet.onchange = () => this.emit('set-setup', { magnet: Number(magnet.value) / 100 });
-    const gear = menu.querySelector<HTMLInputElement>('#menu-gear')!;
-    gear.onchange = () => this.emit('set-setup', { gear: Number(gear.value) / 100 });
+    const magnet = menu.querySelector<HTMLInputElement>('#menu-magnet');
+    if (magnet) magnet.onchange = () => this.emit('set-setup', { magnet: Number(magnet.value) / 100 });
+    const gear = menu.querySelector<HTMLInputElement>('#menu-gear');
+    if (gear) gear.onchange = () => this.emit('set-setup', { gear: Number(gear.value) / 100 });
     const difficulty = menu.querySelector<HTMLSelectElement>('#menu-difficulty');
     if (difficulty) {
       difficulty.onchange = () => this.emit('set-difficulty', difficulty.value);
@@ -896,7 +1033,8 @@ export class UI {
     this.menu?.remove();
     this.menu = null;
     this.resetDriverControls();
-    this.hud.style.display = '';
+    this.hud.style.display = this.broadcastMode ? 'none' : '';
+    this.broadcast.show(this.broadcastMode);
     this.hideToastHost(true);
   }
 

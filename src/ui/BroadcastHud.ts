@@ -1,0 +1,459 @@
+import { CAR_COLORS, CAR_DESIGNS, formatTime, type CarVisual, type RaceSnapshot, type ResultRow } from '../core/types';
+import type { BroadcastMoment, DirectorCall, TimingRow } from '../game/Broadcast';
+import type { TrackModel } from '../track/TrackModel';
+import { qrSvg } from './qr';
+import './party.css';
+
+function esc(s: string): string {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+}
+
+function hex(n: number): string {
+  return '#' + n.toString(16).padStart(6, '0');
+}
+
+function colorOf(index: number): string {
+  return hex(CAR_COLORS[((index % CAR_COLORS.length) + CAR_COLORS.length) % CAR_COLORS.length]);
+}
+
+/** "+0.532", "+12.4", "+1 LAP". */
+function gapText(gap: number | null, lapsDown: number): string {
+  if (lapsDown > 0) return `+${lapsDown} LAP${lapsDown > 1 ? 'S' : ''}`;
+  if (gap === null) return '';
+  return `+${gap < 10 ? gap.toFixed(3) : gap.toFixed(1)}`;
+}
+
+/** Short clock for the top bar: 4:07 or 1:02:09. */
+function shortClock(seconds: number): string {
+  const t = Math.max(0, Math.floor(seconds));
+  const m = Math.floor(t / 60);
+  const s = t % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export interface BroadcastData {
+  snap: RaceSnapshot;
+  mapName: string;
+  rows: TimingRow[];
+  call: DirectorCall;
+  /** The car the host pinned the cameras to, if any. */
+  pinned: number | null;
+  /** The room to join, shown in the corner so latecomers can still scan in. */
+  join: { code: string; link: string } | null;
+  /** An instant replay is on screen. */
+  replay: string | null;
+  /** Ids of human drivers (for the "AI" tag). */
+  robots: Set<number>;
+}
+
+/**
+ * The party host's big-screen TV graphics: timing tower, top bar with the
+ * clock and flags, lower-third for the car on camera, a live track map,
+ * pop-ups for overtakes / fastest laps / incidents, start lights, replay
+ * sting and the end-of-session classification.
+ */
+export class BroadcastHud {
+  readonly el: HTMLElement;
+  private emit: (action: string, payload?: any) => any;
+  private track: TrackModel | null = null;
+  private mapDots = new Map<number, SVGCircleElement>();
+  private lastTower = 0;
+  private towerMode: 'interval' | 'leader' = 'interval';
+  private towerModeAt = 0;
+  private gained = new Map<number, number>();
+  private prevPos = new Map<number, number>();
+  private joinKey = '';
+  private resultsKey = '';
+  private visible = false;
+  private helpUntil = 0;
+
+  constructor(root: HTMLElement, emit: (action: string, payload?: any) => any) {
+    this.emit = emit;
+    this.el = document.createElement('div');
+    this.el.className = 'bc';
+    this.el.style.display = 'none';
+    this.el.innerHTML = `
+      <div class="bc-tower">
+        <div class="bc-tower-head"><span class="bc-logo">SC</span><b id="bc-lap">LAP –</b></div>
+        <div class="bc-tower-mode" id="bc-tower-mode">Interval</div>
+        <div class="bc-rows" id="bc-rows"></div>
+      </div>
+      <div class="bc-top">
+        <span class="bc-live"><i></i>LIVE</span>
+        <span class="bc-circuit" id="bc-circuit"></span>
+        <span class="bc-session" id="bc-session"></span>
+        <span class="bc-clock" id="bc-clock"></span>
+      </div>
+      <div class="bc-flag" id="bc-flag" style="display:none"></div>
+      <div class="bc-join" id="bc-join" style="display:none"></div>
+      <div class="bc-lights" id="bc-lights" style="display:none">${'<span></span>'.repeat(5)}</div>
+      <div class="bc-countdown" id="bc-countdown" style="display:none"></div>
+      <div class="bc-moments" id="bc-moments"></div>
+      <div class="bc-replay" id="bc-replay" style="display:none"><b>REPLAY</b><span id="bc-replay-label"></span></div>
+      <div class="bc-lower" id="bc-lower">
+        <div class="bc-caption" id="bc-caption"></div>
+        <div class="bc-card" id="bc-card"></div>
+      </div>
+      <div class="bc-map" id="bc-map"></div>
+      <div class="bc-results" id="bc-results" style="display:none"></div>
+      <div class="bc-bar">
+        <span class="bc-help" id="bc-help">Click a driver or press 1–9 to follow · A: auto director · Esc: lobby</span>
+        <button class="btn small ghost" data-bc="auto" id="bc-auto">Auto director</button>
+        <button class="btn small ghost" data-bc="lobby">Lobby · Esc</button>
+      </div>`;
+    root.appendChild(this.el);
+    this.el.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement;
+      const row = target.closest<HTMLElement>('[data-car]');
+      if (row) { this.emit('bc-pin', Number(row.dataset.car)); return; }
+      const btn = target.closest<HTMLElement>('[data-bc]');
+      if (!btn) return;
+      const a = btn.dataset.bc!;
+      if (a === 'auto') this.emit('bc-auto');
+      else if (a === 'lobby') this.emit('open-menu');
+      else this.emit(a);
+    });
+    window.addEventListener('keydown', (e) => {
+      if (!this.visible || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if ((e.target as HTMLElement)?.closest?.('input, textarea, select')) return;
+      if (/^[1-9]$/.test(e.key)) this.emit('bc-pin-pos', Number(e.key));
+      else if (e.key === 'a' || e.key === 'A' || e.key === '0') this.emit('bc-auto');
+    });
+  }
+
+  get isVisible(): boolean {
+    return this.visible;
+  }
+
+  show(on: boolean): void {
+    if (on && !this.visible) this.helpUntil = performance.now() + 12000;
+    this.visible = on;
+    this.el.style.display = on ? '' : 'none';
+  }
+
+  /** Draw the circuit for the live map once per track. */
+  setTrack(track: TrackModel): void {
+    this.track = track;
+    this.mapDots.clear();
+    const pts: { x: number; z: number }[] = [];
+    const n = 220;
+    for (let i = 0; i <= n; i++) pts.push(track.pointAt((i / n) * track.length, 0));
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const p of pts) {
+      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+      minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z);
+    }
+    const pad = 14;
+    const w = maxX - minX + pad * 2;
+    const h = maxZ - minZ + pad * 2;
+    const d = pts.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)},${p.z.toFixed(1)}`).join('') + 'Z';
+    const start = track.pointAt(0, 0);
+    const stroke = Math.max(w, h);
+    this.el.querySelector('#bc-map')!.innerHTML = `
+      <svg viewBox="${(minX - pad).toFixed(1)} ${(minZ - pad).toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)}" preserveAspectRatio="xMidYMid meet">
+        <path d="${d}" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="${(stroke * 0.05).toFixed(1)}" stroke-linejoin="round"/>
+        <path d="${d}" fill="none" stroke="rgba(240,245,255,0.85)" stroke-width="${(stroke * 0.012).toFixed(1)}" stroke-linejoin="round"/>
+        <rect x="${(start.x - stroke * 0.012).toFixed(1)}" y="${(start.z - stroke * 0.03).toFixed(1)}" width="${(stroke * 0.024).toFixed(1)}" height="${(stroke * 0.06).toFixed(1)}" fill="#fff"/>
+        <g id="bc-map-dots" data-r="${(stroke * 0.022).toFixed(2)}"></g>
+      </svg>`;
+  }
+
+  /** A broadcast moment pops up on the right. */
+  pushMoment(m: BroadcastMoment, colorIndex: number | undefined): void {
+    const host = this.el.querySelector<HTMLElement>('#bc-moments')!;
+    const card = document.createElement('div');
+    card.className = `bc-moment ${m.kind}`;
+    card.innerHTML = `<i style="background:${colorIndex !== undefined ? colorOf(colorIndex) : '#fff'}"></i>
+      <div><small>${esc(m.title)}</small><b>${esc(m.text)}</b></div>`;
+    host.prepend(card);
+    while (host.childElementCount > 3) host.lastElementChild!.remove();
+    window.setTimeout(() => card.classList.add('out'), 5200);
+    window.setTimeout(() => card.remove(), 5800);
+  }
+
+  update(data: BroadcastData): void {
+    if (!this.visible) return;
+    const { snap } = data;
+    const s = snap.session;
+    const now = performance.now();
+    const $ = (id: string) => this.el.querySelector<HTMLElement>(`#${id}`)!;
+    const byId = new Map(snap.cars.map((c) => [c.id, c]));
+    const race = s.type === 'race';
+    const order = [...snap.cars].filter((c) => !c.ghost).sort((a, b) => a.position - b.position);
+    const leader = order[0];
+
+    // ----- Top bar -----
+    $('bc-circuit').textContent = data.mapName;
+    const wk = snap.weekend;
+    $('bc-session').textContent = wk.active && wk.stage === 'grid' ? 'Starting grid' : s.type;
+    let clock: string;
+    if (race && s.totalLaps === 0 && s.timeLimit > 0) clock = shortClock(s.timeLimit - s.clock);
+    else if (!race && s.timeLimit > 0) clock = shortClock(s.timeLimit - s.clock);
+    else clock = shortClock(s.clock);
+    $('bc-clock').textContent = s.phase === 'countdown' || s.phase === 'finished' ? '' : clock;
+    const lapNow = Math.min(s.totalLaps || Infinity, Math.max(1, leader?.lap ?? 1));
+    $('bc-lap').textContent = race
+      ? s.totalLaps > 0 ? `LAP ${s.phase === 'countdown' ? 1 : lapNow}/${s.totalLaps}` : `LAP ${lapNow}`
+      : s.type === 'qualifying' ? 'QUALIFYING' : 'PRACTICE';
+
+    const flag = $('bc-flag');
+    if (s.phase === 'finished' && race) { flag.textContent = 'CHEQUERED FLAG'; flag.className = 'bc-flag chequered'; flag.style.display = ''; }
+    else if (snap.safety.active) { flag.textContent = 'SAFETY CAR'; flag.className = 'bc-flag sc'; flag.style.display = ''; }
+    else if (race && s.phase === 'running' && s.totalLaps > 0 && leader && leader.lap === s.totalLaps && !leader.finished) {
+      flag.textContent = 'FINAL LAP'; flag.className = 'bc-flag final'; flag.style.display = '';
+    } else flag.style.display = 'none';
+
+    // ----- Start lights / countdown -----
+    const lights = $('bc-lights');
+    const countdown = $('bc-countdown');
+    if (s.phase === 'countdown' && race) {
+      lights.style.display = '';
+      lights.querySelectorAll('span').forEach((el, i) => el.classList.toggle('on', i < s.startLights));
+      countdown.style.display = 'none';
+    } else if (s.phase === 'countdown') {
+      lights.style.display = 'none';
+      countdown.style.display = '';
+      countdown.textContent = String(Math.max(1, Math.ceil(s.countdown)));
+    } else {
+      lights.style.display = 'none';
+      countdown.style.display = 'none';
+    }
+
+    // ----- Timing tower (10 Hz) -----
+    if (now - this.towerModeAt > 8000) {
+      this.towerModeAt = now;
+      this.towerMode = this.towerMode === 'interval' ? 'leader' : 'interval';
+    }
+    if (now - this.lastTower > 100) {
+      this.lastTower = now;
+      this.renderTower(data, order, byId);
+    }
+
+    // ----- Lower third -----
+    const lower = $('bc-lower');
+    const replay = $('bc-replay');
+    replay.style.display = data.replay ? '' : 'none';
+    if (data.replay) $('bc-replay-label').textContent = data.replay;
+    const focus = data.call.carId !== null ? byId.get(data.call.carId) : undefined;
+    const showLower = s.phase !== 'finished' && !!data.call.caption;
+    lower.style.display = showLower ? '' : 'none';
+    if (showLower) {
+      $('bc-caption').textContent = data.call.caption;
+      $('bc-card').innerHTML = focus ? this.cardHtml(focus, data, byId) : '';
+      $('bc-card').style.display = focus ? '' : 'none';
+    }
+
+    // ----- Map -----
+    this.updateMap(snap, data.call);
+
+    // ----- Join corner -----
+    const join = $('bc-join');
+    if (data.join && s.phase !== 'finished') {
+      const key = data.join.link;
+      if (key !== this.joinKey) {
+        this.joinKey = key;
+        join.innerHTML = `${qrSvg(data.join.link, 'Scan to join the race')}<div><small>Scan to join</small><b>${esc(data.join.code)}</b></div>`;
+      }
+      join.style.display = '';
+    } else join.style.display = 'none';
+
+    // ----- Results -----
+    this.updateResults(data);
+
+    $('bc-auto').classList.toggle('on', data.pinned === null);
+    $('bc-auto').textContent = data.pinned === null ? 'Auto director ✓' : 'Auto director';
+    $('bc-help').style.opacity = now < this.helpUntil ? '1' : '0';
+  }
+
+  private renderTower(data: BroadcastData, order: CarVisual[], byId: Map<number, CarVisual>): void {
+    const { snap } = data;
+    const s = snap.session;
+    const race = s.type === 'race';
+    const rowsById = new Map(data.rows.map((r) => [r.id, r]));
+    const now = performance.now();
+    for (const car of order) {
+      const before = this.prevPos.get(car.id);
+      if (before !== undefined && car.position < before && s.phase === 'running') this.gained.set(car.id, now + 3500);
+      this.prevPos.set(car.id, car.position);
+    }
+    // Practice and qualifying are ranked by best lap.
+    const list = race ? order : [...order].sort((a, b) => (a.bestLap || 1e9) - (b.bestLap || 1e9));
+    const fastest = Math.min(...order.map((c) => c.bestLap || Infinity));
+    const top = list[0];
+    $(this.el, 'bc-tower-mode').textContent = race ? (this.towerMode === 'interval' ? 'Interval' : 'Gap to leader') : 'Best lap';
+    $(this.el, 'bc-rows').innerHTML = list.map((car, i) => {
+      const r = rowsById.get(car.id);
+      let gap: string;
+      if (race && (s.phase === 'countdown' || s.phase === 'idle')) {
+        // On the grid there are no gaps yet: show the starting order.
+        gap = i === 0 ? 'Pole' : '';
+      } else if (race) {
+        if (i === 0) gap = car.finished ? 'Winner' : 'Leader';
+        else gap = r ? gapText(this.towerMode === 'interval' ? r.interval : r.leaderGap, r.lapsDown) : '';
+      } else {
+        gap = !car.bestLap ? 'No time' : i === 0 ? formatTime(car.bestLap).replace(/^00:/, '') : `+${(car.bestLap - top.bestLap).toFixed(3)}`;
+      }
+      const status = car.deslotted ? '<em class="out">OUT</em>'
+        : car.inPit ? '<em class="pit">PIT</em>'
+          : car.finished && race ? '<em class="fin">FIN</em>' : '';
+      const purple = Number.isFinite(fastest) && car.bestLap > 0 && car.bestLap === fastest && race ? '<i class="fl" title="Fastest lap"></i>' : '';
+      const up = (this.gained.get(car.id) ?? 0) > now ? '<span class="up">▲</span>' : '';
+      const focused = data.call.carId === car.id || data.call.otherId === car.id;
+      return `<div class="bc-row ${focused ? 'focus' : ''} ${data.pinned === car.id ? 'pinned' : ''}" data-car="${car.id}">
+        <span class="p">${race ? car.position : i + 1}</span>
+        <span class="c" style="background:${colorOf(car.colorIndex)}"></span>
+        <span class="n">${esc(car.name)}${data.robots.has(car.id) ? '<small>AI</small>' : ''}</span>
+        ${up}${purple}${status}
+        <span class="g">${esc(gap)}</span>
+      </div>`;
+    }).join('');
+    void byId;
+  }
+
+  private cardHtml(car: CarVisual, data: BroadcastData, byId: Map<number, CarVisual>): string {
+    const s = data.snap.session;
+    const race = s.type === 'race';
+    const lap = Math.min(s.totalLaps || Infinity, Math.max(1, car.lap));
+    const design = CAR_DESIGNS[car.design ?? 0] ?? '';
+    const other = data.call.otherId !== null ? byId.get(data.call.otherId) : undefined;
+    const row = data.rows.find((r) => r.id === car.id);
+    const vs = other && race
+      ? `<div class="bc-vs"><span class="c" style="background:${colorOf(other.colorIndex)}"></span>${esc(other.name)} <b>P${other.position}</b>${row?.interval !== null && row?.interval !== undefined ? ` · gap ${row.interval.toFixed(3)} s` : ''}</div>`
+      : '';
+    const bar = (v: number, cls: string) => `<span class="bc-meter ${cls}"><i style="width:${Math.round(Math.max(0, Math.min(1, v)) * 100)}%"></i></span>`;
+    return `
+      <div class="bc-card-pos" style="--team:${colorOf(car.colorIndex)}">${race ? `P${car.position}` : '•'}</div>
+      <div class="bc-card-main">
+        <div class="bc-card-name"><span class="c" style="background:${colorOf(car.colorIndex)}"></span>${esc(car.name)}<small>${esc(design)}</small></div>
+        <div class="bc-card-stats">
+          <span><small>Speed</small><b>${Math.round(car.speed * 3.6)}<em>km/h</em></b></span>
+          ${race ? `<span><small>Lap</small><b>${lap}${s.totalLaps ? `<em>/${s.totalLaps}</em>` : ''}</b></span>` : ''}
+          <span><small>Last</small><b>${car.lastLap ? car.lastLap.toFixed(3) : '–'}</b></span>
+          <span><small>Best</small><b>${car.bestLap ? car.bestLap.toFixed(3) : '–'}</b></span>
+          <span><small>Tyres</small>${bar(1 - car.wear, car.wear > 0.7 ? 'low' : '')}</span>
+          <span><small>Fuel</small>${bar(car.fuel, car.fuel < 0.2 ? 'low' : '')}</span>
+        </div>
+        ${vs}
+      </div>`;
+  }
+
+  private updateMap(snap: RaceSnapshot, call: DirectorCall): void {
+    const track = this.track;
+    const group = this.el.querySelector<SVGGElement>('#bc-map-dots');
+    if (!track || !group) return;
+    const r = Number(group.dataset.r) || 3;
+    const seen = new Set<number>();
+    const ns = 'http://www.w3.org/2000/svg';
+    // Leaders drawn last so they sit on top.
+    const cars = [...snap.cars].filter((c) => !c.ghost && !c.parked).sort((a, b) => b.position - a.position);
+    for (const car of cars) {
+      seen.add(car.id);
+      let dot = this.mapDots.get(car.id);
+      if (!dot) {
+        dot = document.createElementNS(ns, 'circle');
+        dot.setAttribute('r', String(r));
+        this.mapDots.set(car.id, dot);
+      }
+      group.appendChild(dot);
+      const p = car.deslotted ? car.world : track.pointAt(car.s, car.lateral);
+      dot.setAttribute('cx', p.x.toFixed(1));
+      dot.setAttribute('cy', p.z.toFixed(1));
+      dot.setAttribute('fill', colorOf(car.colorIndex));
+      const focused = call.carId === car.id || call.otherId === car.id;
+      dot.setAttribute('r', String(focused ? r * 1.6 : r));
+      dot.setAttribute('stroke', focused ? '#fff' : 'rgba(0,0,0,.6)');
+      dot.setAttribute('stroke-width', String(r * (focused ? 0.5 : 0.3)));
+    }
+    for (const [id, dot] of this.mapDots) {
+      if (!seen.has(id)) { dot.remove(); this.mapDots.delete(id); }
+    }
+    // The safety car, when it is out.
+    let sc = group.querySelector<SVGRectElement>('rect.sc');
+    if (snap.safety.active) {
+      if (!sc) {
+        sc = document.createElementNS(ns, 'rect');
+        sc.setAttribute('class', 'sc');
+        sc.setAttribute('fill', '#ffd23b');
+      }
+      group.appendChild(sc);
+      const p = track.pointAt(snap.safety.s, snap.safety.lateral);
+      sc.setAttribute('x', (p.x - r).toFixed(1));
+      sc.setAttribute('y', (p.z - r).toFixed(1));
+      sc.setAttribute('width', String(r * 2));
+      sc.setAttribute('height', String(r * 2));
+    } else sc?.remove();
+  }
+
+  private updateResults(data: BroadcastData): void {
+    const { snap } = data;
+    const s = snap.session;
+    const panel = this.el.querySelector<HTMLElement>('#bc-results')!;
+    const wk = snap.weekend;
+    const show = s.phase === 'finished' && !data.replay;
+    this.el.classList.toggle('bc-finished', show);
+    if (!show) {
+      panel.style.display = 'none';
+      this.resultsKey = '';
+      return;
+    }
+    panel.style.display = '';
+    const grid = wk.active && wk.stage === 'grid';
+    const key = `${s.type}:${s.startTime}:${s.results.length}:${grid}`;
+    if (key !== this.resultsKey) {
+      this.resultsKey = key;
+      panel.innerHTML = this.resultsHtml(s.results, s.type, grid);
+    }
+    const ready = panel.querySelector<HTMLElement>('#bc-ready');
+    if (ready && grid) {
+      ready.textContent = wk.humanCarIds.length
+        ? `${wk.readyCarIds.length}/${wk.humanCarIds.length} drivers READY on their phones${wk.autoIn !== null ? ` · lights in ${Math.ceil(wk.autoIn)} s` : ''}`
+        : wk.autoIn !== null ? `Lights in ${Math.ceil(wk.autoIn)} s` : '';
+    }
+  }
+
+  private resultsHtml(results: ResultRow[], type: string, grid: boolean): string {
+    const race = type === 'race';
+    const rows = [...results].sort((a, b) => a.position - b.position);
+    const winner = rows[0];
+    const fastest = Math.min(...rows.map((r) => r.bestLap || Infinity));
+    const total = (r: ResultRow) => r.totalTime + r.penaltyTime;
+    const gap = (r: ResultRow, i: number): string => {
+      if (!race) return r.bestLap ? (i === 0 ? formatTime(r.bestLap) : `+${(r.bestLap - winner.bestLap).toFixed(3)}`) : 'No time';
+      if (i === 0) return r.finished ? formatTime(total(r)) : `${r.laps} laps`;
+      if (!r.finished) return winner && r.laps < winner.laps ? `+${winner.laps - r.laps} lap${winner.laps - r.laps > 1 ? 's' : ''}` : 'DNF';
+      if (r.laps < winner.laps) return `+${winner.laps - r.laps} lap${winner.laps - r.laps > 1 ? 's' : ''}`;
+      return `+${(r.finishTime - winner.finishTime).toFixed(3)}`;
+    };
+    const podium = rows.slice(0, 3);
+    const podiumOrder = [podium[1], podium[0], podium[2]].filter(Boolean);
+    const title = race ? 'Race classification' : type === 'qualifying' ? (grid ? 'Starting grid' : 'Qualifying results') : 'Practice times';
+    const buttons = grid
+      ? `<button class="btn primary" data-bc="skip">Start the race now</button><button class="btn ghost" data-bc="lobby">Lobby</button>`
+      : `<button class="btn primary" data-bc="race">Race again</button><button class="btn" data-bc="weekend">Race weekend</button><button class="btn ghost" data-bc="lobby">Back to lobby</button>`;
+    return `
+      <div class="bc-results-head"><small>${race ? 'Official result' : 'Session over'}</small><h2>${title}</h2></div>
+      ${race && podium.length ? `<div class="bc-podium">${podiumOrder.map((r) => `
+        <div class="bc-step p${r.position}">
+          <div class="bc-step-car" style="background:${colorOf(r.colorIndex)}"></div>
+          <b>${esc(r.name)}</b><span>${gap(r, rows.indexOf(r))}</span>
+          <div class="bc-step-block">${r.position}</div>
+        </div>`).join('')}</div>` : ''}
+      <table class="bc-table">
+        <thead><tr><th>Pos</th><th></th><th>Driver</th>${race ? '<th>Laps</th><th>Time / gap</th><th>Pits</th>' : '<th>Best lap</th>'}<th>${race ? 'Best lap' : 'Laps'}</th></tr></thead>
+        <tbody>${rows.map((r, i) => `
+          <tr>
+            <td>${r.position}</td>
+            <td><span class="c" style="background:${colorOf(r.colorIndex)}"></span></td>
+            <td>${esc(r.name)}${r.penaltyTime > 0 ? ` <em class="pen">+${r.penaltyTime.toFixed(0)}s</em>` : ''}</td>
+            ${race ? `<td>${r.lapTimes.length}</td><td>${gap(r, i)}</td><td>${r.pitStops?.length ?? 0}</td>` : `<td>${gap(r, i)}</td>`}
+            <td class="${race && r.bestLap && r.bestLap === fastest ? 'fl' : ''}">${race ? (r.bestLap ? r.bestLap.toFixed(3) : '–') : r.laps}</td>
+          </tr>`).join('')}</tbody>
+      </table>
+      ${grid ? '<div class="bc-ready" id="bc-ready"></div>' : ''}
+      <div class="bc-results-actions">${buttons}</div>`;
+  }
+}
+
+function $(root: HTMLElement, id: string): HTMLElement {
+  return root.querySelector<HTMLElement>(`#${id}`)!;
+}

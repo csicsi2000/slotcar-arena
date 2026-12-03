@@ -125,6 +125,21 @@ The host simulates the race (including AI cars) and broadcasts state; guests sen
 - **Rematch:** guests vote on the results screen. When every racing guest has voted, the host's next race starts by itself.
 - **Save this circuit:** a guest can save the host's custom track to their own library from the menu.
 
+### Party mode (big screen + phones)
+
+**Party Mode** in the menu turns this screen (a TV, a projector) into the race venue. The host has no car: the screen shows a lobby with a big **QR code**, the room code and the join link. Everyone scans the code (or opens the link) on their phone, picks a name, paint and car, and presses READY. The phone then becomes their controller. The host picks the circuit, the AI field and the race length, and starts a **race** or a **race weekend**. Drivers can scan in at any time, even mid-race; they roll out of the pit lane.
+
+During the session the big screen runs like a TV broadcast:
+
+- **Auto-director:** cameras cut between the stories on track: close battles (framed from trackside cameras that pan and zoom as the cars pass), the leader, deslots, pit stops and the whole field from above. Shots are held for a few seconds and the angle changes on every cut: trackside, chase, onboard, helicopter or overview.
+- **Highlight replays:** a big overtake or a deslot is replayed in slow motion a few seconds later, with a REPLAY sting.
+- **Graphics:** a timing tower with live gaps (interval and gap to the leader, measured at timing loops round the lap), pit/out/finished tags and the fastest lap; a top bar with the circuit, session and clock; SAFETY CAR, FINAL LAP and chequered-flag banners; the start lights; a lower third for the car on camera (position, speed, lap, last and best lap, tyres, fuel); pop-ups for overtakes, fastest laps, deslots and pit stops; a live track map; and a small QR code in the corner so latecomers can still join.
+- **Classification:** at the flag, a podium and the full result with gaps, pit stops and the fastest lap, then *Race again*, *Race weekend* or *Back to lobby*.
+
+Click a driver in the timing tower (or press **1–9** for that position) to pin the cameras to them, click again or press **A** to hand control back to the director. **Esc** opens the lobby; the race keeps running behind it.
+
+Phones can only open the link if the page is served from an address they can reach: use the published site, or start the dev server with `npx vite --host` and open the game from your network address. The lobby warns when it is running on `localhost`.
+
 **STUN / TURN:** the network dialog has a *Use STUN / TURN* checkbox. Keep it on for players on different networks. It only asks public STUN servers for your IP and port, and uses the PeerJS relay only when a direct path is impossible. If both players are on the same LAN (or two tabs on the same machine) and the connection stalls, turn it off and open the panel again.
 
 ---

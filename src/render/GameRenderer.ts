@@ -7,6 +7,7 @@ import { CarRenderer } from './CarRenderer';
 import { Environment } from './Environment';
 import { SmokeSystem } from './SmokeSystem';
 import { TrackRenderer } from './TrackRenderer';
+import type { DirectorCall } from '../game/Broadcast';
 
 /** Owns the WebGL scene and produces smooth visuals from authoritative state. */
 export class GameRenderer {
@@ -32,6 +33,9 @@ export class GameRenderer {
   private time = 0;
   private scPrev = { s: 0, lat: 0 };
   private scYaw = 0;
+  /** Party mode: the second car of a battle, framed with the focus car. */
+  private broadcastOther: number | null = null;
+  private lastCut = -1;
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -81,6 +85,20 @@ export class GameRenderer {
   /** Player 1's camera (the only one outside split screen). */
   get camera(): CameraController {
     return this.cameras[0];
+  }
+
+  /** Party mode: put player 1's camera under the race director (null = a driver's own camera). */
+  setBroadcast(call: Pick<DirectorCall, 'shot' | 'otherId' | 'cut'> | null): void {
+    const camera = this.cameras[0];
+    if (!call) {
+      if (camera.shot) camera.setShot(null);
+      this.broadcastOther = null;
+      return;
+    }
+    const cut = call.cut !== this.lastCut;
+    this.lastCut = call.cut;
+    camera.setShot(call.shot, cut);
+    this.broadcastOther = call.otherId;
   }
 
   /** Switch between one full-screen view and a top/bottom split. */
@@ -143,7 +161,10 @@ export class GameRenderer {
       const racing = visuals.filter((v) => !v.ghost && !v.parked).sort((a, b) => a.position - b.position);
       const focus = visuals.find((v) => v.id === ids[i] && !v.ghost && !v.parked) ?? racing[0]
         ?? visuals.find((v) => !v.ghost);
-      camera.update(dt, focus);
+      const other = i === 0 && this.broadcastOther !== null
+        ? visuals.find((v) => v.id === this.broadcastOther && !v.parked)
+        : undefined;
+      camera.update(dt, focus, other);
       this.cockpitIds[i] = camera.mode === 'driver' && focus ? focus.id : null;
       if (i === 0 && focus) {
         const pos = focus.deslotted ? focus.world : this.track!.pointAt(focus.s, focus.lateral);
