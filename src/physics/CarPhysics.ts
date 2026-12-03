@@ -356,6 +356,9 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   const consumption = ctx.consumption ?? 1;
   const topSpeed = PHYSICS.maxSpeed * tune.topSpeed;
   let throttle = ctx.canDrive && !car.finished ? clamp(input.throttle, 0, 1) : 0;
+  // The box lane drives itself: the pit limiter, the stop at the box and the
+  // exit guard set the pace, so the driver's hands are free for the crew dial.
+  if (ctx.canDrive && !car.finished && (inBoxLane || track.isPitLane(car.targetLane))) throttle = 1;
   if (car.fuel <= 0) throttle = Math.min(throttle, PHYSICS.emptyTankThrottle);
   if (car.pitTimer > 0) throttle = 0;
 

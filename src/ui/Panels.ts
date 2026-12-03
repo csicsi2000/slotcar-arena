@@ -190,7 +190,7 @@ function tutorialPages(keys: KeyBindings): TutorialPage[] {
       title: 'Pit stops',
       body: `<p>When a card turns red, a big <b>BOX, BOX!</b> warning appears. Hold ${lane} at the painted pit-entry line and the branch takes you into the box lane, from any lane. The box lane has a speed limit.</p>
         <p>The box lane has <b>two lines</b>. Let go, then press ${lane} again before the branch just after the entry to take the second line and skip a queue at the first box.</p>
-        <p>While your car stands in its box a <b>pit-crew dial</b> appears: stop the spinning pointer in the green with ${lane} (or tap the dial). Green shortens the stop, the bright middle even more, a miss costs a little time.</p>
+        <p>While your car stands in its box a <b>pit-crew dial</b> appears: your car drives itself down the box lane, so stop the spinning pointer in the green with ${lane}, a left click or a tap on the dial. Green shortens the stop, the bright middle even more, a miss costs a little time.</p>
         <p>The stop takes longer the more fuel goes in and the more worn the tyres are, so stopping too early or too late both cost time. The car merges back onto the track by itself.</p>`,
     },
     {

@@ -195,6 +195,23 @@ describe('box / pit lane', () => {
     expect(car.speed).toBeGreaterThan(0);
   });
 
+  it('drives itself through the box lane with no throttle held', () => {
+    const track = makeTrack();
+    const car = createCar(0, 'P1', 0, track, track.wrapS(track.pitBoxS - 20), track.pitLane);
+    car.speed = 0;
+    car.fuel = 0.5;
+    const ctx = makeCtx(track, [car]);
+    let stopped = false;
+    let merged = false;
+    for (let i = 0; i < 1500 && !merged; i++) {
+      stepCar(car, input({ throttle: 0 }), 0.02, ctx);
+      if (car.pitTimer > 0) stopped = true;
+      merged = stopped && car.pitTimer <= 0 && !car.inPit;
+    }
+    expect(stopped).toBe(true);
+    expect(merged).toBe(true);
+  });
+
   it('burns fuel and limits power on an empty tank', () => {
     const track = makeTrack();
     const car = createCar(0, 'P1', 0, track, 10, 0);

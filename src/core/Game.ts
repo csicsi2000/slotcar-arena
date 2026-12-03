@@ -495,8 +495,14 @@ export class Game {
       const held = active && this.input.input(i).laneChangeHeld;
       // Key taps are latched by the input layer; held edges cover the
       // gamepad and the on-screen lane button.
+      // Every latch is drained each frame (no short-circuit), so a stale
+      // click or tap can never fire the next dial the moment it appears.
       const tapped = this.input.takeLanePress(i);
-      const press = (held && !this.qteLaneWasHeld[i]) || tapped || dial.takeTap();
+      const dialTapped = dial.takeTap();
+      // The box lane drives itself, so player 1's left click is free to
+      // stop the dial too.
+      const clicked = i === 0 && this.input.takeClickPress();
+      const press = (held && !this.qteLaneWasHeld[i]) || tapped || dialTapped || clicked;
       this.qteLaneWasHeld[i] = held;
       const grade = this.pitQtes[i].update(dt, inBox, inBox && press);
       if (grade !== QTE_NONE) {

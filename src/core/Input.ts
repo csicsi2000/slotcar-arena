@@ -45,6 +45,8 @@ export class InputController {
   /** Lane-change presses since the last takeLanePress, per player, so a
    * key tap shorter than one frame is never lost. */
   private lanePresses = [false, false];
+  /** A left click since the last takeClickPress (stops the pit-crew dial). */
+  private clickPresses = false;
   private gesture: { dist: number; mx: number; my: number } | null = null;
 
   constructor(private hooks: InputHooks, private settings: () => GameSettings) {
@@ -56,6 +58,14 @@ export class InputController {
   takeLanePress(player = 0): boolean {
     const pressed = this.lanePresses[player];
     this.lanePresses[player] = false;
+    return pressed;
+  }
+
+  /** True once for every left mouse click on the game since the previous
+   * call (player 1 only — the mouse is theirs). */
+  takeClickPress(): boolean {
+    const pressed = this.clickPresses;
+    this.clickPresses = false;
     return pressed;
   }
 
@@ -104,6 +114,7 @@ export class InputController {
     this.keys.clear();
     this.pointerDown = false;
     this.rightDown = false;
+    this.clickPresses = false;
     this.touchPoints.clear();
     this.gesture = null;
   }
@@ -180,7 +191,10 @@ export class InputController {
           return;
         }
       }
-      if (!touch) this.pointerDown = true;
+      if (!touch) {
+        this.pointerDown = true;
+        this.clickPresses = true;
+      }
     });
 
     canvas.addEventListener('pointermove', (e) => {

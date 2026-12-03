@@ -57,7 +57,7 @@ export class PitQteDial {
       <div class="pit-qte-verdict"></div>
       <div class="pit-qte-dots"></div>
       <div class="pit-qte-timer"></div>
-      <div class="pit-qte-hint">Stop the pointer in the green — LANE CHANGE or tap</div>`;
+      <div class="pit-qte-hint">Stop the pointer in the green — LANE CHANGE, click or tap</div>`;
     this.green = this.el.querySelector('.pit-qte-green')!;
     this.perfect = this.el.querySelector('.pit-qte-perfect')!;
     this.needle = this.el.querySelector('.pit-qte-needle')!;
