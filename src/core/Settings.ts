@@ -39,7 +39,7 @@ export const DEFAULT_KEYS: KeyBindings = {
   throttle: ['w', 'arrowup'],
   brake: ['s', 'arrowdown'],
   lane: [' ', 'f'],
-  horn: ['h'],
+  horn: ['e'],
 };
 
 /** Shared keyboard: player 2 gets the arrows and the keys around them;
@@ -62,7 +62,7 @@ export function defaultSettings(): GameSettings {
     graphics: defaultQuality(),
     throttleMode: 'press',
     raceLength: 'l8',
-    raceMode: 'classic',
+    raceMode: 'joker',
     tutorialDone: false,
   };
 }

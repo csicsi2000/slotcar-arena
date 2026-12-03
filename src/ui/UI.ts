@@ -384,7 +384,7 @@ export class UI {
         </div>
         <div class="hold-buttons">
           <button class="lane-button lane-hold" id="hud-lane-button" data-hud="lanechange">LANE<br />CHANGE<small>hold · Space/F/A</small></button>
-          <button class="horn-button horn-hold" data-hud="horn">HORN<small>hold · H</small></button>
+          <button class="horn-button horn-hold" data-hud="horn">HORN<small>hold · E</small></button>
         </div>
       </div>
       <div class="mobile-controls" id="mobile-controls">

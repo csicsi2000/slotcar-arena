@@ -937,7 +937,11 @@ html.mobile-ui .mobile-small.horn-hold { touch-action: none; }
 .setup-row input[type="range"]:disabled { opacity: .45; cursor: not-allowed; }
 /* Live bonuses/penalties bubble over the slider thumb (--p = position 0..1). */
 .setup-slider { flex: 1; min-width: 80px; position: relative; display: flex; }
-.setup-slider input[type="range"] { width: 100%; }
+/* Undo the text-field look from the global input rule: its padding kept the
+ * thumb from reaching either end of the track. */
+.setup-slider input[type="range"] {
+  width: 100%; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent;
+}
 .slider-tip {
   position: absolute; bottom: calc(100% + 6px); z-index: 30;
   left: calc(var(--p, .5) * (100% - 16px) + 8px); transform: translate(-50%, 4px);

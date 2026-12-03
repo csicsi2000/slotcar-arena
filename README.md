@@ -26,7 +26,7 @@ Then open the URL Vite prints (usually `http://localhost:5173`). Build with `npm
 | Throttle (analog) | Drag the **throttle lever** up, hold **left mouse**, or hold **W / ↑** | **Right trigger (RT / R2)** — fully analog |
 | Brake (optional) | **S / ↓** | **Left trigger (LT / L2)** |
 | Lane change / enter box (hold) | **Space**, **F**, **right mouse**, or the **LANE CHANGE** button — held at the painted pit-entry line it takes you into the box from any lane | **A / Cross** or **RB / R1** |
-| Horn (hold) | **H** or the **HORN** button | **X / Square** |
+| Horn (hold) | **E** or the **HORN** button | **X / Square** |
 | Ready up (race weekend) | **R** or the **READY** button | — |
 | Camera view (cycle) | **C** or the **VIEW** button — Follow → **Cockpit** → Overview | **Y / Triangle** |
 | Zoom / pan | Mouse wheel, pinch, on-screen **ZOOM + / −** (also zooms the follow view; the cockpit has no zoom), middle-mouse drag to pan | — |
@@ -34,7 +34,7 @@ Then open the URL Vite prints (usually `http://localhost:5173`). Build with `npm
 
 There is always a compact **Controls** card on screen while driving, and a full **Controls** dialog in the menu and HUD. Both are generated from one table in `src/ui/controls.ts`, so they never disagree.
 
-Everyone can **honk**: hold **H** (or the HORN button / controller **X**). Your own horn is loud; rivals' horns fade with distance, and impatient AI drivers stuck right behind someone give the odd toot too.
+Everyone can **honk**: hold **E** (or the HORN button / controller **X**). Your own horn is loud; rivals' horns fade with distance, and impatient AI drivers stuck right behind someone give the odd toot too.
 
 ### Your racer
 
