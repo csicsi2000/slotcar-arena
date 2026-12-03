@@ -9,7 +9,8 @@ import {
 } from './types';
 import { PHYSICS } from '../physics/CarPhysics';
 import { GameRenderer } from '../render/GameRenderer';
-import { codeToLink, inviteCodeFromLocation, P2P, type NetMessage } from '../net/P2P';
+import { codeToLink, inviteCodeFromLocation, P2P, roomCodeFromLocation, type NetMessage } from '../net/P2P';
+import { roomLink } from '../net/signalling';
 import { SnapshotBuffer } from '../net/SnapshotBuffer';
 import { OwnCarPredictor } from '../net/OwnCarPredictor';
 import { UI, type MenuData } from '../ui/UI';
@@ -96,11 +97,18 @@ export class Game {
     this.createAuthority();
     this.bindInput();
     window.addEventListener('resize', () => this.renderer.resize());
+    // Closing the tab tears the data channels down cleanly, so the others
+    // see the driver leave at once instead of after a long ICE timeout,
+    // and a host's room code is released on the PeerJS server.
+    window.addEventListener('pagehide', () => this.p2p?.close());
     this.ui.showMenu(this.menuData());
-    // Opening a shared invite link joins the race by itself: the guest modal
-    // appears with the invite pre-filled and the reply generated automatically.
-    const linkedInvite = inviteCodeFromLocation();
-    if (linkedInvite) this.setupNetwork('guest', linkedInvite);
+    // Opening a shared link joins the race by itself: a `#room=` link
+    // connects straight through the PeerJS room; a manual `#sca=` invite
+    // opens the guest panel with the reply generated automatically.
+    const linkedRoom = roomCodeFromLocation();
+    const linkedInvite = linkedRoom ? null : inviteCodeFromLocation();
+    if (linkedRoom) this.setupNetwork('guest', { room: linkedRoom });
+    else if (linkedInvite) this.setupNetwork('guest', { invite: linkedInvite });
     if (import.meta.env.DEV) (window as any).__game = this;
     requestAnimationFrame(this.frame);
   }
@@ -654,7 +662,7 @@ export class Game {
 
   // ---------- Network ----------
 
-  private setupNetwork(role: 'host' | 'guest', prefillInvite?: string): void {
+  private setupNetwork(role: 'host' | 'guest', prefill: { invite?: string; room?: string } = {}): void {
     this.p2p?.close();
     this.role = role;
     this.peerCars.clear();
@@ -673,7 +681,7 @@ export class Game {
     this.menuOpen = false;
     this.ui.hideMenu();
     this.loadMap(this.map);
-    this.ui.showNetwork(role, this.peerNameList(), P2P.useStun, prefillInvite);
+    this.ui.showNetwork(role, this.peerNameList(), P2P.useStun, prefill);
   }
 
   private onPeerConnected(peerId: number): void {
@@ -1080,6 +1088,14 @@ export class Game {
         return;
       case 'set-stun':
         P2P.useStun = !!payload;
+        return;
+      case 'host-room': {
+        if (!this.p2p) return null;
+        const code = await this.p2p.hostRoom();
+        return { code, link: roomLink(code, location.origin + location.pathname) };
+      }
+      case 'guest-join-room':
+        await this.p2p?.joinRoom(String(payload));
         return;
       case 'host-invite': {
         const code = await this.p2p?.createInvite() ?? '';

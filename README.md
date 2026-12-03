@@ -1,6 +1,6 @@
 # SlotCar Arena
 
-A 3D slot-car racing game that runs entirely in the browser. **No game server, no account, no downloads.** Multiplayer is real peer-to-peer WebRTC: the host shares one link, the guest opens (or pastes) it and sends a reply link back, and the two browsers connect directly.
+A 3D slot-car racing game that runs entirely in the browser. **No game server, no account, no downloads.** Multiplayer is real peer-to-peer WebRTC: the host shares a short room code or link, the guest opens it, and the two browsers connect directly. The free public [PeerJS](https://peerjs.com) server only introduces them.
 
 Built with TypeScript, Vite and Three.js. Deployed as a static site on GitHub Pages.
 
@@ -79,21 +79,22 @@ Only the host can start or skip sessions and deploy the safety car manually.
 
 ---
 
-## Multiplayer (no server)
+## Multiplayer (no game server)
 
-1. Host clicks **Host Multiplayer**, then **Create invite link** — the link is copied automatically; send it to a friend (chat, email, anything).
-2. The friend opens the link and the game joins by itself: the reply link is generated and copied for them, so they just send it back. (They can also paste the link into **Join Multiplayer** instead of opening it — pasting alone is enough, no buttons to press.)
-3. The host pastes the reply into **Paste their reply** and the player connects automatically.
+1. Host clicks **Host Multiplayer**. A room opens straight away with a 6-character code (for example `B82VDD`). Press **Copy invite link** and send it to your friends.
+2. A friend opens the link and joins the race. They can also press **Join Multiplayer** and type the code: pasting a link or pressing Enter connects, and case, spaces and dashes don't matter.
 
-Repeat steps 1–3 for each additional driver — **at any time**: the host's **Invite** button (HUD) or **Invite players** (menu) opens the room panel while the race keeps running, and a driver who joins mid-session rolls out of the pit lane instead of being dropped into traffic. In a room nothing pauses: the host opening a menu just lets their car coast.
+One code works for every driver, **at any time**: the host's **Invite** button (HUD) or **Invite players** (menu) shows the room again while the race keeps running. A driver who joins mid-session rolls out of the pit lane instead of being dropped into traffic. In a room nothing pauses: when the host opens a menu, their car just coasts.
 
-The host gets a distinct **host view** — a purple *Hosting* badge, the Invite button, all the session controls and a "you are hosting this room" banner in the menu. Guests get a green *Guest* badge, no session controls, and a menu that shows whose room they are in.
+**How rooms work:** the host registers the room on the free public PeerJS cloud server (`0.peerjs.com`) as `slotcar-arena-room-<CODE>`. Guests use it only to find the host and swap WebRTC handshakes. Game traffic then flows directly between the browsers. When strict NATs block a direct path, it goes through the free PeerJS TURN relay instead. The PeerJS client is loaded only when you host or join, so solo play never contacts it.
 
-The host simulates the race (including AI cars) and broadcasts state; guests send only their inputs. There is no authoritative server anywhere. The old raw `SCA1:...` codes still work in the paste boxes.
+**Manual links (no server at all):** if the PeerJS service is unreachable, open *Manual link* in the same panel. The host creates an invite link, the friend opens it and sends back the reply link that is generated for them, and the host pastes it in. Repeat for each driver. The raw `SCA1:...` codes still work in the paste boxes.
 
-**Coming next:** short room codes through a tiny free signalling service, plus a TURN relay for strict NATs. The client side is already in `src/net/signalling.ts` (the room protocol, room codes and TURN hand-off, all unit-tested) but stays switched off until a service URL is configured with `VITE_SIGNAL_URL`; until then the link flow above is the only path.
+The host gets a distinct **host view**: a purple *Hosting* badge, the Invite button, all the session controls and a "you are hosting this room" banner in the menu. Guests get a green *Guest* badge, no session controls, and a menu that shows whose room they are in.
 
-**STUN:** the network dialog has a *Use STUN* checkbox. Keep it on for players on different networks — it only asks public STUN servers for your IP/port, it does not host the game. If both players are on the same LAN (or two tabs on the same machine) and the connection stalls, turn it off and create a fresh invite.
+The host simulates the race (including AI cars) and broadcasts state; guests send only their inputs. There is no authoritative server anywhere.
+
+**STUN / TURN:** the network dialog has a *Use STUN / TURN* checkbox. Keep it on for players on different networks. It only asks public STUN servers for your IP and port, and uses the PeerJS relay only when a direct path is impossible. If both players are on the same LAN (or two tabs on the same machine) and the connection stalls, turn it off and open the panel again.
 
 ---
 
@@ -175,6 +176,6 @@ src/
   physics/  car dynamics, grip/deslot, lane changes, collisions, recovery
   game/     race director, AI drivers
   render/   Three.js scene, track mesh, cars, safety car, lighting, cameras
-  net/      WebRTC transport (manual links today), prepared room signalling
+  net/      WebRTC transport: PeerJS rooms plus manual links, room codes
   ui/       menu, HUD, throttle lever, lap times, modals, map editor
 ```

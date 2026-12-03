@@ -1,10 +1,11 @@
 /**
  * Signalling seam: how two browsers swap their WebRTC offer and answer.
  *
- * Today the game uses MANUAL signalling — the host shares an invite link,
- * the guest sends a reply link back (see P2P.ts and the network modal). That
- * stays the live path. This module prepares the planned switch to a tiny
- * free signalling service (a Cloudflare Worker + Durable Object per room):
+ * The live path is PeerJS rooms (P2P.hostRoom / joinRoom on the free public
+ * PeerJS server), with manual invite links as the fallback. The room-code
+ * helpers below are shared with it. The rest of this module is an
+ * alternative kept for a self-hosted service (a Cloudflare Worker + Durable
+ * Object per room) should the public PeerJS server ever be insufficient:
  *
  *  - `Handshake` is all a signaller needs from the peer layer; P2P already
  *    implements it (createInvite / acceptAnswer / answerInvite), so a room

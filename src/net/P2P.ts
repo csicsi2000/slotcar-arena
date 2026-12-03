@@ -1,6 +1,8 @@
 import type { MapDefinition, RaceSnapshot } from '../core/types';
 import { uid } from '../core/types';
 import type { Handshake } from './signalling';
+import { generateRoomCode, normaliseRoomCode } from './signalling';
+import type { DataConnection, Peer as PeerJsPeer, PeerError } from 'peerjs';
 
 export type P2PRole = 'host' | 'guest';
 
@@ -32,8 +34,11 @@ export interface P2PHandlers {
 
 interface Peer {
   id: number;
-  pc: RTCPeerConnection;
+  /** Manual-link peers own their connection; PeerJS peers use `conn`. */
+  pc?: RTCPeerConnection;
   channel?: RTCDataChannel;
+  /** A connection made through the PeerJS room service. */
+  conn?: DataConnection;
   /** Correlates an answer code with the exact invite it replies to. */
   inviteId?: string;
 }
@@ -45,6 +50,45 @@ const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
 ];
+/**
+ * The free public TURN relays run by the PeerJS project (the same ones its
+ * default config uses). Only room connections use them: a relay is what lets
+ * two players behind strict NATs reach each other at all.
+ */
+const PEERJS_TURN: RTCIceServer = {
+  urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'],
+  username: 'peerjs',
+  credential: 'peerjsp',
+};
+/**
+ * Room ids live on the shared public PeerServer (0.peerjs.com), so they are
+ * namespaced to keep other apps' peers out of our rooms.
+ */
+const ROOM_ID_PREFIX = 'slotcar-arena-room-';
+
+export function roomPeerId(code: string): string {
+  return ROOM_ID_PREFIX + code;
+}
+
+/** Loaded on first use so solo play never downloads the PeerJS client. */
+async function createPeerJs(id: string | undefined, iceServers: RTCIceServer[]): Promise<PeerJsPeer> {
+  const { Peer } = await import('peerjs');
+  // No host option: PeerJS defaults to its free cloud PeerServer.
+  const options = { config: { iceServers }, debug: 1 };
+  return id ? new Peer(id, options) : new Peer(options);
+}
+
+function peerErrorText(err: PeerError<string> | Error): string {
+  switch ((err as PeerError<string>).type) {
+    case 'peer-unavailable': return 'Room not found — check the code, or ask the host for a fresh link';
+    case 'network':
+    case 'server-error':
+    case 'socket-error':
+    case 'socket-closed': return 'Could not reach the PeerJS room service — use a manual link instead';
+    case 'browser-incompatible': return 'This browser does not support WebRTC';
+    default: return err.message || 'Room connection failed';
+  }
+}
 
 /**
  * Wrap an invite or reply code in a shareable link. The code rides in the URL
@@ -72,6 +116,15 @@ export function codeFromText(text: string): string {
   } catch {
     return raw;
   }
+}
+
+/** The room code carried by a `#room=CODE` link the page was opened with, or null. */
+export function roomCodeFromLocation(): string | null {
+  const at = location.hash.lastIndexOf('#room=');
+  if (at < 0) return null;
+  const code = normaliseRoomCode(location.hash.slice(at));
+  history.replaceState(null, '', location.pathname + location.search);
+  return code;
 }
 
 /** The invite code carried by the URL the page was opened with, or null. */
@@ -125,12 +178,18 @@ function decodeDescription(text: string): { desc: RTCSessionDescriptionInit; inv
 }
 
 /**
- * WebRTC transport. The host creates one invite per guest. Today the codes
- * travel by hand (manual signalling, see the network modal) and no
- * signalling, relay or game server is ever contacted (STUN is only used for
- * NAT address discovery and the game still works on a LAN without it). The
- * class implements `Handshake`, so the prepared RoomSignaller in
- * signalling.ts can drive the very same handshake through a room service.
+ * WebRTC transport with two ways in:
+ *
+ *  - Rooms (the default): the host registers a short room code on the free
+ *    public PeerJS server (0.peerjs.com) and guests connect by code or by a
+ *    `#room=CODE` link. PeerJS only brokers the handshake; game traffic
+ *    flows directly between the browsers (or through the free PeerJS TURN
+ *    relay when NATs leave no direct path).
+ *  - Manual links (fallback): one invite per guest, the SDP travels by hand
+ *    and no signalling server is contacted at all.
+ *
+ * Both kinds of guest end up in the same peer table, so the game sees one
+ * transport.
  */
 export class P2P implements Handshake {
   /** STUN is only used for NAT address discovery; turn it off for local networks. */
@@ -145,6 +204,10 @@ export class P2P implements Handshake {
   private handlers: P2PHandlers;
   private nextPeerId = 1;
   private closed = false;
+  /** Our registration on the PeerJS room service, while hosting or joining. */
+  private roomPeer: PeerJsPeer | null = null;
+  /** Host: the code guests type or open as `#room=CODE`. */
+  roomCode: string | null = null;
 
   constructor(handlers: P2PHandlers) {
     this.handlers = handlers;
@@ -159,9 +222,9 @@ export class P2P implements Handshake {
     return [...(P2P.useStun ? ICE_SERVERS : []), ...this.extraIce];
   }
 
-  private createPeer(): Peer {
+  private createPeer(): Peer & { pc: RTCPeerConnection } {
     const pc = new RTCPeerConnection({ iceServers: this.iceServers() });
-    const peer: Peer = { id: 0, pc };
+    const peer = { id: 0, pc } as Peer & { pc: RTCPeerConnection };
     pc.onconnectionstatechange = () => {
       // Closing a connection ourselves also fires this event; don't report a
       // "player left" for a deliberate leave or a fresh handshake.
@@ -190,6 +253,145 @@ export class P2P implements Handshake {
     };
   }
 
+  // ---------- Rooms (PeerJS signalling) ----------
+
+  /** ICE servers for room connections: ours plus the PeerJS TURN relays. */
+  private roomIceServers(): RTCIceServer[] {
+    return P2P.useStun ? [...this.iceServers(), PEERJS_TURN] : this.iceServers();
+  }
+
+  /**
+   * Host: open a room on the public PeerJS server and accept every guest who
+   * connects to it, for as long as the session lasts. Resolves with the code.
+   */
+  async hostRoom(): Promise<string> {
+    if (this.role !== 'host') throw new Error('Only the host can open a room');
+    if (this.roomCode && this.roomPeer && !this.roomPeer.destroyed) return this.roomCode;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const code = generateRoomCode();
+      const peer = await createPeerJs(roomPeerId(code), this.roomIceServers());
+      try {
+        await new Promise<void>((resolve, reject) => {
+          peer.once('open', () => resolve());
+          peer.once('error', reject);
+        });
+      } catch (err) {
+        peer.destroy();
+        // Someone else holds this id on the shared server: roll a new code.
+        if ((err as PeerError<string>).type === 'unavailable-id') continue;
+        throw new Error(peerErrorText(err as PeerError<string>));
+      }
+      if (this.closed) {
+        peer.destroy();
+        throw new Error('The session was closed');
+      }
+      this.roomPeer = peer;
+      this.roomCode = code;
+      peer.on('connection', (conn) => this.acceptRoomGuest(conn));
+      // The signalling socket can drop (sleep, network change); open data
+      // channels survive that, but new guests need the room back.
+      peer.on('disconnected', () => {
+        if (!this.closed && !peer.destroyed) window.setTimeout(() => peer.reconnect(), 1500);
+      });
+      peer.on('error', (err) => {
+        if (!this.closed) this.handlers.onLog(`Room: ${peerErrorText(err)}`);
+      });
+      return code;
+    }
+    throw new Error('Could not reserve a room code — try again');
+  }
+
+  private acceptRoomGuest(conn: DataConnection): void {
+    const peer: Peer = { id: 0, conn };
+    conn.on('open', () => {
+      if (this.closed) { conn.close(); return; }
+      peer.id = this.nextPeerId++;
+      this.peers.set(peer.id, peer);
+      this.handlers.onLog(`Player ${peer.id} connected`);
+      this.handlers.onConnected(peer.id);
+    });
+    this.wireRoomConnection(peer, conn);
+  }
+
+  /**
+   * Guest: join a room by code (or a pasted `#room=` link). Resolves once the
+   * data channel to the host is open.
+   */
+  async joinRoom(text: string): Promise<void> {
+    if (this.role !== 'guest') throw new Error('Switch to Join mode first');
+    const code = normaliseRoomCode(text);
+    if (!code) throw new Error('That is not a room code — it has 6 letters and digits');
+    this.leaveGuestPeer();
+    this.roomPeer?.destroy();
+    const room = await createPeerJs(undefined, this.roomIceServers());
+    this.roomPeer = room;
+    await new Promise<void>((resolve, reject) => {
+      const fail = (err: PeerError<string> | Error) => {
+        room.destroy();
+        reject(new Error(peerErrorText(err)));
+      };
+      room.once('error', fail);
+      room.once('open', () => {
+        const conn = room.connect(roomPeerId(code), { reliable: true, serialization: 'raw' });
+        const peer: Peer = { id: 0, conn };
+        this.guestPeer = peer;
+        this.wireRoomConnection(peer, conn);
+        const timer = window.setTimeout(() => {
+          if (!conn.open) fail(new Error('The host did not answer — check the code, or try a manual link'));
+        }, 20000);
+        conn.once('open', () => {
+          window.clearTimeout(timer);
+          room.off('error', fail);
+          // Connected: the room service is no longer needed by a guest.
+          room.disconnect();
+          this.handlers.onConnected(-1);
+          resolve();
+        });
+      });
+    });
+  }
+
+  private wireRoomConnection(peer: Peer, conn: DataConnection): void {
+    conn.on('data', (data) => {
+      if (typeof data !== 'string') return;
+      try {
+        this.handlers.onMessage(peer.id || 0, JSON.parse(data) as NetMessage);
+      } catch (err) {
+        console.warn('Malformed network message', err);
+      }
+    });
+    conn.on('close', () => {
+      if (this.closed) return;
+      if (peer.id) {
+        this.peers.delete(peer.id);
+        this.handlers.onDisconnected(peer.id);
+      } else if (peer === this.guestPeer) {
+        this.handlers.onLog('Lost the connection to the host');
+      }
+    });
+    conn.on('error', (err) => console.warn('Room connection error', err));
+    // A crashed tab or a dropped network never says goodbye, and the browser
+    // only declares the link 'failed' after a long timeout. Give a
+    // 'disconnected' link a few seconds to recover, then let the driver go.
+    let lost: number | undefined;
+    conn.on('iceStateChanged', (state) => {
+      window.clearTimeout(lost);
+      if (state === 'disconnected') {
+        lost = window.setTimeout(() => {
+          if (conn.peerConnection?.iceConnectionState === 'disconnected') conn.close();
+        }, 8000);
+      }
+    });
+  }
+
+  private leaveGuestPeer(): void {
+    if (!this.guestPeer) return;
+    this.guestPeer.conn?.close();
+    this.guestPeer.channel?.close();
+    this.guestPeer.pc?.close();
+    this.guestPeer = null;
+  }
+
   // ---------- Host side ----------
 
   /** Create a fresh invite code for one guest. Call once per guest. */
@@ -198,12 +400,13 @@ export class P2P implements Handshake {
     const peer = this.createPeer();
     const channel = peer.pc.createDataChannel('slotcar', { ordered: true });
     this.attachChannel(peer, channel);
-    const offer = await peer.pc.createOffer();
-    await peer.pc.setLocalDescription(offer);
-    await waitForIce(peer.pc);
+    const pc = peer.pc;
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await waitForIce(pc);
     peer.inviteId = uid('i_');
     this.pending.push(peer);
-    return encodeDescription(peer.pc.localDescription!, peer.inviteId);
+    return encodeDescription(pc.localDescription!, peer.inviteId);
   }
 
   /** Complete the handshake with a guest's answer code. */
@@ -217,7 +420,7 @@ export class P2P implements Handshake {
       : 0;
     const peer = index >= 0 ? this.pending.splice(index, 1)[0] : undefined;
     if (!peer) throw new Error('Create an invite first');
-    await peer.pc.setRemoteDescription(desc);
+    await peer.pc!.setRemoteDescription(desc);
     peer.id = this.nextPeerId++;
     this.peers.set(peer.id, peer);
     this.handlers.onLog(`Player ${peer.id} connected`);
@@ -233,21 +436,19 @@ export class P2P implements Handshake {
     const { desc, inviteId } = decodeDescription(offerText);
     if (desc.type !== 'offer') throw new Error('Expected an invite code, not an answer');
     // Starting a second handshake must not leak the first peer connection.
-    if (this.guestPeer) {
-      this.guestPeer.channel?.close();
-      this.guestPeer.pc.close();
-    }
+    this.leaveGuestPeer();
     const peer = this.createPeer();
+    const pc = peer.pc;
     peer.id = 0;
-    peer.pc.ondatachannel = (event) => this.attachChannel(peer, event.channel);
-    await peer.pc.setRemoteDescription(desc);
-    const answer = await peer.pc.createAnswer();
-    await peer.pc.setLocalDescription(answer);
-    await waitForIce(peer.pc);
+    pc.ondatachannel = (event) => this.attachChannel(peer, event.channel);
+    await pc.setRemoteDescription(desc);
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    await waitForIce(pc);
     this.guestPeer = peer;
     this.handlers.onLog('Answer generated — paste it back to the host');
     this.watchConnection(peer);
-    return encodeDescription(peer.pc.localDescription!, inviteId);
+    return encodeDescription(pc.localDescription!, inviteId);
   }
 
   private watchConnection(peer: Peer): void {
@@ -273,26 +474,36 @@ export class P2P implements Handshake {
   }
 
   private sendTo(peer: Peer, msg: NetMessage): void {
-    if (peer.channel?.readyState === 'open') {
+    if (peer.conn) {
+      if (peer.conn.open) void peer.conn.send(JSON.stringify(msg));
+    } else if (peer.channel?.readyState === 'open') {
       peer.channel.send(JSON.stringify(msg));
     }
   }
 
+  private static isOpen(peer: Peer): boolean {
+    return peer.conn ? peer.conn.open : peer.channel?.readyState === 'open';
+  }
+
   connectedIds(): number[] {
     return [...this.peers.values()]
-      .filter((p) => p.channel?.readyState === 'open')
+      .filter((p) => P2P.isOpen(p))
       .map((p) => p.id);
   }
 
   close(): void {
     this.closed = true;
     for (const peer of [...this.peers.values(), ...this.pending, ...(this.guestPeer ? [this.guestPeer] : [])]) {
+      peer.conn?.close();
       peer.channel?.close();
-      peer.pc.close();
+      peer.pc?.close();
     }
     this.peers.clear();
     this.pending = [];
     this.guestPeer = null;
+    this.roomPeer?.destroy();
+    this.roomPeer = null;
+    this.roomCode = null;
   }
 
   get isClosed(): boolean {

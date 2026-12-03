@@ -78,7 +78,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Let players configure their name and car, persisted in browser local storage so the same setup can be loaded next time.
 - [x] Allow players to join a session mid-race (after the room is already running), not just from the lobby: the room never pauses, the host can invite from the HUD, and late joiners start from the pit lane.
 - [x] Give the host a distinct UI when they are hosting a room (host controls/status vs. guest view).
-- [ ] Replace full-SDP invite links with a free signalling service and short room codes, so guests join with one link/tap and no reply copy-paste (Cloudflare Workers + Durable Objects free plan). *Client side prepared in `src/net/signalling.ts` (protocol, room codes, RoomSignaller driving P2P); still needs the Worker and the UI switch behind `VITE_SIGNAL_URL`.*
+- [x] Replace full-SDP invite links with short room codes so guests join with one link or tap and no reply copy-paste. Done with the free public PeerJS server (`0.peerjs.com`) plus its TURN relay; manual links remain as a fallback. The Cloudflare `RoomSignaller` in `src/net/signalling.ts` is still unused, if we ever want our own service.
 - [ ] Add a free TURN fallback so players behind symmetric NAT can connect (Cloudflare Realtime TURN, short-lived credentials issued by the Worker). *Prepared: the room protocol carries `ice` servers and P2P.setIceServers applies them; needs the Worker to mint the credentials.*
 
 ## F1 race weekend

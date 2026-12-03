@@ -1058,34 +1058,56 @@ export class UI {
     };
   }
 
-  showNetwork(role: 'host' | 'guest', peers: string[], useStun = true, prefillInvite?: string): void {
+  showNetwork(
+    role: 'host' | 'guest', peers: string[], useStun = true,
+    prefill: { invite?: string; room?: string } = {},
+  ): void {
     this.netPeers = peers.length;
     // A fresh session starts with a fresh log, not messages from an old one.
     this.netLog = '';
+    const prefillInvite = prefill.invite;
+    // Arriving with a manual invite: show the manual flow straight away.
+    const manualOpen = prefillInvite ? 'open' : '';
     const modal = this.openModal(`
       <div class="modal-head"><h2>${role === 'host' ? 'Host a race' : 'Join a race'}</h2><button class="btn ghost small" data-modal="close">Close</button></div>
-      <p class="hint" style="margin-bottom:8px">Direct peer-to-peer — share one link and paste one reply back; the game handles the rest. Nothing is stored on a server.${role === 'host' ? ' Friends can join at any time — even in the middle of a race, they start from the pit lane. The race keeps running while this panel is open.' : ''}</p>
+      <p class="hint" style="margin-bottom:8px">Direct peer-to-peer — the free PeerJS service only introduces the two browsers; the race itself runs between you.${role === 'host' ? ' Friends can join at any time — even in the middle of a race, they start from the pit lane. The race keeps running while this panel is open.' : ''}</p>
       <label class="hint" style="display:flex;gap:8px;align-items:center;margin-bottom:16px">
-        <input type="checkbox" id="net-stun" ${useStun ? 'checked' : ''} /> Use STUN (needed across different networks — turn off for a local network)
+        <input type="checkbox" id="net-stun" ${useStun ? 'checked' : ''} /> Use STUN / TURN (needed across different networks — turn off for a local network)
       </label>
       <div class="net-grid">
         ${role === 'host' ? `
         <div class="net-panel">
-          <h3>1 · Invite a player</h3>
-          <button class="btn primary" data-net="invite">Create invite link</button>
-          <textarea id="net-offer" placeholder="The invite link appears here, already copied — just send it to your friend" readonly></textarea>
-          <button class="btn small" data-net="copy-offer">Copy link</button>
-          <h3 style="margin-top:18px">2 · Paste their reply</h3>
-          <textarea id="net-answer" placeholder="Paste the reply link your friend sends back — it connects automatically"></textarea>
-          <button class="btn small" data-net="accept">Connect player</button>
+          <h3>Your room</h3>
+          <div class="room-code" id="net-room-code">······</div>
+          <input type="text" id="net-room-link" readonly placeholder="Opening a room…" />
+          <button class="btn primary" data-net="copy-room">Copy invite link</button>
+          <p class="hint" style="margin-top:8px">Send the link — opening it joins your race. Or friends press <b>Join Multiplayer</b> and type the code. One code works for every driver.</p>
+          <details class="net-manual" ${manualOpen}>
+            <summary>Manual link (no server, for when the room service is down)</summary>
+            <h3>1 · Invite a player</h3>
+            <button class="btn small" data-net="invite">Create invite link</button>
+            <textarea id="net-offer" placeholder="The invite link appears here, already copied — just send it to your friend" readonly></textarea>
+            <button class="btn small" data-net="copy-offer">Copy link</button>
+            <h3>2 · Paste their reply</h3>
+            <textarea id="net-answer" placeholder="Paste the reply link your friend sends back — it connects automatically"></textarea>
+            <button class="btn small" data-net="accept">Connect player</button>
+          </details>
         </div>` : `
         <div class="net-panel">
-          <h3>1 · Paste the host's invite link</h3>
-          <textarea id="net-offer" placeholder="Paste the invite link here — the reply is generated automatically">${esc(prefillInvite ?? '')}</textarea>
-          <button class="btn small" data-net="answer">Generate reply link</button>
-          <h3 style="margin-top:18px">2 · Send this back to the host</h3>
-          <textarea id="net-answer" placeholder="The reply link appears here, already copied — send it to the host" readonly></textarea>
-          <button class="btn small" data-net="copy-answer">Copy reply link</button>
+          <h3>Room code</h3>
+          <input type="text" id="net-room" class="room-input" maxlength="80" autocomplete="off" spellcheck="false"
+            placeholder="ABC123" value="${esc(prefill.room ?? '')}" />
+          <button class="btn primary" data-net="join-room">Join room</button>
+          <p class="hint" style="margin-top:8px">Type the host's 6-character code, or paste their invite link.</p>
+          <details class="net-manual" ${manualOpen}>
+            <summary>Manual link (no server)</summary>
+            <h3>1 · Paste the host's invite link</h3>
+            <textarea id="net-offer" placeholder="Paste the invite link here — the reply is generated automatically">${esc(prefillInvite ?? '')}</textarea>
+            <button class="btn small" data-net="answer">Generate reply link</button>
+            <h3>2 · Send this back to the host</h3>
+            <textarea id="net-answer" placeholder="The reply link appears here, already copied — send it to the host" readonly></textarea>
+            <button class="btn small" data-net="copy-answer">Copy reply link</button>
+          </details>
         </div>`}
         <div class="net-panel">
           <h3>Session status</h3>
@@ -1127,6 +1149,45 @@ export class UI {
       this.toast((err as Error).message, 'warn');
     };
 
+    // ---- Rooms ----
+    const roomInput = modal.querySelector('#net-room') as HTMLInputElement | null;
+    const roomLinkBox = modal.querySelector('#net-room-link') as HTMLInputElement | null;
+    let joining = false;
+    const joinRoom = async (): Promise<void> => {
+      const text = roomInput?.value.trim() ?? '';
+      if (!text) throw new Error('Type the room code first');
+      if (joining) return;
+      joining = true;
+      this.setNetLog('Looking for the room…');
+      try {
+        await this.emit('guest-join-room', text);
+        this.setNetLog('Connected to host — waiting for your car assignment.');
+      } finally {
+        joining = false;
+      }
+    };
+    if (role === 'host') {
+      this.setNetLog('Opening a room…');
+      (async () => {
+        const room = await this.emit('host-room') as { code: string; link: string } | null;
+        if (!room || !modal.isConnected) return;
+        const codeEl = modal.querySelector('#net-room-code');
+        if (codeEl) codeEl.textContent = room.code;
+        if (roomLinkBox) roomLinkBox.value = room.link;
+        this.setNetLog(`Room ${room.code} is open — send the invite link to your friends.`);
+      })().catch(showError);
+    } else if (roomInput) {
+      roomInput.addEventListener('paste', () => window.setTimeout(() => {
+        joinRoom().catch(showError);
+      }, 0));
+      roomInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') joinRoom().catch(showError);
+      });
+      // Arriving via a room link: connect without a single click.
+      if (prefill.room) joinRoom().catch(showError);
+      else if (!prefillInvite) roomInput.focus();
+    }
+
     // A paste is all it takes: the reply is generated / the player connects
     // without touching another button. The buttons below remain as a fallback
     // for drag-and-drop or typed input.
@@ -1167,6 +1228,16 @@ export class UI {
                 : 'Invite link ready — press "Copy link" and send it to your friend.');
               break;
             }
+            case 'copy-room': {
+              if (!roomLinkBox?.value) throw new Error('The room is still opening');
+              const copied = await tryCopy(roomLinkBox.value);
+              if (!copied) roomLinkBox.select();
+              this.setNetLog(copied ? 'Invite link copied — send it to your friends.' : 'Select the link and copy it.');
+              break;
+            }
+            case 'join-room':
+              await joinRoom();
+              break;
             case 'copy-offer':
               if (offer?.value) await tryCopy(offer.value);
               break;

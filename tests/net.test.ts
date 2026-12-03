@@ -31,3 +31,10 @@ describe('join links', () => {
     expect(codeFromText(codeToLink(tricky, 'https://x.dev'))).toBe(tricky);
   });
 });
+
+describe('room ids', () => {
+  it('namespaces room codes on the shared PeerJS server', async () => {
+    const { roomPeerId } = await import('../src/net/P2P');
+    expect(roomPeerId('B82VDD')).toBe('slotcar-arena-room-B82VDD');
+  });
+});
