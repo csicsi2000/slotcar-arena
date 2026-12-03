@@ -11,7 +11,7 @@ const SAFETY_RUN = 38;
 import { branchProfile, PIT_BRANCH_LENGTH, type TrackModel } from '../track/TrackModel';
 import {
   createCar, gripAvailable, gripDemand, penaltyTime, PHYSICS,
-  resolveCarContacts, stepCar,
+  resolveCarContacts, stepCar, updateDrafting,
   type PhysicsContext,
 } from '../physics/CarPhysics';
 import type { Vec2 } from '../core/types';
@@ -292,6 +292,8 @@ export class RaceManager {
       car.wear = 0;
       car.gripPenalty = 0;
       car.slide = 0;
+      car.draft = 0;
+      car.tandem = 0;
       car.deslotTime = 0;
       car.offCount = 0;
       car.fuel = 1;
@@ -583,6 +585,9 @@ export class RaceManager {
     };
 
     const jumpers: CarState[] = [];
+    // Slipstream is judged from where the cars stand before anyone moves,
+    // so the order cars are stepped in never decides who gets a tow.
+    updateDrafting(this.cars, ctx, dt);
 
     for (const car of this.cars) {
       const wasDeslotted = car.deslotted;
@@ -882,6 +887,8 @@ export class RaceManager {
       yawOffset: car.deslotted ? 0 : wrapAngle(car.worldAngle - this.track.headingAt(car.s)),
       jumpStart: car.jumpStart,
       parked: car.parked,
+      draft: car.draft ?? 0,
+      tandem: car.tandem ?? 0,
     };
   }
 

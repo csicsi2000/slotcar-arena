@@ -94,6 +94,9 @@ export class OwnCarPredictor {
     car.parked = !!v.parked;
     car.pitRequest = v.pitRequest;
     car.pitTimer = v.pitTimer;
+    // The tow depends on the other cars, which only the host simulates.
+    car.draft = v.draft ?? 0;
+    car.tandem = v.tandem ?? 0;
     car.lap = v.lap;
     car.bestLap = v.bestLap;
     car.lastLap = v.lastLap;
@@ -174,6 +177,9 @@ export class OwnCarPredictor {
     car.parked = !!v.parked;
     car.pitRequest = v.pitRequest;
     car.pitTimer = v.pitTimer;
+    // The tow depends on the other cars, which only the host simulates.
+    car.draft = v.draft ?? 0;
+    car.tandem = v.tandem ?? 0;
     car.lap = v.lap;
     car.bestLap = v.bestLap;
     car.lastLap = v.lastLap;

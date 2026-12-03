@@ -68,6 +68,83 @@ export const PHYSICS = {
   parkDelay: 2.2,
 };
 
+/**
+ * Slipstream and bump drafting. A car running close behind another punches a
+ * smaller hole in the air: less drag and a higher top speed, so a chaser can
+ * close the gap on the straights. Two cars coupled bumper to bumper run as a
+ * tandem and both go faster than either could alone — rivals who work
+ * together can reel in a car out front on its own.
+ */
+export const DRAFT = {
+  /** Gap (m, nose to nose) up to which the car ahead gives any tow. */
+  range: 26,
+  /** Gap below which the tow is at full strength. */
+  fullGap: 8,
+  /** Below this speed (m/s) there is no air worth cheating. */
+  minSpeed: 14,
+  /** Top-speed gain at full slipstream. */
+  topSpeed: 0.07,
+  /** Share of the aero drag removed at full slipstream. */
+  dragCut: 0.5,
+  /** Top-speed gain for both cars of a bumper-to-bumper tandem. */
+  tandemTopSpeed: 0.12,
+  /** Nose-to-nose gap still counted as touching for a tandem. */
+  tandemSlack: 0.8,
+  /** Per-second rates the tow builds up and fades away. */
+  rise: 2.5,
+  fall: 1.6,
+};
+
+/** Top-speed multiplier a car currently gets from the draft. */
+export function draftBoost(car: Pick<CarState, 'draft' | 'tandem'>): number {
+  return 1 + Math.max(DRAFT.topSpeed * (car.draft ?? 0), DRAFT.tandemTopSpeed * (car.tandem ?? 0));
+}
+
+function draftEligible(car: CarState, ctx: PhysicsContext): boolean {
+  return ctx.canDrive && !ctx.safetyActive && !car.deslotted && !car.finished && !car.parked
+    && !car.inPit && car.pitTimer <= 0 && car.speed >= DRAFT.minSpeed;
+}
+
+/**
+ * Work out who is towing whom before the cars move. Each car looks for the
+ * nearest car ahead in (or partly in) its lane; the tow builds and fades
+ * smoothly so a brief gap does not flicker it on and off.
+ */
+export function updateDrafting(cars: CarState[], ctx: PhysicsContext, dt: number): void {
+  const track = ctx.track;
+  const draftTarget = new Map<CarState, number>();
+  const tandemTarget = new Map<CarState, number>();
+  for (const car of cars) {
+    if (!draftEligible(car, ctx)) continue;
+    let best = 0;
+    for (const other of cars) {
+      if (other === car || !draftEligible(other, ctx)) continue;
+      const gap = track.forwardDistance(car.s, other.s);
+      if (gap <= 0 || gap > DRAFT.range) continue;
+      // Full tow straight behind; a car one lane over still breaks a little air.
+      const side = Math.abs(car.lateral - other.lateral);
+      const lateral = 1 - smoothstep(clamp((side - PHYSICS.carWidth * 0.5) / (track.laneWidth * 1.5), 0, 1));
+      if (lateral <= 0) continue;
+      const range = 1 - smoothstep(clamp((gap - DRAFT.fullGap) / (DRAFT.range - DRAFT.fullGap), 0, 1));
+      best = Math.max(best, range * lateral);
+      // Bumpers touching in the same lane: the pair runs as a tandem.
+      if (side < PHYSICS.carWidth * 0.5 && gap <= PHYSICS.carLength + DRAFT.tandemSlack) {
+        tandemTarget.set(car, 1);
+        tandemTarget.set(other, 1);
+      }
+    }
+    draftTarget.set(car, best);
+  }
+  for (const car of cars) {
+    const d = draftTarget.get(car) ?? 0;
+    const t = tandemTarget.get(car) ?? 0;
+    const prevD = car.draft ?? 0;
+    const prevT = car.tandem ?? 0;
+    car.draft = d > prevD ? Math.min(d, prevD + DRAFT.rise * dt) : Math.max(d, prevD - DRAFT.fall * dt);
+    car.tandem = t > prevT ? Math.min(t, prevT + DRAFT.rise * dt) : Math.max(t, prevT - DRAFT.fall * dt);
+  }
+}
+
 /** What a pit-stop quick-time event does to the service time left. */
 export const PIT_QTE = {
   /** Fraction of the remaining service time kept after a perfect hit. */
@@ -162,6 +239,8 @@ export function createCar(
     laneLatch: false,
     finishedFor: 0,
     parked: false,
+    draft: 0,
+    tandem: 0,
   };
 }
 
@@ -363,7 +442,7 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
 
   const tune = setupFactors(car.setup);
   const consumption = ctx.consumption ?? 1;
-  const topSpeed = PHYSICS.maxSpeed * tune.topSpeed;
+  const topSpeed = PHYSICS.maxSpeed * tune.topSpeed * draftBoost(car);
   let throttle = ctx.canDrive && !car.finished ? clamp(input.throttle, 0, 1) : 0;
   // The box lane drives itself: the pit limiter, the stop at the box and the
   // exit guard set the pace, so the driver's hands are free for the crew dial.
@@ -382,7 +461,8 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
 
   // Releasing the controller shorts the motor — the classic slot-car brake.
   const brakeAmount = 1 - smoothstep(throttle / PHYSICS.motorBrakeBand);
-  car.speed -= (PHYSICS.coastDrag + PHYSICS.quadraticDrag * car.speed * car.speed
+  const aero = PHYSICS.quadraticDrag * (1 - DRAFT.dragCut * (car.draft ?? 0));
+  car.speed -= (PHYSICS.coastDrag + aero * car.speed * car.speed
     + PHYSICS.motorBrake * brakeAmount * Math.min(1, car.speed / 4)) * dt;
 
   if (inBoxLane || track.isPitLane(car.targetLane)) car.speed = Math.min(car.speed, PHYSICS.pitSpeed);

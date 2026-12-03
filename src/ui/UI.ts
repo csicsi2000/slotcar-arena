@@ -94,6 +94,9 @@ export interface HUDData {
   safety: SafetyCarState;
   speed: number;
   maxSpeed: number;
+  /** Local car's slipstream (0..1) and bump-draft tandem (0..1). */
+  draft: number;
+  tandem: number;
   cornerLimit: number;
   lap: number;
   totalLaps: number;
@@ -374,6 +377,7 @@ export class UI {
         <span class="pit-alert-text"><strong>JUMP START!</strong><span>You moved before lights out — you've been sent to the back of the grid. Hold on until the lights go out.</span></span>
       </div>
       <div class="speed-card">
+        <div class="draft-badge" id="hud-draft"></div>
         <div class="speed" id="hud-speed">0</div>
         <div class="unit">KM/H</div>
         <div class="speed-bar"><div id="hud-speed-bar"></div></div>
@@ -1131,6 +1135,11 @@ export class UI {
 
     $('hud-speed').textContent = String(Math.round(data.speed * 3.6));
     ($('hud-speed-bar') as HTMLElement).style.width = `${Math.min(100, (data.speed / data.maxSpeed) * 100)}%`;
+    // Slipstream tag: a tandem (bumpers locked together) outranks a plain tow.
+    const draftEl = $('hud-draft');
+    const draftMode = data.tandem > 0.5 ? 'tandem' : data.draft > 0.25 ? 'tow' : '';
+    draftEl.textContent = draftMode === 'tandem' ? 'BUMP DRAFT' : draftMode === 'tow' ? 'SLIPSTREAM' : '';
+    draftEl.className = `draft-badge${draftMode ? ` on ${draftMode}` : ''}`;
     // The lap being driven, matching the session bar's "Lap N of M". The grid
     // sits behind the line, so `lap` already counts the lap under way (0 on
     // the grid, 1 after the first crossing).

@@ -845,6 +845,8 @@ export class Game {
       safety: snap.safety,
       speed: local?.speed ?? 0,
       maxSpeed: PHYSICS.maxSpeed,
+      draft: local?.draft ?? 0,
+      tandem: local?.tandem ?? 0,
       gamepadConnected: this.input.gamepadConnected(0),
       cornerLimit,
       lap: local?.lap ?? 0,

@@ -246,6 +246,10 @@ export interface CarState {
   /** A finished car is lifted off the track so it cannot hide the drivers
    * who are still racing. */
   parked: boolean;
+  /** 0..1 slipstream from a car close ahead: less drag, more top speed. */
+  draft?: number;
+  /** 0..1 bump-drafting: coupled bumper to bumper, both cars go faster. */
+  tandem?: number;
 }
 
 export interface CarVisual {
@@ -295,6 +299,9 @@ export interface CarVisual {
   jumpStart: boolean;
   /** Finished and lifted off the track: not drawn. Older hosts omit it. */
   parked?: boolean;
+  /** Slipstream (0..1) and bump-draft tandem (0..1). Older hosts omit them. */
+  draft?: number;
+  tandem?: number;
 }
 
 export type SessionType = 'practice' | 'qualifying' | 'race';
