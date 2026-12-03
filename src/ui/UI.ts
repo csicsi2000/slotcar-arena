@@ -5,7 +5,9 @@ import {
 } from '../core/types';
 import { MapEditor } from './MapEditor';
 import { CONTROLS } from './controls';
-import { RACE_LENGTH_OPTIONS, RACE_MODE_OPTIONS, type CarSetup, type RaceMode } from '../core/types';
+import {
+  DEFAULT_SETUP, RACE_LENGTH_OPTIONS, RACE_MODE_OPTIONS, setupFactors, type CarSetup, type RaceMode,
+} from '../core/types';
 import { PlayerTwoHud, ReplayBar, type ModalApi } from './Panels';
 import { PitQteDial } from './PitQteDial';
 import { CarPreview } from '../render/CarPreview';
@@ -26,6 +28,73 @@ const GEAR_TIP = 'The gear ratio between motor and wheels. '
   + 'Short: up to 13% harder acceleration out of corners, but about 5% lower top speed. '
   + 'Long: slower to pick up speed, faster at the end of the straights. '
   + 'Short suits twisty tracks, long suits tracks with long straights.';
+
+type SetupKey = keyof CarSetup;
+
+/** The bonuses and penalties one slider gives at a position (0..1), measured
+ * against the balanced default with the other slider left where it is
+ * balanced, so each slider shows only its own effect. */
+function setupEffects(key: SetupKey, value: number): { label: string; pct: number; good: boolean }[] {
+  const base = setupFactors(DEFAULT_SETUP);
+  const f = setupFactors({ ...DEFAULT_SETUP, [key]: value });
+  const pct = (a: number, b: number) => (a / b - 1) * 100;
+  const rows = key === 'magnet'
+    ? [
+      { label: 'corner grip', pct: pct(f.grip, base.grip), higherIsGood: true },
+      { label: 'top speed', pct: pct(f.topSpeed, base.topSpeed), higherIsGood: true },
+      { label: 'tyre wear', pct: pct(f.wear, base.wear), higherIsGood: false },
+    ]
+    : [
+      { label: 'acceleration', pct: pct(f.accel, base.accel), higherIsGood: true },
+      { label: 'top speed', pct: pct(f.topSpeed, base.topSpeed), higherIsGood: true },
+    ];
+  return rows
+    .filter((r) => Math.abs(r.pct) >= 0.05)
+    .map((r) => ({ label: r.label, pct: r.pct, good: (r.pct > 0) === r.higherIsGood }));
+}
+
+/** The bubble over a setup slider's thumb: its current bonuses and penalties. */
+function setupTipHtml(key: SetupKey, value: number): string {
+  const rows = setupEffects(key, value);
+  if (!rows.length) return '<span class="tip-even">Balanced — no bonus, no penalty</span>';
+  // Bonuses first, then penalties.
+  rows.sort((a, b) => Number(b.good) - Number(a.good));
+  return rows.map((r) => {
+    const sign = r.pct > 0 ? '+' : '−';
+    return `<span class="${r.good ? 'tip-good' : 'tip-bad'}">${sign}${Math.abs(r.pct).toFixed(1)}% ${r.label}</span>`;
+  }).join('');
+}
+
+/** Plain-text version of the same, for the slider's title and screen readers. */
+function setupTipText(key: SetupKey, value: number): string {
+  const rows = setupEffects(key, value);
+  if (!rows.length) return 'Balanced: no bonus, no penalty';
+  return rows.map((r) => `${r.pct > 0 ? '+' : '-'}${Math.abs(r.pct).toFixed(1)}% ${r.label}`).join(', ');
+}
+
+/** A setup slider with a live effects bubble above its thumb. */
+function setupSlider(key: SetupKey, id: string, value: number, locked: string): string {
+  const v = Math.round(value * 100);
+  const text = setupTipText(key, value);
+  return `<span class="setup-slider" style="--p:${v / 100}">`
+    + `<input type="range" min="0" max="100" step="5" id="${id}" data-setup="${key}" value="${v}" `
+    + `title="${esc(text)}" aria-valuetext="${esc(text)}" ${locked} />`
+    + `<span class="slider-tip" aria-hidden="true">${setupTipHtml(key, value)}</span></span>`;
+}
+
+/** Refresh a setup slider's bubble while it is being dragged. */
+function updateSetupTip(input: HTMLInputElement): void {
+  const key = input.dataset.setup as SetupKey;
+  const value = Number(input.value) / 100;
+  const wrap = input.parentElement;
+  if (!wrap) return;
+  wrap.style.setProperty('--p', String(value));
+  const tip = wrap.querySelector('.slider-tip');
+  if (tip) tip.innerHTML = setupTipHtml(key, value);
+  const text = setupTipText(key, value);
+  input.title = text;
+  input.setAttribute('aria-valuetext', text);
+}
 
 /** A small (i) button whose explanation opens on hover, focus or tap. */
 function infoTip(text: string): string {
@@ -709,9 +778,9 @@ export class UI {
         <div class="profile-row"><span class="row-label">Paint</span><div class="swatches">${swatches}</div></div>
         <div class="profile-row"><span class="row-label">Body</span><div class="designs">${designs}</div></div>
         <div class="profile-row setup-row"><span class="row-label">Magnet${infoTip(MAGNET_TIP)}</span>
-          <span class="setup-end">loose</span><input type="range" min="0" max="100" step="5" id="menu-magnet" value="${Math.round(data.setup.magnet * 100)}" ${locked} /><span class="setup-end">strong</span></div>
+          <span class="setup-end">loose</span>${setupSlider('magnet', 'menu-magnet', data.setup.magnet, locked)}<span class="setup-end">strong</span></div>
         <div class="profile-row setup-row"><span class="row-label">Gearing${infoTip(GEAR_TIP)}</span>
-          <span class="setup-end">short</span><input type="range" min="0" max="100" step="5" id="menu-gear" value="${Math.round(data.setup.gear * 100)}" ${locked} /><span class="setup-end">long</span></div>
+          <span class="setup-end">short</span>${setupSlider('gear', 'menu-gear', data.setup.gear, locked)}<span class="setup-end">long</span></div>
         <div class="profile-note">${data.setupLocked
           ? 'Magnet and gearing are set by the host — every car in the room runs the same setup.'
           : data.role === 'host' && data.sharedSetup
@@ -1054,6 +1123,9 @@ export class UI {
     if (magnet) magnet.onchange = () => this.emit('set-setup', { magnet: Number(magnet.value) / 100 });
     const gear = menu.querySelector<HTMLInputElement>('#menu-gear');
     if (gear) gear.onchange = () => this.emit('set-setup', { gear: Number(gear.value) / 100 });
+    menu.querySelectorAll<HTMLInputElement>('input[data-setup]').forEach((input) => {
+      input.oninput = () => updateSetupTip(input);
+    });
     const difficulty = menu.querySelector<HTMLSelectElement>('#menu-difficulty');
     if (difficulty) {
       difficulty.onchange = () => this.emit('set-difficulty', difficulty.value);

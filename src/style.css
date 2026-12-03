@@ -935,6 +935,24 @@ html.mobile-ui .mobile-small.horn-hold { touch-action: none; }
 .setup-end { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
 .setup-row .row-label { width: 76px; display: flex; align-items: center; gap: 5px; position: relative; }
 .setup-row input[type="range"]:disabled { opacity: .45; cursor: not-allowed; }
+/* Live bonuses/penalties bubble over the slider thumb (--p = position 0..1). */
+.setup-slider { flex: 1; min-width: 80px; position: relative; display: flex; }
+.setup-slider input[type="range"] { width: 100%; }
+.slider-tip {
+  position: absolute; bottom: calc(100% + 6px); z-index: 30;
+  left: calc(var(--p, .5) * (100% - 16px) + 8px); transform: translate(-50%, 4px);
+  display: flex; flex-direction: column; gap: 1px; padding: 6px 9px; border-radius: 8px;
+  background: rgba(10,14,22,.97); border: 1px solid rgba(46,230,255,.35); box-shadow: 0 8px 24px rgba(0,0,0,.5);
+  font: 600 11px/1.35 'Inter', system-ui, sans-serif; white-space: nowrap; text-align: left;
+  pointer-events: none; opacity: 0; transition: opacity .15s, transform .15s;
+}
+.setup-slider:hover .slider-tip, .setup-slider:focus-within .slider-tip,
+.setup-slider:active .slider-tip { opacity: 1; transform: translate(-50%, 0); }
+.setup-slider input:disabled + .slider-tip { opacity: 0; }
+.setup-slider:hover input:disabled + .slider-tip { opacity: .9; transform: translate(-50%, 0); }
+.slider-tip .tip-good { color: var(--green, #4ee36a); }
+.slider-tip .tip-bad { color: #ff6b6b; }
+.slider-tip .tip-even { color: var(--muted); }
 /* (i) tip: the explanation opens above on hover, keyboard focus or tap. */
 .info-tip {
   width: 15px; height: 15px; padding: 0; flex: none; border-radius: 50%; cursor: help;
