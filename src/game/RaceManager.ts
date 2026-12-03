@@ -94,6 +94,8 @@ export class RaceManager {
   private benched: CarState[] = [];
   /** Per-AI launch delay after lights out, so robots react like humans. */
   private robotLaunch = new Map<number, number>();
+  /** Cars whose lights-out reaction is not measured yet. */
+  private reactionPending = new Set<number>();
   /** Simulation time when the last human left the race (finished or
    * disconnected). Negative while any human car is still out on the track;
    * once set, the race is called after AI_ONLY_GRACE. */
@@ -295,6 +297,7 @@ export class RaceManager {
       car.fuel = 1;
       car.pitRequest = false;
       car.pitTimer = 0;
+      car.pitJobs = 0;
       car.serviced = false;
       car.fuelWarned = false;
       car.totalTime = 0;
@@ -549,8 +552,11 @@ export class RaceManager {
           // The grid as it stands at lights out (after any jump-start demotion).
           this.stagedOrder.forEach((id, i) => { this.statsOf(id).grid = i + 1; });
           // Robots launch with a small human-like reaction time.
+          this.session.reactions = [];
+          this.reactionPending.clear();
           for (const car of this.cars) {
             if (car.robot) this.robotLaunch.set(car.id, this.robotReaction?.(car.id) ?? 0.1 + Math.random() * 0.5);
+            if (!car.deslotted) this.reactionPending.add(car.id);
           }
         }
         this.emit(this.session.type === 'race' ? 'LIGHTS OUT — GO GO GO!' : 'Session underway', 'good');
@@ -593,6 +599,7 @@ export class RaceManager {
       } else if (raceCountdown && (car.robot || car.jumpStart)) {
         input = emptyInput();
       }
+      if (running) this.measureReaction(car, input);
       stepCar(car, input, dt, ctx);
 
       // False start: the car moved before the lights went out.
@@ -690,6 +697,23 @@ export class RaceManager {
     }
 
     this.events = this.events.filter((e) => this.time - e.time < 9).slice(-8);
+  }
+
+  /** Lights-out reaction: the first throttle after the lights go out (a
+   * robot's comes from its launch delay). Measured for a few seconds. */
+  private measureReaction(car: CarState, input: CarInput): void {
+    if (!this.reactionPending.has(car.id)) return;
+    const elapsed = this.time - this.session.startTime;
+    if (elapsed > 5) {
+      this.reactionPending.clear();
+      return;
+    }
+    if (input.throttle <= 0.05) return;
+    this.reactionPending.delete(car.id);
+    this.session.reactions = [
+      ...(this.session.reactions ?? []),
+      { carId: car.id, time: Math.max(0, elapsed), ...(car.jumpStart ? { jump: true } : {}) },
+    ];
   }
 
   private statsOf(id: number) {
@@ -865,7 +889,8 @@ export class RaceManager {
     return {
       t: this.time,
       cars: this.cars.map((c) => this.toVisual(c)),
-      session: { ...this.session, results: this.session.results.map((r) => ({ ...r })) },
+      session: { ...this.session, results: this.session.results.map((r) => ({ ...r })),
+        ...(this.session.reactions ? { reactions: this.session.reactions.map((r) => ({ ...r })) } : {}) },
       safety: { ...this.safety },
       events: this.events.map((e) => ({ ...e })),
       grid: [...this.grid],

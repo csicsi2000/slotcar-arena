@@ -1349,15 +1349,6 @@ export class Game {
         this.race?.setSafetyCarEnabled(this.safetyCarEnabled);
         this.refreshMenu();
         return;
-      case 'toggle-split':
-        if (this.role !== 'solo') return;
-        this.split = !this.split;
-        this.input.split = this.split;
-        this.mode = 'race';
-        this.loadMap(this.map);
-        if (this.split) this.ui.toast(`Split screen: player 2 drives with ${keysLabel(this.settings.keys2.throttle)} (throttle) and ${keysLabel(this.settings.keys2.lane)} (lane), or a gamepad`, 'good');
-        this.refreshMenu();
-        return;
       case 'sound':
         this.sound.unlock();
         this.sound.setEnabled(!this.sound.enabled);

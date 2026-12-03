@@ -231,6 +231,10 @@ export interface CarState {
   pitTimer: number;
   /** Set once the car has been serviced on this visit to the box lane. */
   serviced: boolean;
+  /** Pit-crew events still to be hit before the car may leave its box. */
+  pitJobs?: number;
+  /** Seconds the car has stood in its box this stop (crew release timeout). */
+  pitStand?: number;
   /** Warning flags so low-fuel / worn-tyre messages are sent only once per stint. */
   fuelWarned: boolean;
   /** Set when the car turns into the box lane: the lane-change control must
@@ -311,6 +315,9 @@ export interface SessionState {
   /** Fuel burn / tyre wear multiplier for this session, scaled to the race
    * length so every race of five laps or more needs one stop. */
   consumption?: number;
+  /** Race start: each driver's reaction to lights out, seconds, in the
+   * order they reacted. `jump` marks a driver demoted for a false start. */
+  reactions?: { carId: number; time: number; jump?: boolean }[];
 }
 
 /** Race distance: a number of laps, or a timed race in minutes. */

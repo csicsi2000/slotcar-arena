@@ -10,7 +10,7 @@
  * decides a hit: only the grade (CarInput.pitQte) travels to the host.
  */
 
-/** Rounds per pit stop. */
+/** Crew events per pit stop: each must be hit before the car may leave. */
 export const PIT_QTE_ROUNDS = 3;
 export const PIT_QTE_LABELS = ['Refuel', 'Tyres', 'Release'] as const;
 
@@ -26,8 +26,12 @@ const SPIN = [290, 360, 430];
 const GREEN = [70, 58, 48];
 /** Full width of the bright "perfect" band in the middle of it. */
 const PERFECT = 16;
-/** Pause showing a verdict before the next round starts. */
-const RESULT_TIME = 0.55;
+/** After a hit the next event starts almost at once … */
+const HIT_PAUSE = 0.12;
+/** … after a miss the pointer stalls a moment, so mashing never pays. */
+const MISS_PAUSE = 0.45;
+/** How long a verdict stays on the dial (it overlaps the next round). */
+const VERDICT_TIME = 0.6;
 
 export interface PitQteView {
   /** Round being played (0-based), or the one just judged. */
@@ -39,10 +43,14 @@ export interface PitQteView {
   greenCenter: number;
   greenWidth: number;
   perfectWidth: number;
-  /** Verdict of the round just played, shown for a moment. */
+  /** Verdict of the last press, shown for a moment. */
   result: number;
-  /** Every round's verdict so far this stop. */
+  /** The grade each event was finally hit with (misses are not kept). */
   results: number[];
+  /** Misses so far this stop. */
+  misses: number;
+  /** True while the pointer is stalled after a press. */
+  paused: boolean;
 }
 
 /** Shortest unsigned angle between two bearings, degrees. */
@@ -64,9 +72,11 @@ export class PitQte {
   private round = 0;
   private pointer = 0;
   private greenCenter = 0;
-  private resultTimer = 0;
+  private pause = 0;
+  private verdictTimer = 0;
   private lastResult = QTE_NONE;
   private results: number[] = [];
+  private misses = 0;
   private readonly random: () => number;
 
   constructor(random: () => number = Math.random) {
@@ -76,7 +86,8 @@ export class PitQte {
   /**
    * Advance one frame. `inBox` is true while the car is stopped for service;
    * `press` is true on the frame the driver presses. Returns a grade on the
-   * frame a round is judged, otherwise QTE_NONE.
+   * frame a press is judged, otherwise QTE_NONE. A miss replays the same
+   * event; only hits move on to the next one.
    */
   update(dt: number, inBox: boolean, press: boolean): number {
     if (!inBox) {
@@ -86,20 +97,36 @@ export class PitQte {
     if (!this.active) {
       this.active = true;
       this.results = [];
+      this.misses = 0;
+      this.pointer = 0;
+      this.verdictTimer = 0;
+      this.lastResult = QTE_NONE;
       this.startRound(0);
     }
-    if (this.resultTimer > 0) {
-      this.resultTimer -= dt;
-      if (this.resultTimer <= 0 && this.round + 1 < PIT_QTE_ROUNDS) this.startRound(this.round + 1);
+    this.verdictTimer = Math.max(0, this.verdictTimer - dt);
+    if (this.results.length >= PIT_QTE_ROUNDS) return QTE_NONE;
+    if (this.pause > 0) {
+      this.pause -= dt;
       return QTE_NONE;
     }
-    if (this.results.length >= PIT_QTE_ROUNDS) return QTE_NONE;
-    this.pointer = (this.pointer + SPIN[this.round] * dt) % 360;
-    if (!press) return QTE_NONE;
+    // Judge the press against the pointer the driver saw on screen, then
+    // move it on: advancing first would push every press a frame late.
+    if (!press) {
+      this.pointer = (this.pointer + SPIN[this.round] * dt) % 360;
+      return QTE_NONE;
+    }
     const grade = gradeQte(this.pointer, this.greenCenter, GREEN[this.round]);
     this.lastResult = grade;
-    this.results.push(grade);
-    this.resultTimer = RESULT_TIME;
+    this.verdictTimer = VERDICT_TIME;
+    if (grade === QTE_MISS) {
+      this.misses++;
+      this.pause = MISS_PAUSE;
+      this.placeGreen();
+    } else {
+      this.results.push(grade);
+      if (this.round + 1 < PIT_QTE_ROUNDS) this.startRound(this.round + 1);
+      this.pause = HIT_PAUSE;
+    }
     return grade;
   }
 
@@ -113,18 +140,22 @@ export class PitQte {
       greenCenter: this.greenCenter,
       greenWidth: GREEN[this.round],
       perfectWidth: PERFECT,
-      result: this.resultTimer > 0 ? this.lastResult : QTE_NONE,
+      result: this.verdictTimer > 0 ? this.lastResult : QTE_NONE,
       results: [...this.results],
+      misses: this.misses,
+      paused: this.pause > 0,
     };
   }
 
   private startRound(round: number): void {
     this.round = round;
-    this.resultTimer = 0;
-    this.lastResult = QTE_NONE;
-    // The pointer starts at 12 o'clock; the green sector sits at least a
-    // third of a turn away so there is always time to read it.
-    this.pointer = 0;
-    this.greenCenter = 120 + this.random() * 200;
+    this.placeGreen();
+  }
+
+  /** The pointer keeps going from where it stopped; the green lands a
+   * quarter to two-thirds of a turn ahead, so there is time to read it
+   * but never a long wait. */
+  private placeGreen(): void {
+    this.greenCenter = (this.pointer + 90 + this.random() * 150) % 360;
   }
 }

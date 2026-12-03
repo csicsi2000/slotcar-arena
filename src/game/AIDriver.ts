@@ -3,7 +3,6 @@ import {
 } from '../core/types';
 import { gripAvailable, gripDemand, PHYSICS } from '../physics/CarPhysics';
 import type { TrackModel } from '../track/TrackModel';
-import { PIT_QTE_ROUNDS } from './PitQte';
 
 /** How each difficulty drives. Every number is measured against the real
  * physics, so a change in CarPhysics moves all three levels together. */
@@ -120,7 +119,6 @@ export class AIDriver {
   private hornCooldown = 3 + Math.random() * 4;
   /** Pit-crew quick-time events: seconds to the next hit, hits this stop. */
   private qteTimer = 0.7;
-  private qteRounds = 0;
 
   constructor(carId: number, difficulty: Difficulty) {
     this.carId = carId;
@@ -236,13 +234,13 @@ export class AIDriver {
     }
     if (car.pitTimer > 0) {
       this.qteTimer -= dt;
-      if (this.qteTimer <= 0 && this.qteRounds < PIT_QTE_ROUNDS) {
-        this.qteTimer = 0.55 + Math.random() * 0.5;
-        this.qteRounds++;
+      // A miss replays the event, so the crew keeps going until the host
+      // lets the car go.
+      if (this.qteTimer <= 0) {
         input.pitQte = this.rollQte();
+        this.qteTimer = (input.pitQte >= 2 ? 0.45 : 0.9) + Math.random() * 0.4;
       }
     } else {
-      this.qteRounds = 0;
       this.qteTimer = 0.6 + Math.random() * 0.4;
     }
 

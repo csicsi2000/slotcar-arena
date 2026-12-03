@@ -8,6 +8,7 @@ import { CONTROLS } from './controls';
 import { RACE_LENGTH_OPTIONS, type CarSetup } from '../core/types';
 import { PlayerTwoHud, ReplayBar, type ModalApi } from './Panels';
 import { PitQteDial } from './PitQteDial';
+import { CarPreview } from '../render/CarPreview';
 import { bindStatsTabs, resultTabs, statsTabsHtml } from './ResultsStats';
 
 /** Who this browser is in the session: alone, running the room, or a guest in it. */
@@ -179,6 +180,8 @@ export class UI {
   private throttlePointer: number | null = null;
   private appliedThrottle = 0;
   private rotationLocked = false;
+  /** The garage turntable in the menu, kept for the whole game. */
+  private carPreview = new CarPreview();
   readonly replayBar: ReplayBar;
   readonly p2Hud: PlayerTwoHud;
   /** Pit-crew quick-time dials, one per local driver. */
@@ -201,6 +204,7 @@ export class UI {
         </div>
         <div class="session-bar">
           <div class="label" id="hud-session">Practice</div>
+          <div class="lap-big" id="hud-lap-big" style="display:none"></div>
           <div class="clock" id="hud-clock">00:00.000</div>
           <div class="sub" id="hud-sub">—</div>
           <div class="delta" id="hud-delta" style="display:none"></div>
@@ -270,6 +274,7 @@ export class UI {
         <div class="light-pod"><span class="lens"></span></div>
         <div class="light-pod"><span class="lens"></span></div>
       </div>
+      <div class="reaction-board" id="hud-reactions" style="display:none"></div>
       <div class="ready-bar" id="hud-ready" style="display:none">
         <span class="ready-count" id="hud-ready-count">0/1 READY</span>
         <button class="btn primary" id="hud-ready-btn" data-hud="ready">READY</button>
@@ -606,12 +611,18 @@ export class UI {
       <button class="design-chip ${i === data.design ? 'active' : ''}" data-design="${i}">${esc(name)}</button>`).join('');
     return `
       <div class="profile-panel">
-        <label class="name-field">Racer name <input id="menu-name" maxlength="18" value="${esc(data.playerName)}" /></label>
-        <div class="profile-row"><span class="muted">Paint</span><div class="swatches">${swatches}</div></div>
-        <div class="profile-row"><span class="muted">Car</span><div class="designs">${designs}</div></div>
-        <div class="profile-row setup-row"><span class="muted" title="Strong magnet: more grip in corners, but more tyre wear and a little less top speed">Magnet</span>
+        <div class="car-preview" id="car-preview" title="Drag to turn the car">
+          <div class="car-preview-tag">
+            <b>${esc(data.playerName)}</b>
+            <span>${esc(CAR_DESIGNS[data.design] ?? '')}</span>
+          </div>
+        </div>
+        <label class="profile-row"><span class="row-label">Name</span><input id="menu-name" maxlength="18" value="${esc(data.playerName)}" /></label>
+        <div class="profile-row"><span class="row-label">Paint</span><div class="swatches">${swatches}</div></div>
+        <div class="profile-row"><span class="row-label">Body</span><div class="designs">${designs}</div></div>
+        <div class="profile-row setup-row"><span class="row-label" title="Strong magnet: more grip in corners, but more tyre wear and a little less top speed">Magnet</span>
           <span class="setup-end">loose</span><input type="range" min="0" max="100" step="5" id="menu-magnet" value="${Math.round(data.setup.magnet * 100)}" /><span class="setup-end">strong</span></div>
-        <div class="profile-row setup-row"><span class="muted" title="Short gears accelerate harder; long gears reach a higher top speed">Gearing</span>
+        <div class="profile-row setup-row"><span class="row-label" title="Short gears accelerate harder; long gears reach a higher top speed">Gearing</span>
           <span class="setup-end">short</span><input type="range" min="0" max="100" step="5" id="menu-gear" value="${Math.round(data.setup.gear * 100)}" /><span class="setup-end">long</span></div>
         <div class="profile-note">Saved in this browser — your setup is ready next time.</div>
       </div>`;
@@ -646,78 +657,120 @@ export class UI {
       </div>`;
     }).join('');
 
+    const guest = data.role === 'guest';
+    const solo = data.role === 'solo';
+    const championshipLabel = data.championship
+      ? `Championship <small>Round ${Math.min(data.championship.round + 1, data.championship.rounds)} of ${data.championship.rounds}</small>`
+      : 'Championship <small>A season, F1 points</small>';
+    // Race card: the big "go" buttons first, then the other modes, then the
+    // options every one of them uses.
+    const playButtons = guest ? `
+          <button class="btn primary hero" data-menu="resume">Back to the race</button>` : `
+          ${data.canResume ? '<button class="btn primary hero" data-menu="resume">Resume<small>Back to your session</small></button>' : ''}
+          <button class="btn ${data.canResume ? '' : 'primary'} hero" data-menu="quick">Quick Race<small>Straight to the grid</small></button>
+          <button class="btn red hero" data-menu="weekend" title="Practice → Qualifying → Race, chained automatically">Race Weekend<small>Practice · Qualifying · Race</small></button>`;
+    const modeButtons = guest ? '' : `
+        <div class="mode-row">
+          ${solo ? '<button class="btn mode" data-menu="timetrial" title="No rivals, no wear: race your best-lap ghost">Time Trial <small>Beat your ghost</small></button>' : ''}
+          <button class="btn mode" data-menu="championship" title="A season of races with F1 points">${championshipLabel}</button>
+        </div>`;
+    const options = guest ? '' : `
+        <div class="option-grid">
+          <div class="option">
+            <span class="option-label">AI opponents</span>
+            <div class="stepper">
+              <button class="btn small" data-menu="ai-minus" aria-label="Fewer AI opponents">−</button>
+              <b>${data.aiCount}</b>
+              <button class="btn small" data-menu="ai-plus" aria-label="More AI opponents">+</button>
+            </div>
+          </div>
+          <label class="option">
+            <span class="option-label">Difficulty</span>
+            <select id="menu-difficulty">
+              <option value="easy" ${data.difficulty === 'easy' ? 'selected' : ''}>Easy</option>
+              <option value="medium" ${data.difficulty === 'medium' ? 'selected' : ''}>Medium</option>
+              <option value="hard" ${data.difficulty === 'hard' ? 'selected' : ''}>Hard</option>
+            </select>
+          </label>
+          <label class="option">
+            <span class="option-label">Race length</span>
+            <select id="menu-race-length">${RACE_LENGTH_OPTIONS.map((o) => `<option value="${o.id}" ${o.id === data.raceLength ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
+          </label>
+          <div class="option">
+            <span class="option-label">Safety car</span>
+            <button class="btn small toggle ${data.safetyCarEnabled ? 'on' : ''}" data-menu="toggle-safety" title="With the safety car off, a deslotted car is simply reslotted by the marshal">${data.safetyCarEnabled ? 'On' : 'Off'}</button>
+          </div>
+        </div>`;
+    const netButtons = solo ? `
+          <button class="btn small" data-menu="host">Host a room</button>
+          <button class="btn small" data-menu="join">Join a room</button>
+          <button class="btn small ghost" data-menu="spectate" title="Join a room without a car and watch the race">Watch a race</button>` : `
+          ${data.role === 'host' ? '<button class="btn small" data-menu="host-panel">Invite players</button>' : ''}
+          ${data.isMultiplayer ? '<button class="btn small danger" data-menu="leave-net">Leave session</button>' : ''}`;
+    const trackButtons = `
+          ${data.canSaveTrack ? '<button class="btn small" data-menu="save-host-track">Save this circuit</button>' : ''}
+          ${data.testingCustom ? '<button class="btn small" data-menu="edit-track">Back to Track Editor</button>' : ''}
+          ${guest ? '' : '<button class="btn small" data-menu="editor">Track Editor</button>'}
+          <button class="btn small ghost" data-menu="library">Track Library</button>`;
+
     const menu = document.createElement('div');
     menu.className = 'menu-wrap';
     menu.innerHTML = `
       <div class="menu">
-        <div class="menu-head">
+        <header class="menu-head">
           <div class="brand">
             <div class="brand-mark">SC</div>
             <div><h1>SlotCar Arena</h1><p>Real slot-car racing. No server. No downloads. Just you and the track.</p></div>
           </div>
-          ${this.profileHtml(data)}
-        </div>
+          <nav class="menu-tools" aria-label="Game options">
+            <button class="btn small ghost" data-menu="tutorial">How to Play</button>
+            <button class="btn small ghost" data-menu="controls">Controls</button>
+            <button class="btn small ghost" data-menu="settings">Settings</button>
+            <button class="btn small ghost" data-menu="sound">${data.soundEnabled ? 'Sound: On' : 'Sound: Off'}</button>
+            ${data.canInstall ? '<button class="btn small ghost" data-menu="install" title="Install as an app — plays offline">Install App</button>' : ''}
+          </nav>
+        </header>
         ${data.role === 'host' ? `
         <div class="role-banner host">
           <div><b>You are hosting this room</b><span>${data.players.length - 1} guest${data.players.length === 2 ? '' : 's'} connected · you control the circuit, the AI field and every session start</span></div>
-          <button class="btn small" data-menu="host-panel">Invite players</button>
-        </div>` : data.role === 'guest' ? `
+        </div>` : guest ? `
         <div class="role-banner guest">
           <div><b>Guest in ${esc(data.players.find((p) => p.isHost)?.name ?? 'the host')}'s room</b><span>The host starts the sessions — close this menu to drive, or press READY when the weekend asks for it</span></div>
         </div>` : ''}
-        <div class="menu-actions">
-          ${data.role === 'guest' ? `
-          <button class="btn primary" data-menu="resume">Back to the race</button>` : `
-          ${data.canResume ? '<button class="btn primary" data-menu="resume">Resume</button>' : ''}
-          <button class="btn ${data.canResume ? '' : 'primary'}" data-menu="quick">Quick Race</button>
-          <button class="btn red" data-menu="weekend" title="Practice → Qualifying → Race, chained automatically">Race Weekend</button>`}
-          ${data.role === 'solo' ? `
-          <button class="btn" data-menu="timetrial" title="No rivals, no wear: race your best-lap ghost">Time Trial</button>` : ''}
-          ${data.role !== 'guest' ? `
-          <button class="btn" data-menu="championship" title="A season of races with F1 points">${data.championship ? `Championship · R${Math.min(data.championship.round + 1, data.championship.rounds)}/${data.championship.rounds}` : 'Championship'}</button>` : ''}
-          ${data.role === 'solo' ? `
-          <button class="btn" data-menu="host">Host Multiplayer</button>
-          <button class="btn" data-menu="join">Join Multiplayer</button>
-          <button class="btn ghost" data-menu="spectate" title="Join a room without a car and watch the race">Watch a Race</button>` : ''}
-          ${data.canSaveTrack ? '<button class="btn" data-menu="save-host-track">Save this circuit</button>' : ''}
-          ${data.testingCustom ? '<button class="btn" data-menu="edit-track">Back to Track Editor</button>' : ''}
-          ${data.role === 'guest' ? '' : '<button class="btn" data-menu="editor">Track Editor</button>'}
-          <button class="btn ghost" data-menu="library">Track Library</button>
-          <button class="btn ghost" data-menu="controls">Controls</button>
-          <button class="btn ghost" data-menu="settings">Settings</button>
-          <button class="btn ghost" data-menu="tutorial">How to Play</button>
-          ${data.canInstall ? '<button class="btn ghost" data-menu="install" title="Install as an app — plays offline">Install App</button>' : ''}
-          ${data.isMultiplayer ? '<button class="btn danger" data-menu="leave-net">Leave Session</button>' : ''}
+        <div class="menu-body">
+          <section class="menu-card race-card">
+            <h2 class="card-title">Race</h2>
+            <div class="menu-actions">${playButtons}</div>
+            ${modeButtons}
+            ${options}
+          </section>
+          <section class="menu-card car-card">
+            <h2 class="card-title">Your car</h2>
+            ${this.profileHtml(data)}
+          </section>
+          <section class="menu-card players-card">
+            <div class="card-head">
+              <h2 class="card-title">${solo ? 'Players' : 'Session players'}</h2>
+              <div class="card-actions">${netButtons}</div>
+            </div>
+            <div class="players-panel" id="menu-players">${this.playersPanelHtml(data)}</div>
+          </section>
         </div>
-        <div class="menu-section-title">Session players</div>
-        <div class="players-panel" id="menu-players">${this.playersPanelHtml(data)}</div>
-        <div class="ai-row">
-          ${data.role === 'guest' ? '' : `
-          <span class="muted">AI opponents</span>
-          <button class="btn small" data-menu="ai-minus">−</button>
-          <b>${data.aiCount}</b>
-          <button class="btn small" data-menu="ai-plus">+</button>
-          <span class="muted" style="margin-left:12px">Difficulty</span>
-          <select id="menu-difficulty">
-            <option value="easy" ${data.difficulty === 'easy' ? 'selected' : ''}>Easy</option>
-            <option value="medium" ${data.difficulty === 'medium' ? 'selected' : ''}>Medium</option>
-            <option value="hard" ${data.difficulty === 'hard' ? 'selected' : ''}>Hard</option>
-          </select>`}
-          ${data.role === 'guest' ? '' : `
-          <span class="muted" style="margin-left:12px">Race</span>
-          <select id="menu-race-length">${RACE_LENGTH_OPTIONS.map((o) => `<option value="${o.id}" ${o.id === data.raceLength ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`}
-          ${data.role === 'solo' ? `<button class="btn small" data-menu="toggle-split" title="Two players on one screen: keyboard + keyboard, or gamepads">${data.splitScreen ? 'Split screen: On' : 'Split screen: Off'}</button>` : ''}
-          <button class="btn small" data-menu="sound">${data.soundEnabled ? 'Sound: On' : 'Sound: Off'}</button>
-          ${data.role === 'guest' ? '' : `<button class="btn small" data-menu="toggle-safety" title="With the safety car off, a deslotted car is simply reslotted by the marshal">${data.safetyCarEnabled ? 'Safety car: On' : 'Safety car: Off'}</button>`}
-        </div>
-        <div class="menu-section-title">${data.role === 'guest' ? 'Circuit (chosen by the host)' : 'Select circuit'}</div>
-        <div class="map-grid ${data.role === 'guest' ? 'guest-locked' : ''}">${cards}</div>
-        <div class="menu-footer">
+        <section class="circuit-section">
+          <div class="card-head">
+            <h2 class="card-title">${guest ? 'Circuit <small>chosen by the host</small>' : 'Circuit'}</h2>
+            <div class="card-actions">${trackButtons}</div>
+          </div>
+          <div class="map-grid ${guest ? 'guest-locked' : ''}">${cards}</div>
+        </section>
+        <footer class="menu-footer">
           <div class="hint">${CONTROLS.filter((c) => c.card).map((c) => `<b>${esc(c.action.replace(/ \(.*\)$/, ''))}:</b> ${esc(c.card!)}`).join(' · ')} · On touch screens use the big pedal and the LANE CHANGE button — the full list is under <b>Controls</b>.</div>
-        </div>
+        </footer>
       </div>`;
     this.root.appendChild(menu);
     this.menu = menu;
+    const previewSlot = menu.querySelector<HTMLElement>('#car-preview');
+    if (previewSlot) this.carPreview.attach(previewSlot, data.colorIndex, data.design);
 
     menu.querySelectorAll<HTMLElement>('[data-map]').forEach((card) => {
       card.onclick = () => this.emit('select-map', card.dataset.map);
@@ -786,9 +839,9 @@ export class UI {
         : data.timeTrial
           ? 'Time trial — beat the ghost'
         : data.session.type === 'race' && data.totalLaps === 0
-          ? `Lap ${data.lap + 1} · ${data.session.clock >= data.session.timeLimit ? 'last lap' : `${formatTime(Math.max(0, data.session.timeLimit - data.session.clock))} left`}`
+          ? `Lap ${Math.max(1, data.lap)} · ${data.session.clock >= data.session.timeLimit ? 'last lap' : `${formatTime(Math.max(0, data.session.timeLimit - data.session.clock))} left`}`
         : data.session.type === 'race'
-          ? `Lap ${Math.min(data.lap + 1, Math.max(1, data.totalLaps))} of ${data.totalLaps}`
+          ? `Lap ${Math.min(Math.max(1, data.lap), Math.max(1, data.totalLaps))} of ${data.totalLaps}`
           : data.session.phase === 'running' ? 'Session running' : 'Session complete';
 
     // F1 start lights for races; the plain 3-2-1 number for other sessions.
@@ -843,8 +896,10 @@ export class UI {
 
     $('hud-speed').textContent = String(Math.round(data.speed * 3.6));
     ($('hud-speed-bar') as HTMLElement).style.width = `${Math.min(100, (data.speed / data.maxSpeed) * 100)}%`;
-    // The lap being driven, matching the session bar's "Lap N of M".
-    const currentLap = data.totalLaps > 0 ? Math.min(data.lap + 1, data.totalLaps) : data.lap + 1;
+    // The lap being driven, matching the session bar's "Lap N of M". The grid
+    // sits behind the line, so `lap` already counts the lap under way (0 on
+    // the grid, 1 after the first crossing).
+    const currentLap = data.totalLaps > 0 ? Math.min(Math.max(1, data.lap), data.totalLaps) : Math.max(1, data.lap);
     $('hud-lap').textContent = `${currentLap} / ${data.totalLaps || '—'}`;
     $('hud-best').textContent = formatTime(data.bestLap);
     $('hud-pos').textContent = `P${data.position} / ${data.carCount}`;
@@ -895,7 +950,7 @@ export class UI {
 
     const pit = $('hud-pit');
     pit.textContent = data.pitTimer > 0
-      ? `PIT STOP — ${data.pitTimer.toFixed(1)}s · stop the dial in the green`
+      ? 'PIT STOP — hit the crew dial to leave'
       : data.pitLineHint ? 'BOX LANE — press lane change for box line 2'
       : data.pitRequest ? 'BOX THIS LAP — hold lane change at the pit line'
         : data.inPit ? 'BOX LANE — speed limited'
@@ -946,16 +1001,62 @@ export class UI {
       btn.style.display = data.safety.enabled && data.role !== 'guest' ? '' : 'none';
     });
 
+    this.updateLapBanner(data, currentLap);
+    this.updateReactions(data);
+
     $('hud-standings').innerHTML = data.standings.map((s) => `
       <div class="stand-row ${s.prefix === 'me' ? 'me' : ''}">
         <span class="pos">${s.position}</span>
         <span class="dot" style="background:${hex(CAR_COLORS[s.colorIndex % CAR_COLORS.length])}"></span>
         <span class="nm">${esc(s.name)}${s.prefix === 'me' ? ' (you)' : ''}</span>
-        <span class="lap">L${s.lap} · ${formatTime(s.bestLap)}${s.ping !== undefined ? ` · <span class="ping ${s.ping > 150 ? 'bad' : ''}">${Math.round(s.ping)}ms</span>` : ''}</span>
+        <span class="lap">L${data.totalLaps > 0 ? Math.min(Math.max(1, s.lap), data.totalLaps) : Math.max(1, s.lap)}${data.totalLaps > 0 && data.session.type === 'race' ? `/${data.totalLaps}` : ''} · ${formatTime(s.bestLap)}${s.ping !== undefined ? ` · <span class="ping ${s.ping > 150 ? 'bad' : ''}">${Math.round(s.ping)}ms</span>` : ''}</span>
       </div>`).join('');
 
     this.syncToasts(data.events);
     this.stackCenterBanners();
+  }
+
+  /** The big lap counter under the session name: everyone can see at a
+   * glance which lap they are on, and the last one stands out. */
+  private updateLapBanner(data: HUDData, currentLap: number): void {
+    const el = this.hud.querySelector<HTMLElement>('#hud-lap-big')!;
+    const live = (data.session.phase === 'running' || data.session.phase === 'finished')
+      && !data.spectating && !data.timeTrial;
+    el.style.display = live ? '' : 'none';
+    if (!live) return;
+    const race = data.session.type === 'race';
+    const me = data.standings.find((s) => s.prefix === 'me');
+    const finished = race && data.totalLaps > 0 && (me?.lap ?? 0) > data.totalLaps;
+    const final = race && !finished && data.totalLaps > 0 && currentLap === data.totalLaps && data.lap >= 1;
+    const html = finished ? 'FINISHED'
+      : final ? 'FINAL LAP'
+        : race && data.totalLaps > 0 ? `LAP <b>${currentLap}</b><span>/${data.totalLaps}</span>`
+          : `LAP <b>${currentLap}</b>`;
+    if (el.innerHTML !== html) el.innerHTML = html;
+    el.classList.toggle('final', final);
+    el.classList.toggle('finished', finished);
+  }
+
+  /** Lights-out reaction times, shown for a few seconds after the start. */
+  private updateReactions(data: HUDData): void {
+    const el = this.hud.querySelector<HTMLElement>('#hud-reactions')!;
+    const list = data.session.reactions ?? [];
+    const show = data.session.type === 'race' && data.session.phase === 'running'
+      && data.session.clock < 8 && list.length > 0;
+    el.style.display = show ? '' : 'none';
+    if (!show) return;
+    const rows = [...list].sort((a, b) => a.time - b.time).map((r) => {
+      const s = data.standings.find((c) => c.id === r.carId);
+      if (!s) return '';
+      const me = s.prefix === 'me';
+      return `<div class="react-row ${me ? 'me' : ''}">
+        <span class="dot" style="background:${hex(CAR_COLORS[s.colorIndex % CAR_COLORS.length])}"></span>
+        <span class="nm">${esc(s.name)}${me ? ' (you)' : ''}</span>
+        <span class="t">${r.jump ? '<em>JUMP</em> ' : ''}${r.time.toFixed(3)} s</span>
+      </div>`;
+    }).join('');
+    const html = `<h4>Reaction time</h4>${rows}`;
+    if (el.innerHTML !== html) el.innerHTML = html;
   }
 
   private lastStack = 0;
@@ -970,7 +1071,7 @@ export class UI {
     const now = performance.now();
     if (now - this.lastStack < 150) return;
     this.lastStack = now;
-    const ids = ['hud-start-lights', 'hud-jump-alert', 'hud-ready', 'hud-safety-banner', 'hud-pit-alert'];
+    const ids = ['hud-start-lights', 'hud-reactions', 'hud-jump-alert', 'hud-ready', 'hud-safety-banner', 'hud-pit-alert'];
     const session = this.hud.querySelector<HTMLElement>('.session-bar');
     if (!session) return;
     const origin = this.hud.getBoundingClientRect().top;

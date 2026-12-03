@@ -57,7 +57,7 @@ export class PitQteDial {
       <div class="pit-qte-verdict"></div>
       <div class="pit-qte-dots"></div>
       <div class="pit-qte-timer"></div>
-      <div class="pit-qte-hint">Stop the pointer in the green — LANE CHANGE, click or tap</div>`;
+      <div class="pit-qte-hint">Hit the green on all three to leave the box — LANE CHANGE, click or tap</div>`;
     this.green = this.el.querySelector('.pit-qte-green')!;
     this.perfect = this.el.querySelector('.pit-qte-perfect')!;
     this.needle = this.el.querySelector('.pit-qte-needle')!;
@@ -99,7 +99,9 @@ export class PitQteDial {
     const [text, cls] = VERDICT[view.result] ?? ['', ''];
     this.verdict.textContent = text;
     this.verdict.className = `pit-qte-verdict ${cls}`;
-    this.el.classList.toggle('done', view.results.length >= PIT_QTE_ROUNDS && view.result === QTE_NONE);
+    const done = view.results.length >= PIT_QTE_ROUNDS;
+    this.el.classList.toggle('done', done && view.result === QTE_NONE);
+    this.el.classList.toggle('paused', view.paused && !done);
     let dots = '';
     for (let i = 0; i < PIT_QTE_ROUNDS; i++) {
       const r = view.results[i];
@@ -107,6 +109,10 @@ export class PitQteDial {
       dots += `<span class="${c}"></span>`;
     }
     if (this.dots.innerHTML !== dots) this.dots.innerHTML = dots;
-    this.timer.textContent = `${pitTimer.toFixed(1)} s`;
+    // While events are left the service timer only matters as a floor; the
+    // car leaves once the last one is hit.
+    this.timer.textContent = done
+      ? (pitTimer > 0.1 ? `Crew finishing · ${pitTimer.toFixed(1)} s` : 'GO!')
+      : `${PIT_QTE_ROUNDS - view.results.length} to go${view.misses ? ` · ${view.misses} missed` : ''}`;
   }
 }

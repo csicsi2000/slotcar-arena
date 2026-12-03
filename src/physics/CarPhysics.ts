@@ -76,6 +76,12 @@ export const PIT_QTE = {
   good: 0.7,
   /** Seconds a fumbled hit adds. */
   miss: 0.6,
+  /** Crew events the driver must hit before the car may leave its box. */
+  rounds: 3,
+  /** Seconds standing in the box after which the crew releases the car
+   * anyway, events done or not. Longer than any normal stop, so missing on
+   * purpose never pays. */
+  releaseAfter: 12,
 };
 
 export interface PhysicsContext {
@@ -328,7 +334,10 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
 
   // Pit-crew quick-time event: a good hit on the driver's dial speeds the
   // stop up, a fumble costs a little.
+  // Only a hit ticks an event off; a miss replays it, so the car cannot
+  // leave until every event is done (or the crew's release timeout).
   if (input.pitQte && car.pitTimer > 0) {
+    if (input.pitQte >= 2) car.pitJobs = Math.max(0, (car.pitJobs ?? 0) - 1);
     if (input.pitQte >= 3) car.pitTimer *= PIT_QTE.perfect;
     else if (input.pitQte === 2) car.pitTimer *= PIT_QTE.good;
     else car.pitTimer += PIT_QTE.miss;
@@ -389,8 +398,17 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
       const rate = Math.min(1, dt / Math.max(0.1, car.pitTimer));
       car.fuel = Math.min(1, car.fuel + (1 - car.fuel) * rate);
       car.wear = Math.max(0, car.wear - car.wear * rate);
-      car.pitTimer = Math.max(0, car.pitTimer - dt);
+      car.pitStand = (car.pitStand ?? 0) + dt;
+      // Service done but crew events left: the car waits, a hair above zero
+      // so it still counts as standing in the box everywhere (HUD, dial, AI).
+      // The release timeout is a hard cap on the whole stop: piling up
+      // misses can stretch the service, never past it.
+      const timedOut = car.pitStand >= PIT_QTE.releaseAfter;
+      const waiting = (car.pitJobs ?? 0) > 0 && !timedOut;
+      car.pitTimer = timedOut ? 0 : Math.max(waiting ? 0.05 : 0, car.pitTimer - dt);
       if (car.pitTimer <= 0) {
+        if ((car.pitJobs ?? 0) > 0) ctx.emit(`${car.name}'s crew releases the car`, 'warn');
+        car.pitJobs = 0;
         car.fuel = 1;
         car.wear = 0;
         car.gripPenalty = 0;
@@ -405,6 +423,8 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
         if (toBox < 0.6) {
           car.speed = 0;
           car.pitTimer = 1.4 + (1 - car.fuel) * 4.5 + car.wear * 3.5;
+          car.pitJobs = PIT_QTE.rounds;
+          car.pitStand = 0;
           ctx.emit(`${car.name} stops in the box`, 'info');
         }
       }

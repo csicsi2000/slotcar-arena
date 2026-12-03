@@ -16,6 +16,8 @@ export class GameRenderer {
   readonly cameras: CameraController[];
   /** Two local players: the screen splits top / bottom. */
   private split = false;
+  /** Per view: the car whose cockpit the camera sits in, if any. */
+  private cockpitIds: (number | null)[] = [null, null];
   /** Tyre smoke emission scale (graphics quality). */
   private smokeDensity = 1;
 
@@ -142,6 +144,7 @@ export class GameRenderer {
       const focus = visuals.find((v) => v.id === ids[i] && !v.ghost && !v.parked) ?? racing[0]
         ?? visuals.find((v) => !v.ghost);
       camera.update(dt, focus);
+      this.cockpitIds[i] = camera.mode === 'driver' && focus ? focus.id : null;
       if (i === 0 && focus) {
         const pos = focus.deslotted ? focus.world : this.track!.pointAt(focus.s, focus.lateral);
         this.environment.update(pos);
@@ -216,6 +219,7 @@ export class GameRenderer {
 
   render(): void {
     if (!this.split) {
+      this.carRenderer.setCockpit(this.cockpitIds[0]);
       this.renderer.setScissorTest(false);
       this.renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
       this.renderer.render(this.scene, this.cameras[0].camera);
@@ -231,6 +235,7 @@ export class GameRenderer {
       const height = i === 0 ? half : h - half;
       this.renderer.setViewport(0, y, w, height);
       this.renderer.setScissor(0, y, w, height);
+      this.carRenderer.setCockpit(this.cockpitIds[i]);
       this.renderer.render(this.scene, this.cameras[i].camera);
     }
     this.renderer.setScissorTest(false);

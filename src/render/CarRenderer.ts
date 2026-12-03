@@ -15,6 +15,9 @@ interface CarObject {
   labelKey: string;
   /** colour|style the body was built for — rebuilt when the driver changes it. */
   buildKey: string;
+  /** Parts that stand right in the driver's line of sight (halo post, hood
+   * blower): hidden while this car is seen from its own cockpit. */
+  cockpitHide: THREE.Object3D[];
   disposables: { dispose(): void }[];
 }
 
@@ -256,6 +259,14 @@ export class CarRenderer {
   readonly group = new THREE.Group();
   private cars = new Map<number, CarObject>();
 
+  /** A stand-alone model of a car for the menu's garage preview: the same
+   * body the race draws, without the race-only bits (ring, tag, sparks). */
+  buildModel(colorIndex: number, style: number): { group: THREE.Group; dispose(): void } {
+    const obj = this.build(colorIndex, style);
+    for (const node of [obj.ring, obj.alert, obj.label, ...obj.sparks, ...obj.brakeGlows]) node.visible = false;
+    return { group: obj.group, dispose: () => obj.disposables.forEach((d) => d.dispose()) };
+  }
+
   private build(colorIndex: number, style: number): CarObject {
     const color = CAR_COLORS[colorIndex % CAR_COLORS.length];
     const rig = STYLE_RIG[style] ?? STYLE_RIG[0];
@@ -400,7 +411,7 @@ export class CarRenderer {
       addBox([0.62, 0.1, 0.42], [-0.15, 0.64, 0], carbonMat);
       addBox([0.58, 0.04, 0.04], [-0.08, 0.85, 0.2], carbonMat);
       addBox([0.58, 0.04, 0.04], [-0.08, 0.85, -0.2], carbonMat);
-      addBox([0.05, 0.22, 0.04], [0.22, 0.74, 0], carbonMat);
+      addBox([0.05, 0.22, 0.04], [0.22, 0.74, 0], carbonMat).userData.cockpitHide = true;
     } else if (style === 1) {
       // Style 1: Le Mans GT3 Coupe — sculpted fastback, flared arches & swan-neck wing
       const body = extrudeProfile([
@@ -484,9 +495,11 @@ export class CarRenderer {
       addMesh(roof, [0, 0, 0], bodyMat);
 
       // Chrome supercharger blower on the hood
-      addBox([0.52, 0.14, 0.38], [0.72, 0.72, 0], chromeMat);
-      addBox([0.44, 0.1, 0.28], [0.74, 0.82, 0], carbonMat);
-      addBox([0.04, 0.1, 0.26], [0.96, 0.82, 0], tailMat);
+      for (const blower of [
+        addBox([0.52, 0.14, 0.38], [0.72, 0.72, 0], chromeMat),
+        addBox([0.44, 0.1, 0.28], [0.74, 0.82, 0], carbonMat),
+        addBox([0.04, 0.1, 0.26], [0.96, 0.82, 0], tailMat),
+      ]) blower.userData.cockpitHide = true;
 
       // Chrome front & rear bumpers + ducktail spoiler
       addBox([0.12, 0.16, 1.4], [1.38, 0.36, 0], chromeMat);
@@ -635,9 +648,11 @@ export class CarRenderer {
     disposables.push(labelMat);
 
     group.scale.setScalar(CAR_SCALE);
+    const cockpitHide: THREE.Object3D[] = [];
+    group.traverse((node) => { if (node.userData.cockpitHide) cockpitHide.push(node); });
     return {
       group, ring, alert, wheels, brakeGlows, sparks, label, labelKey: '',
-      buildKey: `${colorIndex}|${style}`, disposables,
+      buildKey: `${colorIndex}|${style}`, disposables, cockpitHide,
     };
   }
 
@@ -699,6 +714,15 @@ export class CarRenderer {
     group.scale.setScalar(CAR_SCALE);
     group.visible = false;
     return { group, beacon, dispose: () => disposables.forEach((d) => d.dispose()) };
+  }
+
+  /** Hide the line-of-sight parts of the car seen from its own cockpit
+   * (`carId`), and show them on every other car. Null: show them all. */
+  setCockpit(carId: number | null): void {
+    for (const [id, obj] of this.cars) {
+      const visible = id !== carId;
+      for (const part of obj.cockpitHide) part.visible = visible;
+    }
   }
 
   sync(visuals: CarVisual[], localId: number | number[], track: TrackModel, time: number): void {

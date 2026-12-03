@@ -80,11 +80,9 @@ export function showSettings(api: ModalApi, current: GameSettings): void {
           <p class="hint">Applies to the touch pedal and the on-screen lever. Keyboard and mouse are always full power; a gamepad trigger is always analog.</p>
         </div>
         <div class="settings-col">
-          <h3>Keys — player 1</h3>
+          <h3>Keys</h3>
           ${keyRows(0)}
-          <h3>Keys — player 2 (split screen)</h3>
-          ${keyRows(1)}
-          <p class="hint">Click a key, then press the new key (Esc cancels). In split screen player 1 loses any key player 2 uses. C, V, R, Esc and +/− are reserved for the camera, READY, menu and zoom.</p>
+          <p class="hint">Click a key, then press the new key (Esc cancels). C, V, R, Esc and +/− are reserved for the camera, READY, menu and zoom.</p>
           <div class="modal-actions"><button class="btn small" data-reset-keys>Reset keys</button></div>
         </div>
       </div>
@@ -203,7 +201,6 @@ function tutorialPages(keys: KeyBindings): TutorialPage[] {
       body: `<ul>
           <li><b>Time Trial</b> — no rivals, no fuel or tyre wear, just you against your best-lap ghost. You can export a ghost file and import a friend's.</li>
           <li><b>Championship</b> — pick a few circuits and race a season with F1 points.</li>
-          <li><b>Split screen</b> — two players on one keyboard, or with two gamepads.</li>
           <li><b>Multiplayer</b> — host a room and send friends the 6-letter code, or join a race to watch.</li>
           <li><b>Car setup</b> in the menu: the magnet trades grip against tyre wear and top speed, the gearing trades acceleration against top speed.</li>
         </ul>
