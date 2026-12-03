@@ -5,7 +5,7 @@ import {
 } from '../core/types';
 import { MapEditor } from './MapEditor';
 import { CONTROLS } from './controls';
-import { RACE_LENGTH_OPTIONS, type CarSetup } from '../core/types';
+import { RACE_LENGTH_OPTIONS, RACE_MODE_OPTIONS, type CarSetup, type RaceMode } from '../core/types';
 import { PlayerTwoHud, ReplayBar, type ModalApi } from './Panels';
 import { PitQteDial } from './PitQteDial';
 import { CarPreview } from '../render/CarPreview';
@@ -62,6 +62,8 @@ export interface MenuData {
   activeMap: MapDefinition;
   /** Race distance id (RACE_LENGTH_OPTIONS). */
   raceLength: string;
+  /** Race format (RACE_MODE_OPTIONS). */
+  raceMode: RaceMode;
   splitScreen: boolean;
   /** The browser offers to install the game as an app. */
   canInstall: boolean;
@@ -113,6 +115,9 @@ export interface HUDData {
   fuel: number;
   pitRequest: boolean;
   pitTimer: number;
+  /** Joker-lap race: whether the local car still owes its stop ('todo') or
+   * has served it ('done'); null in a classic race. */
+  joker: 'todo' | 'done' | null;
   /** Which box line the car is on (1 or 2), 0 outside the box lane. */
   pitLine: number;
   /** In the box lane before the branch onto the second box line. */
@@ -147,6 +152,8 @@ export interface HUDData {
   standings: {
     id: number; name: string; colorIndex: number; position: number; lap: number;
     bestLap: number; lastLap: number; prefix: string; ping?: number;
+    /** Joker race only: the car has served its joker. */
+    jokerDone?: boolean;
   }[];
   /** Time trial: lap time against the ghost (negative = ahead). */
   timeTrial: { delta: number | null; vs: string } | null;
@@ -365,6 +372,16 @@ export class UI {
             <div class="consumable-label">TYRES</div>
             <div class="consumable-value" id="hud-tyres">100%</div>
             <div class="consumable-bar"><div id="hud-tyre-bar"></div></div>
+          </div>
+        </div>
+        <div class="consumable joker" id="hud-joker-card" style="display:none">
+          <div class="consumable-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M5 21V4"/><path d="M5 4h12l-2.5 4L17 12H5"/></svg>
+          </div>
+          <div class="consumable-info">
+            <div class="consumable-label">JOKER</div>
+            <div class="consumable-value" id="hud-joker">TO DO</div>
+            <div class="consumable-bar"><div id="hud-joker-bar"></div></div>
           </div>
         </div>
       </div>
@@ -797,6 +814,10 @@ export class UI {
                   ${['easy', 'medium', 'hard'].map((d) => `<option value="${d}" ${data.difficulty === d ? 'selected' : ''}>${d[0].toUpperCase() + d.slice(1)}</option>`).join('')}
                 </select>
               </label>
+              <label class="option" title="${esc(RACE_MODE_OPTIONS.find((o) => o.id === data.raceMode)?.hint ?? '')}">
+                <span class="option-label">Race mode</span>
+                <select id="menu-race-mode">${RACE_MODE_OPTIONS.map((o) => `<option value="${o.id}" ${o.id === data.raceMode ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
+              </label>
               <label class="option">
                 <span class="option-label">Race length</span>
                 <select id="menu-race-length">${RACE_LENGTH_OPTIONS.map((o) => `<option value="${o.id}" ${o.id === data.raceLength ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
@@ -918,6 +939,10 @@ export class UI {
               <option value="hard" ${data.difficulty === 'hard' ? 'selected' : ''}>Hard</option>
             </select>
           </label>
+          <label class="option" title="${esc(RACE_MODE_OPTIONS.find((o) => o.id === data.raceMode)?.hint ?? '')}">
+            <span class="option-label">Race mode</span>
+            <select id="menu-race-mode">${RACE_MODE_OPTIONS.map((o) => `<option value="${o.id}" ${o.id === data.raceMode ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
+          </label>
           <label class="option">
             <span class="option-label">Race length</span>
             <select id="menu-race-length">${RACE_LENGTH_OPTIONS.map((o) => `<option value="${o.id}" ${o.id === data.raceLength ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
@@ -1023,6 +1048,8 @@ export class UI {
     });
     const raceLength = menu.querySelector<HTMLSelectElement>('#menu-race-length');
     if (raceLength) raceLength.onchange = () => this.emit('set-race-length', raceLength.value);
+    const raceMode = menu.querySelector<HTMLSelectElement>('#menu-race-mode');
+    if (raceMode) raceMode.onchange = () => this.emit('set-race-mode', raceMode.value);
     const magnet = menu.querySelector<HTMLInputElement>('#menu-magnet');
     if (magnet) magnet.onchange = () => this.emit('set-setup', { magnet: Number(magnet.value) / 100 });
     const gear = menu.querySelector<HTMLInputElement>('#menu-gear');
@@ -1173,12 +1200,34 @@ export class UI {
     tyreCard.classList.toggle('warn', tyreHealth < 65 && tyreHealth >= 35);
     tyreCard.classList.toggle('urgent', tyreHealth < 35);
 
-    const lowFuel = fuel < 22;
-    const wornTyres = tyreHealth < 35;
+    // Joker race: no fuel or tyre wear, so the consumables make way for the
+    // joker card — and a joker still owed when the host calls the car in
+    // (its last chance before the flag) gets the big BOX alert.
+    const joker = data.session.type === 'race' ? data.joker : null;
+    fuelCard.style.display = joker ? 'none' : '';
+    tyreCard.style.display = joker ? 'none' : '';
+    const jokerCard = $('hud-joker-card');
+    jokerCard.style.display = joker ? '' : 'none';
+    const jokerCalled = joker === 'todo' && data.pitRequest && !data.inPit;
+    if (joker) {
+      const jokerEl = $('hud-joker');
+      jokerEl.textContent = joker === 'done' ? 'DONE' : 'TO DO';
+      jokerEl.style.color = joker === 'done' ? 'var(--green)' : jokerCalled ? 'var(--red)' : 'var(--amber)';
+      const jokerBar = $('hud-joker-bar');
+      jokerBar.style.width = joker === 'done' ? '100%' : '0%';
+      jokerBar.style.background = 'var(--green)';
+      jokerCard.classList.toggle('warn', joker === 'todo' && !jokerCalled);
+      jokerCard.classList.toggle('urgent', jokerCalled);
+    }
+
+    const lowFuel = !joker && fuel < 22;
+    const wornTyres = !joker && tyreHealth < 35;
     const needsPit = !data.inPit && data.pitTimer <= 0 && !data.pitRequest && (lowFuel || wornTyres);
     const alert = $('hud-pit-alert');
-    alert.style.display = needsPit ? '' : 'none';
-    if (needsPit) {
+    alert.style.display = needsPit || jokerCalled ? '' : 'none';
+    if (jokerCalled) {
+      $('hud-pit-alert-detail').textContent = 'Joker not served — you are called in this lap!';
+    } else if (needsPit) {
       $('hud-pit-alert-detail').textContent = lowFuel && wornTyres
         ? 'Fuel and tyres are gone — pit NOW!'
         : lowFuel ? 'Fuel is critical — pit this lap!' : 'Tyres are worn — pit this lap!';
@@ -1194,10 +1243,13 @@ export class UI {
     pit.textContent = data.pitTimer > 0
       ? 'PIT STOP — hit the crew dial to leave'
       : data.pitLineHint ? 'BOX LANE — press lane change for box line 2'
+      : jokerCalled ? 'JOKER — the car turns into the box by itself'
       : data.pitRequest ? 'BOX THIS LAP — hold lane change at the pit line'
         : data.inPit ? 'BOX LANE — speed limited'
-          : needsPit ? 'BOX, BOX — hold lane change at the pit line' : '';
-    pit.classList.toggle('urgent', needsPit);
+          : needsPit ? 'BOX, BOX — hold lane change at the pit line'
+            : joker === 'todo' && data.session.phase === 'running'
+              ? 'JOKER TO SERVE — hold lane change at the pit line on any lap' : '';
+    pit.classList.toggle('urgent', needsPit || jokerCalled);
     $('hud-net').textContent = data.netStatus;
 
     const corner = $('hud-corner');
@@ -1251,6 +1303,7 @@ export class UI {
         <span class="pos">${s.position}</span>
         <span class="dot" style="background:${hex(CAR_COLORS[s.colorIndex % CAR_COLORS.length])}"></span>
         <span class="nm">${esc(s.name)}${s.prefix === 'me' ? ' (you)' : ''}</span>
+        ${s.jokerDone !== undefined ? `<span class="jk ${s.jokerDone ? 'done' : ''}" title="${s.jokerDone ? 'Joker served' : 'Joker still to serve'}">J</span>` : ''}
         <span class="lap">L${data.totalLaps > 0 ? Math.min(Math.max(1, s.lap), data.totalLaps) : Math.max(1, s.lap)}${data.totalLaps > 0 && data.session.type === 'race' ? `/${data.totalLaps}` : ''} · ${formatTime(s.bestLap)}${s.ping !== undefined ? ` · <span class="ping ${s.ping > 150 ? 'bad' : ''}">${Math.round(s.ping)}ms</span>` : ''}</span>
       </div>`).join('');
 

@@ -398,6 +398,8 @@ html.mobile-ui .lap-big.final, html.mobile-ui .lap-big.finished { font-size: 22p
 .stand-row .dot { width: 9px; height: 9px; border-radius: 3px; flex: none; }
 .stand-row .nm { flex: 1; white-space: nowrap; overflow: hidden; text-transform: none; }
 .stand-row .lap { color: var(--muted); font-size: 11px; }
+.stand-row .jk { flex: none; width: 16px; height: 16px; border-radius: 4px; display: inline-grid; place-items: center; font-family: 'Rajdhani'; font-weight: 700; font-size: 11px; border: 1px solid var(--amber); color: var(--amber); }
+.stand-row .jk.done { border-color: var(--green); background: var(--green); color: #0b0f14; }
 .stand-row.me { color: var(--accent); font-weight: 700; }
 .safety-banner {
   position: absolute; top: 128px; left: 50%; transform: translateX(-50%);

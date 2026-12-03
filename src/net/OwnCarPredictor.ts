@@ -4,7 +4,7 @@ import {
   createCar, gripAvailable, gripDemand, stepCar, type PhysicsContext,
 } from '../physics/CarPhysics';
 import type { TrackModel } from '../track/TrackModel';
-import { SAFETY_PACE } from '../game/RaceManager';
+import { JOKER_STOP_TIME, SAFETY_PACE } from '../game/RaceManager';
 
 /** Prediction error beyond which host truth replaces the ghost outright
  * (teleports, marshal respawns, grid resets, hard contact shoves). */
@@ -134,6 +134,7 @@ export class OwnCarPredictor {
       emit: () => {},
       random: Math.random,
       consumption: session.consumption ?? 1,
+      ...(session.joker ? { pitStopTime: JOKER_STOP_TIME } : {}),
     };
     stepCar(car, input, dt, ctx);
     return {

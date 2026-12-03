@@ -399,6 +399,8 @@ export interface PlayerHudData {
   deslotted: boolean;
   pitRequest: boolean;
   inPit: boolean;
+  /** Joker race: the joker still owed ('todo') or served; null otherwise. */
+  joker?: 'todo' | 'done' | null;
   cameraLabel: string;
 }
 
@@ -422,13 +424,17 @@ export class PlayerTwoHud {
     const fuel = Math.round(Math.max(0, d.fuel) * 100);
     const tyres = Math.round(Math.max(0, 1 - d.wear) * 100);
     const color = (v: number, warn: number, bad: number) => (v < bad ? 'var(--red)' : v < warn ? 'var(--amber)' : 'var(--green)');
-    const status = d.deslotted ? 'DESLOTTED' : d.pitRequest ? 'BOX THIS LAP' : d.inPit ? 'BOX LANE'
-      : fuel < 22 || tyres < 35 ? 'BOX, BOX!' : '';
+    const status = d.deslotted ? 'DESLOTTED'
+      : d.joker === 'todo' && d.pitRequest && !d.inPit ? 'JOKER — CALLED IN'
+        : d.pitRequest ? 'BOX THIS LAP' : d.inPit ? 'BOX LANE'
+          : !d.joker && (fuel < 22 || tyres < 35) ? 'BOX, BOX!' : '';
     this.el.innerHTML = `
       <div class="p2-name">P2 · ${esc(d.name)} <span class="hint">${esc(d.cameraLabel)} (V)</span></div>
       <div class="p2-speed">${Math.round(d.speed * 3.6)}<small> km/h</small></div>
       <div class="p2-row">P${d.position}/${d.carCount} · Lap ${d.lap}/${d.totalLaps || '—'} · Best ${formatTime(d.bestLap)}</div>
-      <div class="p2-row">Fuel <b style="color:${color(fuel, 45, 22)}">${fuel}%</b> · Tyres <b style="color:${color(tyres, 65, 35)}">${tyres}%</b></div>
+      ${d.joker
+        ? `<div class="p2-row">Joker <b style="color:${d.joker === 'done' ? 'var(--green)' : 'var(--amber)'}">${d.joker === 'done' ? 'DONE' : 'TO DO'}</b></div>`
+        : `<div class="p2-row">Fuel <b style="color:${color(fuel, 45, 22)}">${fuel}%</b> · Tyres <b style="color:${color(tyres, 65, 35)}">${tyres}%</b></div>`}
       ${status ? `<div class="p2-status">${status}</div>` : ''}`;
   }
 }

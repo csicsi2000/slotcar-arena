@@ -1,4 +1,4 @@
-import { clamp, RACE_LENGTH_OPTIONS } from './types';
+import { clamp, RACE_LENGTH_OPTIONS, RACE_MODE_OPTIONS, type RaceMode } from './types';
 import type { SoundLevels } from '../audio/SoundManager';
 
 /** Things a driver does with a key. Player 2 has their own set for the
@@ -26,6 +26,8 @@ export interface GameSettings {
   throttleMode: ThrottleMode;
   /** Race distance (an id from RACE_LENGTH_OPTIONS). */
   raceLength: string;
+  /** Race format: classic fuel-and-tyres or the joker-lap race. */
+  raceMode: RaceMode;
   /** The first-launch tutorial has been seen (or skipped). */
   tutorialDone: boolean;
 }
@@ -60,6 +62,7 @@ export function defaultSettings(): GameSettings {
     graphics: defaultQuality(),
     throttleMode: 'press',
     raceLength: 'l8',
+    raceMode: 'classic',
     tutorialDone: false,
   };
 }
@@ -112,6 +115,7 @@ export function sanitizeSettings(raw: unknown): GameSettings {
     graphics: r.graphics === 'low' || r.graphics === 'medium' || r.graphics === 'high' ? r.graphics : base.graphics,
     throttleMode: r.throttleMode === 'slide' ? 'slide' : 'press',
     raceLength: RACE_LENGTH_OPTIONS.some((o) => o.id === r.raceLength) ? r.raceLength : base.raceLength,
+    raceMode: RACE_MODE_OPTIONS.some((o) => o.id === r.raceMode) ? r.raceMode : base.raceMode,
     tutorialDone: r.tutorialDone === true,
   };
 }

@@ -233,6 +233,8 @@ export interface CarState {
   serviced: boolean;
   /** Pit-crew events still to be hit before the car may leave its box. */
   pitJobs?: number;
+  /** Joker-lap race: the mandatory pit stop has been served. */
+  jokerDone?: boolean;
   /** Seconds the car has stood in its box this stop (crew release timeout). */
   pitStand?: number;
   /** Warning flags so low-fuel / worn-tyre messages are sent only once per stint. */
@@ -292,6 +294,8 @@ export interface CarVisual {
   pitRequest: boolean;
   /** Seconds left of an ongoing pit stop (0 when not stopped in the box). */
   pitTimer: number;
+  /** Joker-lap race: true once this car has served its joker stop. */
+  jokerDone?: boolean;
   /** Yaw relative to the track tangent (lane changes), in radians. */
   yawOffset: number;
   /** True while this driver is serving a jump-start demotion: the car sits
@@ -325,7 +329,20 @@ export interface SessionState {
   /** Race start: each driver's reaction to lights out, seconds, in the
    * order they reacted. `jump` marks a driver demoted for a false start. */
   reactions?: { carId: number; time: number; jump?: boolean }[];
+  /** Joker-lap race: no fuel burn or tyre wear, but every car must serve one
+   * pit stop (the joker) before the flag. Older hosts omit it. */
+  joker?: boolean;
 }
+
+/** Race format: the classic fuel-and-tyres race, or a karting-style joker
+ * race where one pit stop is mandatory and unserved jokers are forced in
+ * on the last chance before the flag. */
+export type RaceMode = 'classic' | 'joker';
+
+export const RACE_MODE_OPTIONS: { id: RaceMode; label: string; hint: string }[] = [
+  { id: 'classic', label: 'Classic', hint: 'Fuel burns and tyres wear: stop when you need to.' },
+  { id: 'joker', label: 'Joker lap', hint: 'No fuel or tyre wear, but everyone must make one pit stop. Skip it and you are sent in on the last lap.' },
+];
 
 /** Race distance: a number of laps, or a timed race in minutes. */
 export interface RaceLength {

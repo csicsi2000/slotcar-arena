@@ -8,6 +8,12 @@ import { emptyInput, formatTime, wrapAngle } from '../core/types';
  * Exported so the guest's own-car prediction steps with the same cap. */
 export const SAFETY_PACE = 26;
 const SAFETY_RUN = 38;
+
+/** Joker-lap race: the service time of the mandatory stop (crew dial hits
+ * shorten it as usual), and the time added to a car that takes the flag
+ * without having served its joker at all. */
+export const JOKER_STOP_TIME = 2.6;
+export const JOKER_PENALTY = 15;
 import { branchProfile, PIT_BRANCH_LENGTH, type TrackModel } from '../track/TrackModel';
 import {
   createCar, gripAvailable, gripDemand, penaltyTime, PHYSICS,
@@ -32,6 +38,42 @@ const SESSION_CONFIG: Record<SessionType, { timeLimit: number; laps: number }> =
 export function raceConsumption(laps: number): number {
   if (laps <= 4) return 1;
   return PHYSICS.fuelLaps / (laps * 0.56);
+}
+
+/**
+ * Joker-lap race: true when the next pit entry ahead of the car is the last
+ * one from which it can still reach its box before the chequered flag — the
+ * point where an unserved joker is called in automatically. `lapPace` is the
+ * car's lap time, used to guess how far a timed race still runs.
+ */
+export function jokerLastChance(
+  track: TrackModel,
+  car: Pick<CarState, 's' | 'lap'>,
+  session: Pick<SessionState, 'totalLaps' | 'timeLimit' | 'clock'>,
+  chequered: boolean,
+  lapPace: number,
+): boolean {
+  if (car.lap < 1) return false;
+  const L = track.length;
+  const toLine = track.forwardDistance(car.s, 0);
+  let remaining: number;
+  if (session.totalLaps > 0) {
+    remaining = (session.totalLaps - car.lap) * L + toLine;
+  } else if (session.timeLimit > 0) {
+    // A timed race ends on the first crossing after the clock runs out.
+    if (chequered) remaining = toLine;
+    else {
+      const lapsOnClock = Math.max(0, session.timeLimit - session.clock) / Math.max(1, lapPace);
+      remaining = toLine + Math.ceil(Math.max(0, lapsOnClock * L - toLine) / L) * L;
+    }
+  } else {
+    return false;
+  }
+  const toBox = track.forwardDistance(car.s, track.pitEntryS)
+    + track.forwardDistance(track.pitEntryS, track.pitBoxS);
+  // The box must come before the flag on this visit, and there must be no
+  // later lap on which it would still do so.
+  return toBox < remaining && toBox + L >= remaining;
 }
 
 /** Laps a timed race is expected to run, for consumption scaling. */
@@ -121,6 +163,8 @@ export class RaceManager {
   raceLength: RaceLength = { laps: SESSION_CONFIG.race.laps, minutes: 0 };
   /** Time trial: practice runs without a clock limit, fuel or tyre wear. */
   timeTrial = false;
+  /** Race format of every race session started from now on. */
+  jokerMode = false;
 
   constructor(track: TrackModel) {
     this.track = track;
@@ -234,7 +278,9 @@ export class RaceManager {
       startTime: 0,
       startLights: 0,
       consumption: trial ? 0 : type !== 'race' ? 1
+        : this.jokerMode ? 0
         : raceConsumption(timed ? expectedLaps(this.raceLength.minutes, this.track.length) : laps),
+      ...(type === 'race' && this.jokerMode ? { joker: true } : {}),
     };
     this.safety = this.parkedSafetyCar();
     this.recentDeslots = [];
@@ -301,6 +347,7 @@ export class RaceManager {
       car.pitTimer = 0;
       car.pitJobs = 0;
       car.serviced = false;
+      car.jokerDone = false;
       car.fuelWarned = false;
       car.totalTime = 0;
       car.penalties = [];
@@ -579,6 +626,7 @@ export class RaceManager {
       safetyActive: this.safety.active,
       safetySpeed: SAFETY_PACE,
       consumption: this.session.consumption ?? 1,
+      ...(this.session.joker ? { pitStopTime: JOKER_STOP_TIME } : {}),
       addPenalty: (car, seconds, reason) => this.addPenalty(car, seconds, reason),
       emit: (text, kind) => this.emit(text, kind),
       random: Math.random,
@@ -606,6 +654,7 @@ export class RaceManager {
       }
       if (running) this.measureReaction(car, input);
       stepCar(car, input, dt, ctx);
+      if (running && this.session.joker) this.updateJoker(car);
 
       // False start: the car moved before the lights went out.
       if (raceCountdown && !car.robot && !car.jumpStart && car.speed > JUMP_START_SPEED) {
@@ -776,12 +825,32 @@ export class RaceManager {
       const timeDone = this.session.totalLaps === 0 && this.chequered
         && (car.position === 1 || this.cars.some((c) => c.finished));
       if (this.session.type === 'race' && (lapsDone || timeDone)) {
+        if (this.session.joker && !car.jokerDone) this.addPenalty(car, JOKER_PENALTY, 'joker lap not served');
         car.finished = true;
         // Use the same wall clock as the "leader finished" grace check below;
         // totalTime excludes countdown/safety time and is not comparable here.
         car.finishTime = this.time + penaltyTime(car);
         this.emit(`${car.name} finishes P${car.position}${penaltyTime(car) > 0 ? ` (+${penaltyTime(car)}s)` : ''}`, 'good');
       }
+    }
+  }
+
+  /** Joker-lap race: credit a served stop, and send a car that has not
+   * served its joker into the box on its last chance before the flag. */
+  private updateJoker(car: CarState): void {
+    if (car.finished || car.jokerDone) return;
+    // A stop is served once the crew has finished and the car is rolling
+    // out of the box lane (a late joiner who starts from the box counts too).
+    if (car.serviced && car.inPit && car.pitTimer <= 0) {
+      car.jokerDone = true;
+      this.emit(`${car.name} has served the joker`, 'good');
+      return;
+    }
+    if (car.pitRequest || car.inPit || car.deslotted) return;
+    const pace = car.lastLap > 0 ? car.lastLap : this.track.length / 36;
+    if (jokerLastChance(this.track, car, this.session, this.chequered, pace)) {
+      car.pitRequest = true;
+      this.emit(`${car.name} has not served the joker — called into the pits`, 'warn');
     }
   }
 
@@ -884,6 +953,7 @@ export class RaceManager {
       fuel: car.fuel,
       pitRequest: car.pitRequest,
       pitTimer: car.pitTimer,
+      ...(this.session.joker ? { jokerDone: !!car.jokerDone } : {}),
       yawOffset: car.deslotted ? 0 : wrapAngle(car.worldAngle - this.track.headingAt(car.s)),
       jumpStart: car.jumpStart,
       parked: car.parked,

@@ -55,6 +55,8 @@ export interface AISessionInfo {
   timeLimit?: number;
   clock?: number;
   consumption?: number;
+  /** Joker-lap race: one mandatory stop, no fuel or tyre wear. */
+  joker?: boolean;
 }
 
 /** Planning step along the track, in metres. */
@@ -119,6 +121,9 @@ export class AIDriver {
   private hornCooldown = 3 + Math.random() * 4;
   /** Pit-crew quick-time events: seconds to the next hit, hits this stop. */
   private qteTimer = 0.7;
+  /** Joker race: the lap this driver plans to serve its joker on, chosen
+   * when the race gets under way (-1 = not chosen yet). */
+  private jokerLap = -1;
 
   constructor(carId: number, difficulty: Difficulty) {
     this.carId = carId;
@@ -469,6 +474,7 @@ export class AIDriver {
     track: TrackModel,
     session?: AISessionInfo,
   ): boolean {
+    if (session?.joker && session.type === 'race') return this.wantsJoker(car, session);
     let needed = car.fuel < 0.3 || car.wear > 0.65;
     const timed = !!session && session.totalLaps === 0 && (session.timeLimit ?? 0) > 0;
     if (session && session.type === 'race' && (session.totalLaps > 0 || timed)) {
@@ -495,5 +501,36 @@ export class AIDriver {
       }
     }
     return needed;
+  }
+
+  /**
+   * Joker-race strategy: each driver picks a lap for its one stop. Drivers
+   * starting near the back lean early, to undercut into clean air; the
+   * front-runners lean late and hold track position. The host forces the
+   * stop on the last chance anyway, so a late plan is never lost.
+   */
+  private wantsJoker(car: CarState, session: AISessionInfo): boolean {
+    if (car.jokerDone) {
+      this.jokerLap = -1;
+      return false;
+    }
+    if (car.lap < 1) {
+      this.jokerLap = -1;
+      return false;
+    }
+    if (car.pitRequest) return true;
+    if (this.jokerLap < 0) {
+      const pace = car.lastLap > 0 ? car.lastLap : 20;
+      const laps = session.totalLaps > 0 ? session.totalLaps
+        : Math.max(2, Math.round((session.timeLimit ?? 0) / pace));
+      const field = Math.max(1, this.lastCars.length);
+      const back = field > 1 ? (car.position - 1) / (field - 1) : 0.5;
+      // 0 = box on lap 1, 1 = box on the last lap; the back of the field
+      // skews toward the start, the front toward the end.
+      const r = Math.random();
+      const bias = back > 0.5 ? r * r : 1 - (1 - r) * (1 - r);
+      this.jokerLap = 1 + Math.floor(bias * Math.max(0, laps - 1) + 0.5 * Math.random());
+    }
+    return car.lap >= this.jokerLap;
   }
 }

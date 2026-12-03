@@ -169,6 +169,9 @@ export interface PhysicsContext {
   safetySpeed: number;
   /** Fuel burn and tyre wear multiplier for this session (race length). */
   consumption?: number;
+  /** Fixed service time for a stop (joker races, where there is no fuel or
+   * tyre wear to work on). Unset: the time depends on the work needed. */
+  pitStopTime?: number;
   addPenalty: (car: CarState, seconds: number, reason: string) => void;
   emit: (text: string, kind: GameEvent['kind']) => void;
   random: () => number;
@@ -494,7 +497,7 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
         car.gripPenalty = 0;
         car.serviced = true;
         car.fuelWarned = false;
-        ctx.emit(`${car.name} pit stop complete — full tank, fresh tyres`, 'good');
+        ctx.emit(`${car.name} pit stop complete${ctx.pitStopTime ? '' : ' — full tank, fresh tyres'}`, 'good');
       }
     } else {
       const toBox = track.forwardDistance(car.s, track.pitBoxS);
@@ -502,7 +505,7 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
         car.speed = Math.min(car.speed, Math.sqrt(2 * 10 * Math.max(0, toBox - 0.15)) + 0.4);
         if (toBox < 0.6) {
           car.speed = 0;
-          car.pitTimer = 1.4 + (1 - car.fuel) * 4.5 + car.wear * 3.5;
+          car.pitTimer = ctx.pitStopTime ?? 1.4 + (1 - car.fuel) * 4.5 + car.wear * 3.5;
           car.pitJobs = PIT_QTE.rounds;
           car.pitStand = 0;
           ctx.emit(`${car.name} stops in the box`, 'info');

@@ -236,7 +236,10 @@ export class Game {
 
   private applyRaceLength(): void {
     const length = RACE_LENGTH_OPTIONS.find((o) => o.id === this.settings.raceLength) ?? RACE_LENGTH_OPTIONS[2];
-    if (this.race) this.race.raceLength = { ...length.length };
+    if (this.race) {
+      this.race.raceLength = { ...length.length };
+      this.race.jokerMode = this.settings.raceMode === 'joker';
+    }
   }
 
   private createAuthority(): void {
@@ -328,6 +331,7 @@ export class Game {
       safetyCarEnabled: this.safetyCarEnabled,
       testingCustom: !!this.testMap,
       raceLength: this.settings.raceLength,
+      raceMode: this.settings.raceMode,
       splitScreen: this.split,
       canInstall: canInstall(),
       canSaveTrack: this.role === 'guest' && !this.map.id.startsWith('builtin_') && !this.store.get(this.map.id),
@@ -820,6 +824,7 @@ export class Game {
       position: c.position, lap: c.lap, bestLap: c.bestLap, lastLap: c.lastLap,
       prefix: mine.includes(c.id) ? 'me' : 'other',
       ping: c.ping,
+      ...(snap.session.joker && snap.session.type === 'race' ? { jokerDone: !!c.jokerDone } : {}),
     }));
     // Time trial: the live gap to the ghost, and a fresh ghost when a lap beats it.
     let timeTrial: { delta: number | null; vs: string } | null = null;
@@ -863,6 +868,7 @@ export class Game {
       fuel: local?.fuel ?? 1,
       pitRequest: local?.pitRequest ?? false,
       pitTimer: local?.pitTimer ?? 0,
+      joker: snap.session.joker && local ? (local.jokerDone ? 'done' : 'todo') : null,
       pitLine: local && local.inPit ? (local.lane === this.track.pitLane2 ? 2 : 1) : 0,
       pitLineHint: !!local && local.lane === this.track.pitLane && local.pitTimer <= 0
         && this.track.inPitZone(local.s)
@@ -906,6 +912,7 @@ export class Game {
         name: p2.name, speed: p2.speed, lap: p2.lap, totalLaps: snap.session.totalLaps,
         position: p2.position, carCount: snap.cars.length, bestLap: p2.bestLap, fuel: p2.fuel,
         wear: p2.wear, deslotted: p2.deslotted, pitRequest: p2.pitRequest, inPit: p2.inPit,
+        joker: snap.session.joker && snap.session.type === 'race' ? (p2.jokerDone ? 'done' : 'todo') : null,
         cameraLabel: mode === 'driver' ? 'Cockpit' : mode === 'follow' ? 'Follow' : 'Overview',
       });
     } else {
@@ -1832,6 +1839,9 @@ export class Game {
         return;
       case 'set-race-length':
         this.updateSettings({ ...this.settings, raceLength: String(payload) });
+        return;
+      case 'set-race-mode':
+        this.updateSettings({ ...this.settings, raceMode: payload === 'joker' ? 'joker' : 'classic' });
         return;
       case 'toggle-shared-setup':
         if (this.role === 'guest') return;
