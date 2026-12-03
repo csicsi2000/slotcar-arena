@@ -40,6 +40,8 @@ export interface MenuData {
   canSaveTrack: boolean;
   /** A running championship: its name and progress. */
   championship: { name: string; round: number; rounds: number } | null;
+  /** A session the player started is paused behind the menu and can carry on. */
+  canResume: boolean;
 }
 
 export interface HUDData {
@@ -299,7 +301,7 @@ export class UI {
         <div class="unit">KM/H</div>
         <div class="speed-bar"><div id="hud-speed-bar"></div></div>
         <div class="row"><span>Lap</span><b id="hud-lap">0 / 3</b></div>
-        <div class="row"><span>Best lap</span><b id="hud-best">--:--.---</b></div>
+        <div class="row row-best"><span>Best lap</span><b id="hud-best">--:--.---</b></div>
         <div class="row"><span>Position</span><b id="hud-pos">P1</b></div>
         <div class="row"><span>Lane</span><b id="hud-lane">1</b></div>
         <div class="pit-status" id="hud-pit"></div>
@@ -644,7 +646,8 @@ export class UI {
         <div class="menu-actions">
           ${data.role === 'guest' ? `
           <button class="btn primary" data-menu="resume">Back to the race</button>` : `
-          <button class="btn primary" data-menu="quick">Quick Race</button>
+          ${data.canResume ? '<button class="btn primary" data-menu="resume">Resume</button>' : ''}
+          <button class="btn ${data.canResume ? '' : 'primary'}" data-menu="quick">Quick Race</button>
           <button class="btn red" data-menu="weekend" title="Practice → Qualifying → Race, chained automatically">Race Weekend</button>`}
           ${data.role === 'solo' ? `
           <button class="btn" data-menu="timetrial" title="No rivals, no wear: race your best-lap ghost">Time Trial</button>` : ''}
@@ -818,7 +821,9 @@ export class UI {
 
     $('hud-speed').textContent = String(Math.round(data.speed * 3.6));
     ($('hud-speed-bar') as HTMLElement).style.width = `${Math.min(100, (data.speed / data.maxSpeed) * 100)}%`;
-    $('hud-lap').textContent = `${data.lap} / ${data.totalLaps || '—'}`;
+    // The lap being driven, matching the session bar's "Lap N of M".
+    const currentLap = data.totalLaps > 0 ? Math.min(data.lap + 1, data.totalLaps) : data.lap + 1;
+    $('hud-lap').textContent = `${currentLap} / ${data.totalLaps || '—'}`;
     $('hud-best').textContent = formatTime(data.bestLap);
     $('hud-pos').textContent = `P${data.position} / ${data.carCount}`;
     $('hud-lane').textContent = data.inPit ? 'PIT' : String(data.lane + 1);
@@ -1095,6 +1100,10 @@ export class UI {
 
   /** In-game reference so players always know which key/button does what. */
   showControls(gamepadConnected = false, keysNote = ''): void {
+    // On a touch screen the on-screen controls are what the player has, so
+    // they lead the table instead of trailing the keyboard bindings.
+    const touchFirst = document.documentElement.classList.contains('mobile-ui');
+    const touchRow = '<tr><td>Touch screens</td><td>Slide up the THROTTLE pedal; hold LANE CHANGE (also the box) and HORN; VIEW and ZOOM buttons</td><td>Two fingers pan, pinch zooms</td></tr>';
     const modal = this.openModal(`
       <div class="modal-head"><h2>Controls</h2><button class="btn ghost small" data-modal="close">Close</button></div>
       ${keysNote ? `<p class="hint"><b>Your keys:</b> ${esc(keysNote)} — change them under Settings.</p>` : ''}
@@ -1102,12 +1111,13 @@ export class UI {
       <table class="controls-table">
         <thead><tr><th>Action</th><th>Keyboard / mouse</th><th>Controller</th></tr></thead>
         <tbody>
+          ${touchRow && touchFirst ? touchRow : ''}
           ${CONTROLS.map((c) => `<tr><td>${esc(c.action)}</td><td>${esc(c.keyboard)}</td><td>${esc(c.controller)}</td></tr>`).join('')}
-          <tr><td>Touch screens</td><td>Big pedal, LANE CHANGE (also the box), HORN, VIEW and ZOOM buttons</td><td>Two fingers pan, pinch zooms</td></tr>
+          ${touchFirst ? '' : touchRow}
         </tbody>
       </table>
       <p class="hint">Hold the lane-change button: the car switches at the next lane-change point, where a slot branch line crosses between the lanes — a single branch switches one way, a crossed pair switches both ways. The box lane is just another lane: hold the same button at the painted pit-entry line and the branch takes you into the box — from any lane, even beside another car. It merges back automatically at the end. Cars in the same lane cannot pass each other.</p>
-      <p class="hint">Watch the FUEL and TYRES cards in the bottom-right corner — when either runs low a large BOX, BOX! warning appears in the middle of the screen. If you come off, the marshal puts you back on after a moment — just wait. On a phone or tablet keep the device in landscape. In the cockpit view the camera is fixed inside your driver's helmet: the car stays still in the picture and the world moves around it.</p>
+      <p class="hint">Watch the FUEL and TYRES cards (bottom right; top left on a phone) — when either runs low a large BOX, BOX! warning appears in the middle of the screen. If you come off, the marshal puts you back on after a moment — just wait. On a phone or tablet keep the device in landscape. In the cockpit view the camera is fixed inside your driver's helmet: the car stays still in the picture and the world moves around it.</p>
       <div class="modal-actions"><button class="btn primary" data-modal="close">Got it</button></div>
       <div class="hint" style="margin-top:10px">${gamepadConnected ? '🎮 Controller detected.' : 'No controller detected — connect a gamepad and press a button to enable it.'}</div>`);
     modal.querySelectorAll<HTMLButtonElement>('[data-modal]').forEach((b) => { b.onclick = () => this.closeModal(); });

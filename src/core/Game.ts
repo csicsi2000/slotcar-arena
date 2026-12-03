@@ -72,6 +72,9 @@ export class Game {
   /** The map being test-driven from the editor, if any — gives the HUD its
    * "back to the editor" button so a test lap is never a one-way trip. */
   private testMap: MapDefinition | null = null;
+  /** A session was started on the loaded circuit: the menu offers "Resume".
+   * Touch players have no Esc key, so without it the menu is a dead end. */
+  private sessionLive = false;
 
   private menuOpen = true;
   private resultShown = false;
@@ -221,6 +224,7 @@ export class Game {
     this.map = map;
     this.track = new TrackModel(map);
     this.renderer.loadTrack(this.track);
+    this.sessionLive = false;
     if (this.role === 'guest') {
       this.race = null;
     } else {
@@ -274,6 +278,8 @@ export class Game {
       championship: this.championship
         ? { name: this.championship.name, round: this.championship.round, rounds: this.championship.rounds.length }
         : null,
+      canResume: this.role !== 'guest' && this.sessionLive && !!this.race
+        && this.race.session.phase !== 'finished' && this.race.session.phase !== 'idle',
     };
   }
 
@@ -1176,6 +1182,7 @@ export class Game {
     this.timeTrial.reset();
     this.replayRecorder.clear();
     this.stopReplay();
+    this.sessionLive = true;
     this.menuOpen = false;
     this.ui.hideMenu();
     this.ui.closeModal();

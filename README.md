@@ -24,8 +24,8 @@ Then open the URL Vite prints (usually `http://localhost:5173`). Build with `npm
 | Action | Keyboard / mouse | Controller |
 | --- | --- | --- |
 | Throttle (analog) | Drag the **throttle lever** up, hold **left mouse**, or hold **W / ↑** | **Right trigger (RT / R2)** — fully analog |
-| Brake (optional) | Right mouse or **S / ↓** | **Left trigger (LT / L2)** |
-| Lane change / enter box (hold) | **Space**, **F**, or the **LANE CHANGE** button — held at the painted pit-entry line it takes you into the box from any lane | **A / Cross** or **RB / R1** |
+| Brake (optional) | **S / ↓** | **Left trigger (LT / L2)** |
+| Lane change / enter box (hold) | **Space**, **F**, **right mouse**, or the **LANE CHANGE** button — held at the painted pit-entry line it takes you into the box from any lane | **A / Cross** or **RB / R1** |
 | Horn (hold) | **H** or the **HORN** button | **X / Square** |
 | Ready up (race weekend) | **R** or the **READY** button | — |
 | Camera view (cycle) | **C** or the **VIEW** button — Follow → **Cockpit** → Overview | **Y / Triangle** |

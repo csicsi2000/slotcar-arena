@@ -135,14 +135,25 @@ export function showSettings(api: ModalApi, current: GameSettings): void {
 
 interface TutorialPage { title: string; body: string }
 
+/** Touch layout is active (phones/tablets): explain the on-screen controls. */
+function touchUi(): boolean {
+  return typeof document !== 'undefined' && document.documentElement.classList.contains('mobile-ui');
+}
+
 function tutorialPages(keys: KeyBindings): TutorialPage[] {
+  const touch = touchUi();
   const k = (a: KeyAction) => `<b>${esc(keysLabel(keys[a]))}</b>`;
+  const lane = touch ? 'the <b>LANE CHANGE</b> button' : k('lane');
   return [
     {
       title: 'Throttle — and only throttle',
-      body: `<p>A slot car follows its slot: you never steer. Your one job is speed. Hold ${k('throttle')}, the left mouse button, the right trigger or the on-screen pedal. The throttle is analog — the pedal and trigger give part throttle.</p>
+      body: touch
+        ? `<p>A slot car follows its slot: you never steer. Your one job is speed. Press the big <b>THROTTLE</b> pedal at the bottom left and slide your finger up — the higher, the more power. Let go to lift off.</p>
         <p>Lift <b>before</b> a corner, not in it. Listen for the tyres: a <b>screech</b> means the car is sliding at its grip limit — that is the real cue. The amber “LIFT OFF” warning comes on early, as a reminder that a corner is coming.</p>
-        <p>${k('brake')} or the right mouse button brakes, but most of the time lifting off is enough.</p>`,
+        <p>There is no brake pedal on a touch screen — like a real slot car, lifting off is all you need.</p>`
+        : `<p>A slot car follows its slot: you never steer. Your one job is speed. Hold ${k('throttle')}, the left mouse button, the right trigger or the on-screen pedal. The throttle is analog — the pedal and trigger give part throttle.</p>
+        <p>Lift <b>before</b> a corner, not in it. Listen for the tyres: a <b>screech</b> means the car is sliding at its grip limit — that is the real cue. The amber “LIFT OFF” warning comes on early, as a reminder that a corner is coming.</p>
+        <p>${k('brake')} brakes, but most of the time lifting off is enough.</p>`,
     },
     {
       title: 'Deslots and the marshal',
@@ -151,12 +162,12 @@ function tutorialPages(keys: KeyBindings): TutorialPage[] {
     },
     {
       title: 'Lanes and overtaking',
-      body: `<p>Cars in the same lane cannot pass each other. To overtake, hold ${k('lane')} (or the gamepad A/RB, or the LANE CHANGE button) <b>before</b> a lane-change point — where a slot branch crosses between the lanes. A single branch switches one way, a crossed pair switches both ways.</p>
+      body: `<p>Cars in the same lane cannot pass each other. To overtake, hold ${touch ? lane : `${k('lane')} (or the right mouse button, the gamepad A/RB, or the LANE CHANGE button)`} <b>before</b> a lane-change point — where a slot branch crosses between the lanes. A single branch switches one way, a crossed pair switches both ways.</p>
         <p>Do not change lanes into a car that is right beside you: whoever swerves into the other car gets the time penalty, and a hard hit can deslot the car you hit.</p>`,
     },
     {
       title: 'Fuel and tyres wear out',
-      body: `<p>Watch the <b>FUEL</b> and <b>TYRES</b> cards at the bottom right.</p>
+      body: `<p>Watch the <b>FUEL</b> and <b>TYRES</b> cards ${touch ? 'at the top left' : 'at the bottom right'}.</p>
         <ul>
           <li><b>Fuel</b> burns faster the harder you press the throttle. With an empty tank the motor only gives <b>30% throttle</b>, so the car crawls.</li>
           <li><b>Tyres</b> lose grip as they wear: worn tyres have up to <b>35% less grip</b>. Every corner has to be taken slower, and a speed that was safe on new tyres now deslots the car.</li>
@@ -167,13 +178,13 @@ function tutorialPages(keys: KeyBindings): TutorialPage[] {
     },
     {
       title: 'Pit stops',
-      body: `<p>When a card turns red, a big <b>BOX, BOX!</b> warning appears. Hold ${k('lane')} at the painted pit-entry line and the branch takes you into the box lane, from any lane. The box lane has a speed limit.</p>
+      body: `<p>When a card turns red, a big <b>BOX, BOX!</b> warning appears. Hold ${lane} at the painted pit-entry line and the branch takes you into the box lane, from any lane. The box lane has a speed limit.</p>
         <p>The stop takes longer the more fuel goes in and the more worn the tyres are, so stopping too early or too late both cost time. The car merges back onto the track by itself.</p>`,
     },
     {
       title: 'The start',
       body: `<p>Races start the Formula 1 way: five red lights come on one by one, then go out together after a random pause. <b>Go when they go out.</b> Moving before that is a jump start, and you are sent to the back of the grid.</p>
-        <p>The <b>Race Weekend</b> chains practice, qualifying and the race: press READY (or ${'<b>R</b>'}) when you are set. Your qualifying time decides your grid slot.</p>`,
+        <p>The <b>Race Weekend</b> chains practice, qualifying and the race: press READY${touch ? '' : ' (or <b>R</b>)'} when you are set. Your qualifying time decides your grid slot.</p>`,
     },
     {
       title: 'More ways to play',
@@ -184,7 +195,7 @@ function tutorialPages(keys: KeyBindings): TutorialPage[] {
           <li><b>Multiplayer</b> — host a room and send friends the 6-letter code, or join a race to watch.</li>
           <li><b>Car setup</b> in the menu: the magnet trades grip against tyre wear and top speed, the gearing trades acceleration against top speed.</li>
         </ul>
-        <p>Press <b>C</b> to switch the camera. You can open this guide again from the menu (How to play), and change keys and volumes under Settings.</p>`,
+        <p>${touch ? 'Tap the <b>VIEW</b> button to switch the camera; pinch to zoom, drag with two fingers to pan.' : 'Press <b>C</b> to switch the camera.'} You can open this guide again from the menu (How to play), and change keys and volumes under Settings.</p>`,
     },
   ];
 }

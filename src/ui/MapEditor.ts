@@ -16,6 +16,14 @@ const HEAD_HINT: Record<EditorMode, string> = {
   pieces: 'Snap set pieces together from the palette · click a piece to select it, then replace it from the palette or press Del · Ctrl+Z undoes · close the loop to race',
 };
 
+/** Touch screens have no right-click, Del key or Ctrl+Z. */
+const HEAD_HINT_TOUCH: Record<EditorMode, string> = {
+  freehand: 'Tap empty space to add a point · drag points to move · long-press a point to delete · “Race this track” brings you straight back here afterwards',
+  pieces: 'Snap set pieces together from the palette · tap a piece to select it, then replace it from the palette or use Delete · Undo reverts · close the loop to race',
+};
+
+const isTouchUi = (): boolean => document.documentElement.classList.contains('mobile-ui');
+
 interface EditorCallbacks {
   onSave(map: MapDefinition): void;
   onTest(map: MapDefinition): void;
@@ -250,7 +258,7 @@ export class MapEditor {
       b.classList.toggle('active', on);
       b.setAttribute('aria-selected', String(on));
     });
-    (this.root.querySelector('#ed-head-hint') as HTMLElement).textContent = HEAD_HINT[this.mode];
+    (this.root.querySelector('#ed-head-hint') as HTMLElement).textContent = (isTouchUi() ? HEAD_HINT_TOUCH : HEAD_HINT)[this.mode];
     (this.root.querySelector('#ed-mode-hint') as HTMLElement).textContent = pieces
       ? 'Switching to Freehand turns the pieces into control points — that is one way, the piece list is not kept.'
       : 'Set pieces starts a new layout from real slot-car set pieces.';
@@ -510,6 +518,21 @@ export class MapEditor {
     return { x: (x - this.offset.x) / this.scale, z: (z - this.offset.z) / this.scale };
   }
 
+  private longPress: { start: Vec2; timer: number } | null = null;
+  private lastTouchDelete = -Infinity;
+
+  private cancelLongPress(): void {
+    if (!this.longPress) return;
+    window.clearTimeout(this.longPress.timer);
+    this.longPress = null;
+  }
+
+  private deletePoint(index: number): void {
+    this.map.points.splice(index, 1);
+    this.selected = -1;
+    this.draw();
+  }
+
   private bindCanvas(): void {
     const local = (e: PointerEvent | MouseEvent): Vec2 => {
       const rect = this.canvas.getBoundingClientRect();
@@ -526,7 +549,8 @@ export class MapEditor {
         return;
       }
       let nearest = -1;
-      let best = 16;
+      // A fingertip needs a bigger target than a mouse pointer.
+      let best = e.pointerType === 'touch' ? 26 : 16;
       this.map.points.forEach((point, i) => {
         const s = this.toScreen(point);
         const d = Math.hypot(s.x - p.x, s.z - p.z);
@@ -537,6 +561,22 @@ export class MapEditor {
         this.dragging = true;
         this.activePointer = e.pointerId;
         try { this.canvas.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+        // Touch has no right-click: holding a point still deletes it.
+        if (e.pointerType === 'touch') {
+          const index = nearest;
+          const start = p;
+          this.longPress = {
+            start,
+            timer: window.setTimeout(() => {
+              this.longPress = null;
+              if (this.activePointer !== e.pointerId || this.selected !== index) return;
+              this.dragging = false;
+              this.activePointer = null;
+              this.lastTouchDelete = performance.now();
+              this.deletePoint(index);
+            }, 550),
+          };
+        }
       } else {
         const wPos = this.toWorld(p.x, p.z);
         if (this.map.points.length >= 2) {
@@ -565,12 +605,16 @@ export class MapEditor {
     this.canvas.addEventListener('pointermove', (e) => {
       if (!this.dragging || this.selected < 0 || e.pointerId !== this.activePointer) return;
       const p = local(e);
+      // A real drag cancels a pending long-press delete.
+      if (this.longPress && Math.hypot(p.x - this.longPress.start.x, p.z - this.longPress.start.z) > 8) this.cancelLongPress();
+      if (this.longPress) return;
       this.map.points[this.selected] = this.toWorld(p.x, p.z);
       this.draw();
     });
 
     const end = (e: PointerEvent) => {
       if (e.pointerId !== this.activePointer) return;
+      this.cancelLongPress();
       this.dragging = false;
       this.activePointer = null;
     };
@@ -581,16 +625,15 @@ export class MapEditor {
     this.canvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       if (this.pieceEditor) return;
+      // Android also fires contextmenu on a long-press: the touch handler
+      // already deleted that point, so do not take a neighbour with it.
+      if (performance.now() - this.lastTouchDelete < 1000) return;
       const p = local(e);
       const idx = this.map.points.findIndex((point) => {
         const s = this.toScreen(point);
         return Math.hypot(s.x - p.x, s.z - p.z) < 16;
       });
-      if (idx >= 0) {
-        this.map.points.splice(idx, 1);
-        this.selected = -1;
-        this.draw();
-      }
+      if (idx >= 0) this.deletePoint(idx);
     });
 
     this.canvas.addEventListener('wheel', (e) => {
@@ -844,6 +887,7 @@ export class MapEditor {
   }
 
   destroy(): void {
+    this.cancelLongPress();
     if (this.checkTimer !== null) window.clearTimeout(this.checkTimer);
     this.checkTimer = null;
     if (this.keyHandler) window.removeEventListener('keydown', this.keyHandler);

@@ -82,8 +82,8 @@ export class InputController {
     input.throttle = Math.max(
       mouse && this.pointerDown ? 1 : 0, down(k.throttle) ? 1 : 0, screen.throttle, pad?.throttle ?? 0,
     );
-    input.brake = (mouse && this.rightDown) || down(k.brake) || !!pad?.brake;
-    input.laneChangeHeld = screen.lane || down(k.lane) || !!pad?.lane;
+    input.brake = down(k.brake) || !!pad?.brake;
+    input.laneChangeHeld = (mouse && this.rightDown) || screen.lane || down(k.lane) || !!pad?.lane;
     input.horn = screen.horn || down(k.horn) || !!pad?.horn;
     return input;
   }

@@ -145,6 +145,8 @@ textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12px; resi
 }
 .hud-chip .small { font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
 .hud-chip .big { font-family: 'Rajdhani'; font-size: 20px; font-weight: 700; }
+/* A transparent ghost button vanishes against a bright sky. */
+.hud-top-right .btn.ghost { background: var(--panel); }
 .hud-top-right { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .session-bar {
   position: absolute; top: 74px; left: 50%; transform: translateX(-50%);
@@ -528,27 +530,43 @@ html.mobile-ui button { touch-action: manipulation; }
 html.mobile-ui .mobile-lane { touch-action: none; }
 html.mobile-ui .driver-controls { display: none !important; }
 html.mobile-ui .mobile-controls {
-  display: flex; position: absolute; left: 12px;
+  display: flex; position: absolute;
+  left: calc(12px + env(safe-area-inset-left));
   right: calc(12px + env(safe-area-inset-right));
   bottom: calc(10px + env(safe-area-inset-bottom));
   z-index: 2; justify-content: space-between; align-items: flex-end; pointer-events: none;
 }
+/* Left column on touch screens, top-down: fuel/tyres, then the speed card,
+   then (bottom-left) the pedal. The speed card is top-anchored here, so a
+   warning line appearing only grows it downwards into free space — it never
+   pushes the rows under the fuel and tyre cards. */
 html.mobile-ui .speed-card {
-  left: calc(10px + env(safe-area-inset-left)); bottom: 198px; width: 168px;
-  padding: 9px 11px;
+  left: calc(10px + env(safe-area-inset-left)); top: calc(56px + env(safe-area-inset-top));
+  bottom: auto; width: 176px; padding: 7px 10px 8px; border-radius: 12px;
 }
-html.mobile-ui .speed-card .speed { font-size: 42px; }
-html.mobile-ui .speed-card .row { font-size: 10px; margin-top: 3px; }
-html.mobile-ui .speed-card .unit { font-size: 10px; }
+html.mobile-ui .speed-card .speed { font-size: 34px; display: inline-block; }
+html.mobile-ui .speed-card .unit { font-size: 10px; display: inline-block; margin-left: 5px; }
+html.mobile-ui .speed-card .speed-bar { height: 4px; margin: 4px 0 4px; }
+html.mobile-ui .speed-card .row { font-size: 10px; margin-top: 2px; }
+/* Best lap lives behind the Lap Times button — no room for it here. */
+html.mobile-ui .speed-card .row-best { display: none; }
 html.mobile-ui .speed-card .corner-warn,
 html.mobile-ui .speed-card .pit-status,
-html.mobile-ui .speed-card .deslot-warn { font-size: 11px; }
-/* The narrow mobile card wraps the box-reminder onto a third line. */
-html.mobile-ui .speed-card .pit-status { min-height: 42px; }
-html.mobile-ui .consumables { top: 112px; left: 10px; right: auto; bottom: auto; gap: 6px; }
-html.mobile-ui .consumable { min-width: 0; padding: 6px 8px; gap: 7px; border-radius: 9px; }
-html.mobile-ui .consumable-icon { width: 26px; height: 26px; border-radius: 6px; }
-html.mobile-ui .consumable-icon svg { width: 17px; height: 17px; }
+html.mobile-ui .speed-card .deslot-warn { font-size: 11px; min-height: 0; margin-top: 5px; line-height: 1.3; }
+html.mobile-ui .speed-card .corner-warn:empty,
+html.mobile-ui .speed-card .pit-status:empty,
+html.mobile-ui .speed-card .deslot-warn:empty { display: none; }
+html.mobile-ui .consumables {
+  top: calc(8px + env(safe-area-inset-top)); left: calc(10px + env(safe-area-inset-left));
+  right: auto; bottom: auto; gap: 6px; width: 176px;
+}
+html.mobile-ui .consumable { flex: 1 1 0; min-width: 0; padding: 5px 7px; gap: 6px; border-radius: 10px; }
+html.mobile-ui .consumable-icon { width: 24px; height: 24px; border-radius: 6px; }
+html.mobile-ui .consumable-icon svg { width: 16px; height: 16px; }
+/* The circuit chip would sit under the fuel/tyre cards; the menu names it. */
+html.mobile-ui .hud-top > .hud-chip { visibility: hidden; }
+/* MENU sits beside the HORN button; the faint top-bar copy is redundant. */
+html.mobile-ui .hud-top-right [data-hud="menu"] { display: none; }
 html.mobile-ui .consumable-label { font-size: 8px; letter-spacing: .1em; }
 html.mobile-ui .consumable-value { font-size: 19px; }
 html.mobile-ui .consumable-bar { height: 4px; margin-top: 3px; }
@@ -557,7 +575,10 @@ html.mobile-ui .pit-alert-flag { font-size: 22px; }
 html.mobile-ui .pit-alert strong { font-size: 20px; }
 html.mobile-ui .pit-alert-text > span { font-size: 10px; }
 html.mobile-ui .standings { display: none; }
-html.mobile-ui .hud-top { top: calc(6px + env(safe-area-inset-top)); left: 10px; right: 10px; gap: 6px; }
+html.mobile-ui .hud-top {
+  top: calc(6px + env(safe-area-inset-top));
+  left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); gap: 6px;
+}
 html.mobile-ui .hud-chip { padding: 5px 8px; }
 html.mobile-ui .hud-chip .big { font-size: 13px; }
 html.mobile-ui .hud-top-right { max-width: 62vw; gap: 4px; }
@@ -571,8 +592,11 @@ html.mobile-ui .session-bar {
 html.mobile-ui .session-bar .clock { font-size: 20px; }
 html.mobile-ui .session-bar .sub { font-size: 9px; }
 html.mobile-ui .safety-banner { top: 108px; font-size: 13px; padding: 6px 12px; }
-html.mobile-ui .toasts { top: 110px; right: 10px; width: 200px; }
-html.mobile-ui .toast { font-size: 11px; padding: 6px 9px; }
+/* Toasts sit under the top-right buttons and above the VIEW/LANE column;
+   only the newest two fit there without covering a control. */
+html.mobile-ui .toasts { top: calc(64px + env(safe-area-inset-top)); right: calc(10px + env(safe-area-inset-right)); width: 210px; gap: 5px; }
+html.mobile-ui .toast { font-size: 11px; padding: 5px 9px; }
+html.mobile-ui .toast:nth-last-child(n+3) { display: none; }
 html.mobile-ui .countdown { font-size: 76px; top: 38%; }
 html.mobile-ui .start-lights { top: 15%; gap: 7px; padding: 8px 10px; transform: translateX(-50%) scale(.82); }
 html.mobile-ui .start-lights .light-pod { width: 32px; height: 32px; }
@@ -582,8 +606,18 @@ html.mobile-ui .ready-bar { top: calc(102px + env(safe-area-inset-top)); padding
 html.mobile-ui .ready-bar .ready-count { font-size: 13px; }
 html.mobile-ui .ready-bar .btn { padding: 7px 11px; font-size: 12px; }
 html.mobile-ui .weekend-chips span { font-size: 8px; padding: 1px 6px; }
-html.mobile-ui .menu { padding: 14px 16px; max-height: 94vh; }
-html.mobile-ui .menu-head { flex-wrap: wrap; gap: 10px; }
+html.mobile-ui .menu-wrap { padding: calc(8px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left)); }
+html.mobile-ui .menu { padding: 14px 16px; max-height: 94vh; max-height: 100%; }
+/* Phones: brand, then the race buttons, then the car setup — the first
+   screen must offer "Quick Race", not a page of sliders. */
+html.mobile-ui .menu { display: flex; flex-direction: column; }
+html.mobile-ui .menu > * { flex-shrink: 0; }
+html.mobile-ui .menu-head { display: contents; }
+html.mobile-ui .menu .profile-panel,
+html.mobile-ui .menu .menu-actions ~ * { order: 1; }
+html.mobile-ui .menu .profile-panel { min-width: 0; margin-top: 4px; }
+html.mobile-ui .menu .profile-note { display: none; }
+html.mobile-ui .menu .menu-actions { margin: 12px 0 4px; }
 html.mobile-ui .brand h1 { font-size: 26px; }
 html.mobile-ui .brand p { font-size: 10px; }
 html.mobile-ui .menu-actions { margin: 14px 0 10px; }
@@ -600,7 +634,10 @@ html.mobile-ui .players-status { margin-top: 5px; font-size: 8px; padding: 2px 7
 html.mobile-ui .players-list { min-height: 0; padding: 9px 12px; gap: 5px; }
 html.mobile-ui .player-row { font-size: 12px; }
 html.mobile-ui .players-hint { font-size: 10px; }
-html.mobile-ui .modal { padding: 15px 17px; max-height: 94vh; }
+html.mobile-ui .modal-backdrop { padding: calc(8px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left)); }
+html.mobile-ui .modal { padding: 15px 17px; max-height: 94vh; max-height: 100%; }
+html.mobile-ui .results-table { font-size: 12px; }
+html.mobile-ui .results-table th, html.mobile-ui .results-table td { padding: 6px 5px; }
 html.mobile-ui .modal h2 { font-size: 22px; }
 html.mobile-ui .controls-table { font-size: 11px; }
 html.mobile-ui .controls-table td,
@@ -613,23 +650,19 @@ html.mobile-ui .controls-table th { padding: 6px; }
   html.mobile-ui .mobile-zoom .zoom-btn { width: 38px; height: 30px; font-size: 18px; }
   html.mobile-ui .mobile-small { height: 38px; min-width: 70px; font-size: 10px; }
   html.mobile-ui .mobile-actions { gap: 6px; }
-  html.mobile-ui .speed-card {
-    bottom: 152px; width: 146px; padding: 7px 9px;
-  }
-  html.mobile-ui .speed-card .speed { font-size: 34px; }
-  /* No room for the full two-line reservation here — a short landscape phone
-     cannot fit the taller card above the pedals, so reserve one line and let
-     long messages grow the card only while they are actually shown. */
-  html.mobile-ui .speed-card .corner-warn,
-  html.mobile-ui .speed-card .pit-status { line-height: 1.25; min-height: 14px; }
-  html.mobile-ui .speed-card .deslot-warn { line-height: 1.4; min-height: 16px; }
+  html.mobile-ui .speed-card { top: calc(52px + env(safe-area-inset-top)); }
+  html.mobile-ui .speed-card .speed { font-size: 30px; }
   html.mobile-ui .session-bar { top: calc(62px + env(safe-area-inset-top)); padding: 3px 9px; }
   html.mobile-ui .session-bar .clock { font-size: 17px; }
   html.mobile-ui .safety-banner { top: 104px; font-size: 11px; padding: 4px 9px; }
-  html.mobile-ui .consumables { top: 104px; }
   html.mobile-ui .pit-alert { top: 106px; }
-  html.mobile-ui .toasts { top: 110px; }
   html.mobile-ui .menu-footer .hint { display: none; }
+}
+/* Small phones (iPhone SE class, 320–360 px tall in landscape). */
+@media (max-height: 360px) and (orientation: landscape) {
+  html.mobile-ui .mobile-pedal { height: 112px; }
+  html.mobile-ui .mobile-lane { height: 64px; }
+  html.mobile-ui .toast:nth-last-child(n+2) { display: none; }
 }
 
 @media (max-width: 780px) {
