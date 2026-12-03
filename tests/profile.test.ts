@@ -16,8 +16,8 @@ function memory(initial: Record<string, string> = {}): ProfileStorage & { data: 
 describe('player profile', () => {
   it('round-trips name, paint and body through storage', () => {
     const store = memory();
-    saveProfile({ name: 'Zoe', colorIndex: 3, design: 5 }, store);
-    expect(loadProfile(store)).toEqual({ name: 'Zoe', colorIndex: 3, design: 5 });
+    saveProfile({ name: 'Zoe', colorIndex: 3, design: 5, setup: { magnet: 0.5, gear: 0.5 } }, store);
+    expect(loadProfile(store)).toEqual({ name: 'Zoe', colorIndex: 3, design: 5, setup: { magnet: 0.5, gear: 0.5 } });
   });
 
   it('falls back to defaults for a missing or corrupt entry', () => {
@@ -35,6 +35,6 @@ describe('player profile', () => {
     expect(p.colorIndex).toBe(0);
     expect(p.design).toBeGreaterThanOrEqual(0);
     expect(p.design).toBeLessThan(CAR_DESIGNS.length);
-    expect(sanitizeProfile({ name: '', colorIndex: 2, design: 6 })).toEqual({ name: 'Player 1', colorIndex: 2, design: 6 });
+    expect(sanitizeProfile({ name: '', colorIndex: 2, design: 6 })).toEqual({ name: 'Player 1', colorIndex: 2, design: 6, setup: { magnet: 0.5, gear: 0.5 } });
   });
 });

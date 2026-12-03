@@ -2,10 +2,11 @@ import { BUILTIN_MAPS } from '../track/builtinMaps';
 import { MapStore } from '../track/MapStore';
 import { TrackModel } from '../track/TrackModel';
 import { readMapFile, downloadMap } from '../track/MapFormat';
+import { decodeTrackPayload, encodeTrackLink, trackPayloadFromLocation } from '../track/ShareLink';
 import { RaceManager } from '../game/RaceManager';
 import {
-  clamp, emptyInput, CAR_COLORS, type CameraMode, type CarInput, type CarVisual,
-  type Difficulty, type MapDefinition, type RaceSnapshot,
+  emptyInput, CAR_COLORS, DEFAULT_SETUP, RACE_LENGTH_OPTIONS, sanitizeSetup,
+  type CameraMode, type CarInput, type CarVisual, type Difficulty, type MapDefinition, type RaceSnapshot,
 } from './types';
 import { PHYSICS } from '../physics/CarPhysics';
 import { GameRenderer } from '../render/GameRenderer';
@@ -13,29 +14,52 @@ import { codeToLink, inviteCodeFromLocation, P2P, roomCodeFromLocation, type Net
 import { roomLink } from '../net/signalling';
 import { SnapshotBuffer } from '../net/SnapshotBuffer';
 import { OwnCarPredictor } from '../net/OwnCarPredictor';
-import { UI, type MenuData } from '../ui/UI';
+import { UI, type MenuData, type ResultsExtra } from '../ui/UI';
+import {
+  championshipTableHtml, showChampionship, showSettings, showTimeTrial, showTutorial,
+} from '../ui/Panels';
 import { AIDriver } from '../game/AIDriver';
 import { hornLevel, SoundManager } from '../audio/SoundManager';
 import { cleanName, loadProfile, sanitizeProfile, saveProfile, type PlayerProfile } from './Profile';
-import { PAD } from '../ui/controls';
+import { InputController } from './Input';
+import { keysLabel, loadSettings, sanitizeSettings, saveSettings, type GameSettings } from './Settings';
+import {
+  createChampionship, currentRoundMap, driverKey, isFinished, loadChampionship, recordRound,
+  saveChampionship, type ChampionshipState,
+} from '../game/Championship';
+import { downloadGhost, readGhostFile, saveRivalGhost } from '../game/Ghost';
+import { TimeTrial } from '../game/TimeTrial';
+import { photoFinish, ReplayPlayer, ReplayRecorder } from '../game/Replay';
+import { canInstall, INSTALLABLE_EVENT, promptInstall } from '../pwa';
 
 const AI_BASE = 100;
+/** Player 2's car in split screen. */
+const P2_ID = 50;
+/** Car id of a guest who joined only to watch. */
+const SPECTATOR_ID = -1;
+/** How long a dropped guest's car is kept for them to reconnect to. */
+const RECONNECT_GRACE_MS = 120_000;
 
 type Role = 'solo' | 'host' | 'guest';
+type Mode = 'race' | 'timetrial';
 
 /** Top-level controller: input, simulation authority, networking and UI. */
 export class Game {
-  private canvas: HTMLCanvasElement;
   private renderer: GameRenderer;
   private ui: UI;
   private store = new MapStore();
+  private settings: GameSettings = loadSettings();
+  private input: InputController;
 
   private map: MapDefinition = BUILTIN_MAPS[0];
   private track: TrackModel;
   private race: RaceManager | null = null;
   private p2p: P2P | null = null;
   private role: Role = 'solo';
-  /** Name, paint and body, remembered in local storage between visits. */
+  private mode: Mode = 'race';
+  /** Two local drivers share the screen (solo only). */
+  private split = false;
+  /** Name, paint, body and setup, remembered in local storage between visits. */
   private profile: PlayerProfile = loadProfile();
   private localId = 0;
   private snapshot: RaceSnapshot | null = null;
@@ -44,18 +68,7 @@ export class Game {
   /** Guest-side prediction of the local car: same physics, live input,
    * eased toward the host's authoritative snapshots every arrival. */
   private predictor = new OwnCarPredictor();
-
-  private keys = new Set<string>();
-  /** Polled once per frame: right trigger = throttle, A/RB = lane change. */
-  private gamepad = { throttle: 0, brake: false, lane: false, horn: false, connected: false };
-  private gamepadPrev = new Set<number>();
-  private pointerDown = false;
-  private rightDown = false;
-  private panning = false;
-  private lastPointer = { x: 0, y: 0 };
-  private touchPoints = new Map<number, { x: number; y: number }>();
-  private gesture: { dist: number; mx: number; my: number } | null = null;
-  private cameraMode: CameraMode = 'follow';
+  private cameraModes: CameraMode[] = ['follow', 'follow'];
   /** The map being test-driven from the editor, if any — gives the HUD its
    * "back to the editor" button so a test lap is never a one-way trip. */
   private testMap: MapDefinition | null = null;
@@ -65,17 +78,34 @@ export class Game {
   private lastFrame = 0;
   private lastBroadcast = 0;
   private lastInputSend = 0;
+  private lastPing = 0;
   private seq = 0;
   private nextCarId = 1;
 
   private peerCars = new Map<number, number>();
   /** Each connected guest's racer profile (name, paint, body), by peer id. */
   private peerProfiles = new Map<number, PlayerProfile>();
+  /** Guests who joined to watch, by peer id (name). */
+  private spectators = new Map<number, string>();
+  /** Reconnect tokens: the token of each connected guest, by peer id … */
+  private peerTokens = new Map<number, string>();
+  /** … and the car a dropped guest may reclaim, by token. */
+  private parkedCars = new Map<string, { carId: number; until: number }>();
+  /** Host: round-trip time to each remote car's driver. */
+  private pings = new Map<number, number>();
+  /** Host: guests (peer ids) voting for a rematch on the results screen. */
+  private rematchVotes = new Set<number>();
+  private rematchTimer: number | undefined;
   /** The host's racer name, learned from the welcome message on guests. */
   private hostName = '';
   /** Guests: the welcome message has assigned our car id. Until then
    * localId is a meaningless 0 and nothing may be predicted or replaced. */
   private carIdAssigned = false;
+  /** Guest: join (or joined) only to watch. */
+  private spectatorJoin = false;
+  private spectator = false;
+  /** Guest: reconnecting after the host link dropped. */
+  private reconnecting = false;
   private remoteInputs = new Map<number, CarInput>();
   private aiDrivers = new Map<number, AIDriver>();
   private aiCount = 2;
@@ -88,48 +118,97 @@ export class Game {
   private lastEventId = 0;
   private wasSafetyActive = false;
 
+  private championship: ChampionshipState | null = loadChampionship();
+  /** The race now running is a championship round, to be scored when it ends. */
+  private championshipLive = false;
+  /** The round just scored, for the results screen. */
+  private championshipScored = false;
+  private timeTrial = new TimeTrial();
+  private replayRecorder = new ReplayRecorder();
+  private replayClock = 0;
+  private replay: ReplayPlayer | null = null;
+  private replayFocus = 0;
+
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
-    this.canvas = canvas;
     this.renderer = new GameRenderer(canvas);
     this.ui = new UI(uiRoot, (action, payload) => this.handleAction(action, payload));
+    this.input = new InputController({
+      canvas,
+      screen: () => ({ throttle: this.ui.throttleValue, lane: this.ui.laneChangeHeld, horn: this.ui.hornHeld }),
+      blocked: () => this.menuOpen || this.ui.hasOverlay || this.ui.editorOpen || !!this.replay,
+      unlockAudio: () => this.sound.unlock(),
+      zoomBy: (d) => this.renderer.camera.zoomBy(d),
+      zoomByScale: (s) => this.renderer.camera.zoomByScale(s),
+      panBy: (dx, dy) => this.renderer.camera.panBy(dx, dy),
+      action: (name, player) => {
+        if (name === 'camera') this.toggleCamera(player);
+        else if (name === 'menu') this.handleAction('open-menu');
+        else if (name === 'ready') this.handleAction('ready');
+        else if (name === 'zoom-in') this.renderer.camera.zoomByScale(1.25);
+        else this.renderer.camera.zoomByScale(0.8);
+      },
+    }, () => this.settings);
     this.track = new TrackModel(this.map);
     this.renderer.loadTrack(this.track);
+    this.applySettings();
     this.createAuthority();
-    this.bindInput();
     window.addEventListener('resize', () => this.renderer.resize());
     // Closing the tab tears the data channels down cleanly, so the others
     // see the driver leave at once instead of after a long ICE timeout,
     // and a host's room code is released on the PeerJS server.
     window.addEventListener('pagehide', () => this.p2p?.close());
+    window.addEventListener(INSTALLABLE_EVENT, () => this.refreshMenu());
     this.ui.showMenu(this.menuData());
     // Opening a shared link joins the race by itself: a `#room=` link
     // connects straight through the PeerJS room; a manual `#sca=` invite
-    // opens the guest panel with the reply generated automatically.
+    // opens the guest panel with the reply generated automatically; a
+    // `#track=` link adds the circuit to the library and selects it.
     const linkedRoom = roomCodeFromLocation();
     const linkedInvite = linkedRoom ? null : inviteCodeFromLocation();
+    const linkedTrack = trackPayloadFromLocation();
     if (linkedRoom) this.setupNetwork('guest', { room: linkedRoom });
     else if (linkedInvite) this.setupNetwork('guest', { invite: linkedInvite });
+    else if (linkedTrack) void this.openTrackLink(linkedTrack);
+    else if (!this.settings.tutorialDone) showTutorial(this.ui.modalApi, this.settings.keys);
     if (import.meta.env.DEV) (window as any).__game = this;
     requestAnimationFrame(this.frame);
   }
 
   // ---------- Setup ----------
 
+  private applySettings(): void {
+    this.sound.setLevels(this.settings.sound);
+    this.renderer.setQuality(this.settings.graphics);
+    this.applyRaceLength();
+  }
+
+  private applyRaceLength(): void {
+    const length = RACE_LENGTH_OPTIONS.find((o) => o.id === this.settings.raceLength) ?? RACE_LENGTH_OPTIONS[2];
+    if (this.race) this.race.raceLength = { ...length.length };
+  }
+
   private createAuthority(): void {
     this.race = new RaceManager(this.track);
     this.race.setSafetyCarEnabled(this.safetyCarEnabled);
-    this.race.addCar(0, this.profile.name, this.profile.colorIndex, false, this.profile.design);
+    this.race.timeTrial = this.mode === 'timetrial';
+    this.applyRaceLength();
+    // Each robot reacts to lights out at its own difficulty's pace.
+    this.race.robotReaction = (id) => this.aiDrivers.get(id)?.launchDelay();
+    this.race.addCar(0, this.profile.name, this.profile.colorIndex, false, this.profile.design, this.profile.setup);
+    if (this.split && this.role === 'solo' && this.mode === 'race') {
+      this.race.addCar(P2_ID, 'Player 2', (this.profile.colorIndex + 3) % CAR_COLORS.length, false, undefined, DEFAULT_SETUP);
+    }
     for (const [peerId, carId] of this.peerCars) {
       const peer = this.peerProfiles.get(peerId);
       this.race.addCar(
         carId, peer?.name ?? `Player ${carId}`, peer?.colorIndex ?? carId % CAR_COLORS.length,
-        false, peer?.design,
+        false, peer?.design, peer?.setup,
       );
     }
-    this.nextCarId = Math.max(0, ...this.peerCars.values()) + 1;
+    this.nextCarId = Math.max(0, ...this.peerCars.values(), ...[...this.parkedCars.values()].map((p) => p.carId)) + 1;
 
     this.aiDrivers.clear();
-    if (this.role !== 'guest') {
+    if (this.role !== 'guest' && this.mode === 'race') {
       for (let i = 0; i < this.aiCount; i++) {
         const id = AI_BASE + i;
         this.race.addCar(id, `AI ${i + 1}`, id % CAR_COLORS.length, true);
@@ -151,11 +230,23 @@ export class Game {
     this.netBuffer.clear();
     this.predictor.clear();
     this.resultShown = false;
+    this.timeTrial.load(map.id, map.name);
+    this.replayRecorder.clear();
     if (this.role !== 'guest' && this.p2p) this.p2p.send(null, { type: 'map', map });
   }
 
+  /** Switch between racing and time trial; rebuilds the grid when it changes. */
+  private setMode(mode: Mode): void {
+    if (this.mode === mode) return;
+    this.mode = mode;
+    if (this.role !== 'guest') this.loadMap(this.map);
+  }
+
   private peerNameList(): string[] {
-    return [...this.peerProfiles.values()].map((p) => p.name);
+    return [
+      ...[...this.peerProfiles.values()].map((p) => p.name),
+      ...[...this.spectators.values()].map((n) => `${n} (watching)`),
+    ];
   }
 
   private menuData(): MenuData {
@@ -166,8 +257,9 @@ export class Game {
       playerName: this.profile.name,
       colorIndex: this.profile.colorIndex,
       design: this.profile.design,
+      setup: this.profile.setup,
       role: this.role,
-      netStatus: this.role === 'host' ? 'Hosting' : this.role === 'guest' ? 'Connected' : 'Offline',
+      netStatus: this.role === 'host' ? 'Hosting' : this.role === 'guest' ? (this.spectator ? 'Watching' : 'Connected') : 'Offline',
       players: this.playersInfo(),
       isMultiplayer: this.role !== 'solo',
       aiCount: this.aiCount,
@@ -175,6 +267,13 @@ export class Game {
       soundEnabled: this.sound.enabled,
       safetyCarEnabled: this.safetyCarEnabled,
       testingCustom: !!this.testMap,
+      raceLength: this.settings.raceLength,
+      splitScreen: this.split,
+      canInstall: canInstall(),
+      canSaveTrack: this.role === 'guest' && !this.map.id.startsWith('builtin_') && !this.store.get(this.map.id),
+      championship: this.championship
+        ? { name: this.championship.name, round: this.championship.round, rounds: this.championship.rounds.length }
+        : null,
     };
   }
 
@@ -184,6 +283,9 @@ export class Game {
       name: this.profile.name, carId: this.localId, colorIndex: this.profile.colorIndex,
       isLocal: true, isHost: this.role === 'host',
     }];
+    if (this.split && this.role === 'solo') {
+      players.push({ name: 'Player 2', carId: P2_ID, colorIndex: (this.profile.colorIndex + 3) % CAR_COLORS.length, isLocal: true, isHost: false });
+    }
     if (this.role === 'guest') {
       // The guest knows the host by name; the rest of the grid arrives via
       // snapshots, which also carry everyone's paint.
@@ -212,6 +314,11 @@ export class Game {
     if (this.menuOpen) this.ui.showMenu(this.menuData());
   }
 
+  /** Ids of the cars driven on this screen. */
+  private localIds(): number[] {
+    return this.split && this.role === 'solo' && this.mode === 'race' ? [this.localId, P2_ID] : [this.localId];
+  }
+
   // ---------- Main loop ----------
 
   private frame = (now: number): void => {
@@ -219,8 +326,10 @@ export class Game {
     this.lastFrame = now;
     // The track editor covers the screen: a test drive parked behind it must
     // freeze, exactly like the menu does.
-    const active = !this.menuOpen && !this.ui.hasOverlay && !this.ui.editorOpen && !this.ui.isRotationLocked;
-    this.pollGamepad(active);
+    const active = !this.menuOpen && !this.ui.hasOverlay && !this.ui.editorOpen
+      && !this.ui.isRotationLocked && !this.replay;
+    this.input.poll(active);
+    this.renderer.setSplit(this.localIds().length > 1 && !this.replay);
     // A multiplayer room is a shared, live world: the host opening the menu
     // or the invite panel must not freeze everyone else's race (and a guest
     // can only join a running room if it keeps running). Only a solo game
@@ -231,20 +340,29 @@ export class Game {
       const inputs = this.collectInputs(dt, active);
       this.race.update(dt, inputs);
       for (const input of inputs.values()) input.pitToggle = false;
-      this.localInputOneShot.pitToggle = false;
       this.snapshot = this.race.snapshot();
-      // 33 ms snapshots (30 Hz) feed the guests' interpolation buffers with
-      // fine enough steps that the render delay can stay under ~100 ms.
-      if (this.p2p && now - this.lastBroadcast > 33) {
-        this.p2p.send(null, { type: 'state', snapshot: this.snapshot });
-        this.lastBroadcast = now;
+      if (this.p2p) {
+        for (const car of this.snapshot.cars) {
+          const ping = this.pings.get(car.id);
+          if (ping !== undefined) car.ping = ping;
+        }
+        // 33 ms snapshots (30 Hz) feed the guests' interpolation buffers with
+        // fine enough steps that the render delay can stay under ~100 ms.
+        if (now - this.lastBroadcast > 33) {
+          this.p2p.send(null, { type: 'state', snapshot: this.snapshot });
+          this.lastBroadcast = now;
+        }
+        if (now - this.lastPing > 2000) {
+          this.p2p.send(null, { type: 'ping', t: now });
+          this.lastPing = now;
+        }
       }
       this.playSessionSounds(this.snapshot);
     }
 
     // Guests always stream their input — a released, all-zero input while a
     // menu is open — so the host never keeps a stale throttle held down.
-    if (this.role === 'guest' && this.p2p && now - this.lastInputSend > 33) {
+    if (this.role === 'guest' && this.p2p && !this.spectator && now - this.lastInputSend > 33) {
       const input = active ? this.localInput() : emptyInput();
       this.p2p.sendToHost({
         type: 'input', seq: ++this.seq, throttle: input.throttle,
@@ -253,24 +371,30 @@ export class Game {
       this.lastInputSend = now;
     }
 
+    if (this.replay) {
+      this.renderReplay(dt);
+      requestAnimationFrame(this.frame);
+      return;
+    }
+
     const local = this.snapshot ? this.localCar(this.snapshot) : undefined;
     // The guest's own car is predicted locally from live input at full frame
     // rate, so it answers the controller immediately like the host player's
     // car instead of a delayed remote one. Every arrival reconciles it back
     // toward the host's authoritative state.
-    const ghost = active && this.role === 'guest' && this.carIdAssigned && this.snapshot
+    const predicted = active && this.role === 'guest' && this.carIdAssigned && !this.spectator && this.snapshot
       ? this.predictor.update(dt, this.localInput(), this.snapshot, this.track, now)
       : null;
-    const driven = ghost ?? local;
+    const driven = predicted ?? local;
     // A frozen frame (menu or editor open) must not leave the engine droning
     // at its last speed for as long as the overlay stays up.
-    if (!active) this.sound.update(0, 0, 0, false, 0);
+    if (!active || !driven) this.sound.update(0, 0, 0, false, 0);
     else this.sound.update(
-      driven?.speed ?? 0,
-      driven ? this.localInput().throttle : 0,
-      driven?.slide ?? 0,
+      driven.speed,
+      this.input.input(0).throttle,
+      driven.slide,
       this.snapshot?.safety.active ?? false,
-      driven?.gripLoad ?? 0,
+      driven.gripLoad,
     );
     this.updateHorns(active, driven);
 
@@ -290,82 +414,49 @@ export class Game {
         && this.snapshot.session.type === 'race'
         ? this.snapshot.session.startLights
         : 0;
-      if (view) {
-        // Everyone else glides between the host's snapshots; our own car
-        // is the locally predicted ghost.
-        const cars = ghost
-          ? view.cars.map((c) => (c.id === this.localId ? ghost : c))
-          : view.cars;
-        this.renderer.update(dt, cars, this.localId, this.cameraMode, view.safety, startLights);
-      } else {
-        this.renderer.update(dt, this.snapshot.cars, this.localId, this.cameraMode, this.snapshot.safety, startLights);
-      }
+      let cars = view
+        // Everyone else glides between the host's snapshots; our own car is
+        // the locally predicted one.
+        ? (predicted ? view.cars.map((c) => (c.id === this.localId ? predicted : c)) : view.cars)
+        : this.snapshot.cars;
+      const safety = view ? view.safety : this.snapshot.safety;
+      this.recordReplay(dt, cars);
+      if (this.mode === 'timetrial') cars = [...cars, ...this.timeTrial.visuals(this.snapshot.session.clock, this.track)];
+      this.renderer.update(dt, cars, this.focusIds(), this.cameraModes, safety, startLights);
     } else {
-      this.renderer.update(dt, [], this.localId, this.cameraMode);
+      this.renderer.update(dt, [], this.focusIds(), this.cameraModes);
     }
     this.renderer.render();
     requestAnimationFrame(this.frame);
   };
 
-  private localInputOneShot: CarInput = emptyInput();
+  /** Cars the cameras follow: the local drivers, or the leader for a spectator. */
+  private focusIds(): number[] {
+    if (this.spectator) {
+      const leader = this.snapshot?.cars.find((c) => c.position === 1);
+      return [leader?.id ?? 0];
+    }
+    return this.localIds();
+  }
 
   /** Every car's horn, heard from the local car: your own at full volume,
    * rivals fading with distance. */
   private updateHorns(active: boolean, listener: CarVisual | undefined): void {
     if (!active || !this.snapshot) { this.sound.horn(0); return; }
     const here = listener ? this.track.pointAt(listener.s, listener.lateral) : null;
-    let level = active && this.localInput().horn ? 1 : 0;
+    let level = active && this.input.input(0).horn ? 1 : 0;
     for (const car of this.snapshot.cars) {
       if (!car.horn || car.id === this.localId) continue;
       const at = car.deslotted ? car.world : this.track.pointAt(car.s, car.lateral);
       const distance = here ? Math.hypot(at.x - here.x, at.z - here.z) : Infinity;
-      level = Math.max(level, hornLevel(false, distance));
+      level = Math.max(level, hornLevel(car.id === P2_ID, distance));
     }
     this.sound.horn(level);
   }
 
-  /** Standard gamepad: RT/LT analog pedals, A or RB lane change (also the box), Y camera. */
-  private pollGamepad(active: boolean): void {
-    const pads = typeof navigator !== 'undefined' && navigator.getGamepads
-      ? navigator.getGamepads() : null;
-    const pad = pads ? Array.from(pads).find((p) => p && p.connected) : undefined;
-    if (!pad) {
-      this.gamepad.throttle = 0;
-      this.gamepad.brake = false;
-      this.gamepad.lane = false;
-      this.gamepad.horn = false;
-      this.gamepad.connected = false;
-      this.gamepadPrev.clear();
-      return;
-    }
-    const button = (i: number) => pad.buttons[i];
-    const value = (i: number) => button(i)?.value ?? 0;
-    const pressed = (i: number) => !!button(i)?.pressed;
-    this.gamepad = {
-      throttle: clamp(Math.max(value(PAD.RT), -pad.axes[1] > 0.15 ? -pad.axes[1] : 0), 0, 1),
-      brake: value(PAD.LT) > 0.15,
-      lane: pressed(PAD.A) || pressed(PAD.RB),
-      horn: pressed(PAD.X),
-      connected: true,
-    };
-    if (active) {
-      if (pressed(PAD.Y) && !this.gamepadPrev.has(PAD.Y)) this.toggleCamera();
-      if (pressed(PAD.START) && !this.gamepadPrev.has(PAD.START)) this.openMenu();
-    }
-    this.gamepadPrev = new Set<number>();
-    for (let i = 0; i < pad.buttons.length; i++) if (pressed(i)) this.gamepadPrev.add(i);
-  }
-
+  /** Player 1's controls, also mirrored on the on-screen driver widgets. */
   private localInput(): CarInput {
-    const input = this.localInputOneShot;
-    const keyboardThrottle = this.keys.has('w') || this.keys.has('arrowup') ? 1 : 0;
-    input.throttle = Math.max(
-      this.pointerDown ? 1 : 0, keyboardThrottle, this.ui.throttleValue, this.gamepad.throttle,
-    );
-    input.brake = this.rightDown || this.keys.has('s') || this.keys.has('arrowdown') || this.gamepad.brake;
-    input.laneChangeHeld = this.ui.laneChangeHeld || this.keys.has(' ')
-      || this.keys.has('f') || this.gamepad.lane;
-    input.horn = this.ui.hornHeld || this.keys.has('h') || this.gamepad.horn;
+    const input = this.input.input(0);
     this.ui.setDriverFeedback(input.throttle, input.laneChangeHeld, input.brake, input.horn);
     return input;
   }
@@ -374,6 +465,7 @@ export class Game {
     const inputs = new Map<number, CarInput>();
     // The host's own car coasts while its driver is in a menu.
     inputs.set(0, localActive ? this.localInput() : emptyInput());
+    if (this.localIds().includes(P2_ID)) inputs.set(P2_ID, localActive ? this.input.input(1) : emptyInput());
     for (const [id, input] of this.remoteInputs) inputs.set(id, input);
     if (this.race) {
       for (const [id, driver] of this.aiDrivers) {
@@ -445,6 +537,15 @@ export class Game {
     if (snap.session.phase === 'countdown' && this.ui.hasOverlay && !this.menuOpen) {
       this.ui.closeModal();
     }
+    // A finished championship race is scored at once, even with the menu up.
+    if (snap.session.phase === 'finished' && snap.session.type === 'race'
+      && this.championshipLive && this.championship && this.role !== 'guest') {
+      const robots = new Set(snap.session.results.filter((r) => r.carId >= AI_BASE).map((r) => r.carId));
+      this.championship = recordRound(this.championship, snap.session.results, robots);
+      saveChampionship(this.championship);
+      this.championshipLive = false;
+      this.championshipScored = true;
+    }
     if (snap.session.phase === 'finished' && !this.resultShown && !this.menuOpen) {
       this.resultShown = true;
       const wk = snap.weekend;
@@ -458,10 +559,32 @@ export class Game {
             autoIn: wk.autoIn,
           }
           : undefined,
+        this.resultsExtra(snap),
       );
     } else if (snap.session.phase !== 'finished') {
       this.resultShown = false;
     }
+  }
+
+  /** Replay, championship and rematch additions to the results screen. */
+  private resultsExtra(snap: RaceSnapshot): ResultsExtra {
+    const extra: ResultsExtra = { buttons: [] };
+    if (this.replayRecorder.length > 30) {
+      const photo = photoFinish(this.replayRecorder.take());
+      extra.buttons!.push({ action: 'replay', label: photo ? `Photo finish! (${photo.gap.toFixed(3)} s)` : 'Watch replay' });
+    }
+    if (snap.session.type === 'race' && this.championshipScored && this.championship) {
+      const me = driverKey({ name: this.profile.name, carId: this.localId }, false);
+      const done = isFinished(this.championship);
+      extra.html = `<h3 style="margin-top:14px">${done ? 'Final standings' : 'Championship standings'} — ${this.championship.name}</h3>${championshipTableHtml(this.championship, me)}`;
+      extra.hideNext = true;
+      if (!done) extra.buttons!.unshift({ action: 'champ-start', label: `Next round (${this.championship.round + 1}/${this.championship.rounds.length})`, primary: true });
+    }
+    if (this.role === 'guest' && snap.session.type === 'race') {
+      extra.hideNext = true;
+      if (!this.spectator) extra.buttons!.push({ action: 'rematch', label: 'Vote for a rematch', primary: true });
+    }
+    return extra;
   }
 
   private updateHUD(snap: RaceSnapshot): void {
@@ -479,11 +602,29 @@ export class Game {
       }
       if (nextLaneChange && nextLaneChange.distance > 140) nextLaneChange = null;
     }
+    const mine = this.localIds();
     const standings = [...snap.cars].sort((a, b) => a.position - b.position).map((c) => ({
       id: c.id, name: c.name, colorIndex: c.colorIndex,
       position: c.position, lap: c.lap, bestLap: c.bestLap, lastLap: c.lastLap,
-      prefix: c.id === this.localId ? 'me' : 'other',
+      prefix: mine.includes(c.id) ? 'me' : 'other',
+      ping: c.ping,
     }));
+    // Time trial: the live gap to the ghost, and a fresh ghost when a lap beats it.
+    let timeTrial: { delta: number | null; vs: string } | null = null;
+    if (this.mode === 'timetrial' && local && this.role === 'solo') {
+      if (snap.session.phase === 'running') {
+        const best = this.timeTrial.update(snap.session.clock, local, this.track, this.profile);
+        if (best) {
+          this.ui.toast(`New best lap ${best.lapTime.toFixed(3)} s — saved as your ghost`, 'good');
+          this.sound.play('finish');
+        }
+      }
+      const target = this.timeTrial.target;
+      timeTrial = {
+        delta: this.timeTrial.delta(snap.session.clock, local, this.track),
+        vs: target ? target.label : 'no ghost yet — set a lap',
+      };
+    }
     const wk = snap.weekend;
     this.ui.updateHUD({
       mapName: this.map.name,
@@ -492,7 +633,7 @@ export class Game {
       safety: snap.safety,
       speed: local?.speed ?? 0,
       maxSpeed: PHYSICS.maxSpeed,
-      gamepadConnected: this.gamepad.connected,
+      gamepadConnected: this.input.gamepadConnected(0),
       cornerLimit,
       lap: local?.lap ?? 0,
       totalLaps: snap.session.totalLaps,
@@ -510,19 +651,21 @@ export class Game {
       localName: this.profile.name,
       isHost: this.role === 'host',
       role: this.role,
-      // No car of ours in a running race: we were benched at the grid.
-      spectating: !local && (this.role !== 'guest' || this.carIdAssigned)
-        && snap.session.type === 'race' && snap.session.phase !== 'idle' && snap.cars.length > 0,
+      // No car of ours in a running race: we were benched at the grid, or
+      // we only came to watch.
+      spectating: this.spectator || (!local && (this.role !== 'guest' || this.carIdAssigned)
+        && snap.session.type === 'race' && snap.session.phase !== 'idle' && snap.cars.length > 0),
       soundEnabled: this.sound.enabled,
       netStatus: this.role === 'host'
-        ? `Host · ${this.peerCars.size} rival(s)`
-        : this.role === 'guest' ? 'Connected' : 'Solo',
-      cameraMode: this.cameraMode,
+        ? `Host · ${this.peerCars.size} rival(s)${this.spectators.size ? ` · ${this.spectators.size} watching` : ''}`
+        : this.role === 'guest' ? (this.reconnecting ? 'Reconnecting…' : this.spectator ? 'Watching' : 'Connected') : this.split ? 'Split screen' : 'Solo',
+      cameraMode: this.cameraModes[0],
       testingCustom: !!this.testMap,
       nextLaneChange,
       jumpStart: local?.jumpStart ?? false,
       events: snap.events,
       standings,
+      timeTrial,
       weekend: {
         active: wk.active,
         stage: wk.stage,
@@ -536,119 +679,23 @@ export class Game {
           : null,
       },
     });
+    const p2 = mine.includes(P2_ID) && !this.menuOpen ? snap.cars.find((c) => c.id === P2_ID) : undefined;
+    if (p2) {
+      const mode = this.cameraModes[1];
+      this.ui.p2Hud.update({
+        name: p2.name, speed: p2.speed, lap: p2.lap, totalLaps: snap.session.totalLaps,
+        position: p2.position, carCount: snap.cars.length, bestLap: p2.bestLap, fuel: p2.fuel,
+        wear: p2.wear, deslotted: p2.deslotted, pitRequest: p2.pitRequest, inPit: p2.inPit,
+        cameraLabel: mode === 'driver' ? 'Cockpit' : mode === 'follow' ? 'Follow' : 'Overview',
+      });
+    } else {
+      this.ui.p2Hud.hide();
+    }
   }
 
-  // ---------- Input ----------
-
-  private bindInput(): void {
-    const canvas = this.canvas;
-    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-    canvas.addEventListener('wheel', (e) => {
-      e.preventDefault();
-      this.renderer.camera.zoomBy(e.deltaY);
-    }, { passive: false });
-
-    canvas.addEventListener('pointerdown', (e) => {
-      this.sound.unlock();
-      if (this.ui.hasOverlay || this.menuOpen) return;
-      try { canvas.setPointerCapture(e.pointerId); } catch { /* synthetic pointer events */ }
-      if (e.button === 1) {
-        this.panning = true;
-        this.lastPointer = { x: e.clientX, y: e.clientY };
-        e.preventDefault();
-        return;
-      }
-      if (e.button === 2) { this.rightDown = true; return; }
-      if (e.button !== 0) return;
-
-      // Touch: one finger can still recover a deslotted car, but throttle comes
-      // from the on-screen pedal. Two fingers control the overview camera.
-      const touch = e.pointerType === 'touch';
-      if (touch) {
-        this.touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (this.touchPoints.size >= 2) {
-          this.pointerDown = false;
-          this.panning = false;
-          this.gesture = this.gestureState();
-          e.preventDefault();
-          return;
-        }
-      }
-      if (!touch) this.pointerDown = true;
-    });
-
-    canvas.addEventListener('pointermove', (e) => {
-      if (e.pointerType === 'touch' && this.touchPoints.has(e.pointerId)) {
-        this.touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (this.gesture && this.touchPoints.size >= 2) {
-          const next = this.gestureState();
-          // Spreading fingers zooms in; use the distance ratio so the result
-          // does not depend on how many pointermove events the phone emits.
-          if (next.dist > 0 && this.gesture.dist > 0) {
-            this.renderer.camera.zoomByScale(next.dist / this.gesture.dist);
-          }
-          this.renderer.camera.panBy(next.mx - this.gesture.mx, next.my - this.gesture.my);
-          this.gesture = next;
-          e.preventDefault();
-          return;
-        }
-      }
-      if (this.panning) {
-        this.renderer.camera.panBy(e.clientX - this.lastPointer.x, e.clientY - this.lastPointer.y);
-        this.lastPointer = { x: e.clientX, y: e.clientY };
-      }
-    });
-
-    const release = (e: PointerEvent) => {
-      if (e.pointerType === 'touch') {
-        this.touchPoints.delete(e.pointerId);
-        if (this.touchPoints.size < 2) this.gesture = null;
-      }
-      if (e.button === 1) this.panning = false;
-      if (e.button === 2) this.rightDown = false;
-      else this.pointerDown = false;
-    };
-    canvas.addEventListener('pointerup', release);
-    canvas.addEventListener('pointercancel', release);
-    window.addEventListener('blur', () => {
-      this.pointerDown = false;
-      this.rightDown = false;
-      this.touchPoints.clear();
-      this.gesture = null;
-      this.keys.clear();
-    });
-
-    window.addEventListener('keydown', (e) => {
-      // Typing in the name / editor fields must not drive the car or camera.
-      const target = e.target as HTMLElement | null;
-      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
-      this.sound.unlock();
-      const key = e.key.toLowerCase();
-      if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', ' '].includes(key)) e.preventDefault();
-      this.keys.add(key);
-      if (this.ui.hasOverlay || this.menuOpen) return;
-      if (key === 'c') this.toggleCamera();
-      // R readies up during a weekend practice or grid stage.
-      if (key === 'r') this.handleAction('ready');
-      if (key === 'escape') this.handleAction('open-menu');
-      if (key === '+' || key === '=') this.renderer.camera.zoomByScale(1.25);
-      if (key === '-' || key === '_') this.renderer.camera.zoomByScale(0.8);
-    });
-    window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
-  }
-
-  private gestureState(): { dist: number; mx: number; my: number } {
-    const pts = [...this.touchPoints.values()].slice(0, 2);
-    if (pts.length < 2) return { dist: 0, mx: 0, my: 0 };
-    return {
-      dist: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y),
-      mx: (pts[0].x + pts[1].x) / 2,
-      my: (pts[0].y + pts[1].y) / 2,
-    };
-  }
-
-  private toggleCamera(): void {
-    this.cameraMode = this.renderer.camera.toggle();
+  private toggleCamera(player = 0): void {
+    const camera = this.renderer.cameras[player] ?? this.renderer.camera;
+    this.cameraModes[player] = camera.toggle();
   }
 
   private remoteInput(carId: number): CarInput {
@@ -660,28 +707,136 @@ export class Game {
     return input;
   }
 
+  // ---------- Instant replay ----------
+
+  /** Keep the last seconds of a live session for the instant replay. */
+  private recordReplay(dt: number, cars: CarVisual[]): void {
+    const phase = this.snapshot?.session.phase;
+    if (phase === 'countdown') {
+      this.replayRecorder.clear();
+      this.replayClock = 0;
+      return;
+    }
+    if (phase !== 'running' && phase !== 'finished') return;
+    this.replayClock += dt;
+    this.replayRecorder.record(this.replayClock, cars, this.snapshot?.safety);
+  }
+
+  private startReplay(): void {
+    const frames = this.replayRecorder.take();
+    if (frames.length < 10) { this.ui.toast('Nothing recorded yet', 'warn'); return; }
+    const photo = photoFinish(frames);
+    const player = new ReplayPlayer(frames);
+    if (photo) {
+      // Photo finish: slow motion from just before the line.
+      player.seek(photo.t - 2.5);
+      player.speed = 0.25;
+      this.replayFocus = photo.first;
+    } else {
+      player.seek(player.end - 15);
+      this.replayFocus = this.localIds()[0] >= 0 ? this.localId : frames[0].cars[0]?.id ?? 0;
+    }
+    this.replay = player;
+    this.renderer.setSplit(false);
+    this.ui.closeModal();
+    this.ui.setHudVisible(false);
+    this.ui.p2Hud.hide();
+    this.ui.replayBar.show(photo ? `PHOTO FINISH · ${photo.gap.toFixed(3)} s` : 'REPLAY');
+  }
+
+  private renderReplay(dt: number): void {
+    const player = this.replay!;
+    player.advance(dt);
+    const view = player.sample(this.track);
+    this.sound.update(0, 0, 0, false, 0);
+    this.sound.horn(0);
+    this.renderer.update(dt, view.cars, this.replayFocus, this.cameraModes[0], view.safety);
+    this.renderer.render();
+    this.ui.replayBar.update(player.time, player.start, player.end, player.paused, player.speed);
+  }
+
+  private stopReplay(): void {
+    if (!this.replay) return;
+    this.replay = null;
+    this.ui.replayBar.hide();
+    this.ui.setHudVisible(true);
+    // Bring the results back.
+    this.resultShown = false;
+  }
+
   // ---------- Network ----------
 
   private setupNetwork(role: 'host' | 'guest', prefill: { invite?: string; room?: string } = {}): void {
     this.p2p?.close();
     this.role = role;
+    this.mode = 'race';
+    this.split = false;
+    this.input.split = false;
     this.peerCars.clear();
     this.peerProfiles.clear();
+    this.spectators.clear();
+    this.peerTokens.clear();
+    this.parkedCars.clear();
+    this.pings.clear();
+    this.rematchVotes.clear();
     this.hostName = '';
     this.carIdAssigned = false;
+    this.spectator = false;
+    this.reconnecting = false;
     this.remoteInputs.clear();
     this.localId = 0;
     this.p2p = new P2P({
-      onMessage: (_peer, msg) => this.onNetMessage(_peer, msg),
+      onMessage: (peer, msg) => this.onNetMessage(peer, msg),
       onConnected: (peer) => this.onPeerConnected(peer),
       onDisconnected: (peer) => this.onPeerDisconnected(peer),
       onLog: (text) => this.ui.setNetLog(text),
+      onHostLost: () => { void this.reconnectToHost(); },
     });
     this.p2p.role = role;
     this.menuOpen = false;
     this.ui.hideMenu();
     this.loadMap(this.map);
     this.ui.showNetwork(role, this.peerNameList(), P2P.useStun, prefill);
+  }
+
+  /** A guest's identity for reconnecting: kept per browser tab. */
+  private netToken(): string {
+    const KEY = 'slotcar.netToken';
+    try {
+      let token = sessionStorage.getItem(KEY);
+      if (!token) {
+        token = Math.random().toString(36).slice(2) + Date.now().toString(36);
+        sessionStorage.setItem(KEY, token);
+      }
+      return token;
+    } catch {
+      return 'tab-' + Math.random().toString(36).slice(2);
+    }
+  }
+
+  /** Guest: the host link dropped — try the room again a few times. */
+  private async reconnectToHost(): Promise<void> {
+    const p2p = this.p2p;
+    const code = p2p?.joinedRoom;
+    if (!p2p || this.role !== 'guest' || this.reconnecting) return;
+    if (!code) {
+      this.ui.toast('Lost the connection to the host. Ask for a new invite link.', 'warn');
+      return;
+    }
+    this.reconnecting = true;
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      await new Promise((r) => window.setTimeout(r, 1500 + attempt * 1000));
+      if (this.p2p !== p2p || this.role !== 'guest') return;
+      this.ui.toast(`Reconnecting to room ${code}… (try ${attempt}/5)`, 'info');
+      try {
+        await p2p.joinRoom(code);
+        this.reconnecting = false;
+        this.ui.toast('Reconnected', 'good');
+        return;
+      } catch { /* next attempt */ }
+    }
+    this.reconnecting = false;
+    this.ui.toast('Could not reconnect — the host may have left.', 'warn');
   }
 
   private onPeerConnected(peerId: number): void {
@@ -692,60 +847,110 @@ export class Game {
     } else if (peerId === -1 && this.p2p) {
       this.p2p.sendToHost({
         type: 'hello', name: this.profile.name,
-        colorIndex: this.profile.colorIndex, design: this.profile.design,
+        colorIndex: this.profile.colorIndex, design: this.profile.design, setup: this.profile.setup,
+        token: this.netToken(), spectator: this.spectatorJoin,
       });
-      this.ui.setNetLog('Connected to host — waiting for your car assignment.');
+      this.ui.setNetLog(this.spectatorJoin ? 'Connected to host — joining as a spectator.' : 'Connected to host — waiting for your car assignment.');
     }
   }
 
   private onPeerDisconnected(peerId: number): void {
+    const watcher = this.spectators.get(peerId);
+    if (watcher !== undefined) {
+      this.spectators.delete(peerId);
+      this.ui.setNetPeers(this.peerNameList());
+      this.ui.toast(`${watcher} stopped watching`);
+      return;
+    }
     const carId = this.peerCars.get(peerId);
     const name = this.peerProfiles.get(peerId)?.name ?? `Player ${peerId}`;
+    const token = this.peerTokens.get(peerId);
     this.peerCars.delete(peerId);
     this.peerProfiles.delete(peerId);
+    this.peerTokens.delete(peerId);
+    this.rematchVotes.delete(peerId);
     if (carId !== undefined) {
       this.remoteInputs.delete(carId);
+      this.pings.delete(carId);
       // Their car stays on the grid but no longer counts as a waiting human,
-      // otherwise the weekend's READY gate could never complete.
+      // otherwise the weekend's READY gate could never complete. They can
+      // reclaim it by reconnecting from the same tab for a while.
       const car = this.race?.getCar(carId);
       if (car) car.robot = true;
+      if (token) this.parkedCars.set(token, { carId, until: Date.now() + RECONNECT_GRACE_MS });
     }
     this.ui.setNetPeers(this.peerNameList());
-    this.ui.toast(`${name} left`, 'warn');
+    this.ui.toast(`${name} left${token && carId !== undefined ? ' — their car waits two minutes for them to reconnect' : ''}`, 'warn');
     this.ui.updateMenuPlayers(this.menuData());
+  }
+
+  /** Host: a returning guest's car, if their token still holds one. */
+  private reclaimCar(token: string | undefined, peerId: number): number | undefined {
+    if (!token) return undefined;
+    // Still connected under an old peer id (the drop has not been noticed yet).
+    for (const [oldPeer, t] of this.peerTokens) {
+      if (t !== token || oldPeer === peerId) continue;
+      const carId = this.peerCars.get(oldPeer);
+      this.peerCars.delete(oldPeer);
+      this.peerProfiles.delete(oldPeer);
+      this.peerTokens.delete(oldPeer);
+      if (carId !== undefined && this.race?.getCar(carId)) return carId;
+    }
+    const parked = this.parkedCars.get(token);
+    this.parkedCars.delete(token);
+    if (parked && parked.until > Date.now() && this.race?.getCar(parked.carId)) return parked.carId;
+    return undefined;
   }
 
   private onNetMessage(peerId: number, msg: NetMessage): void {
     switch (msg.type) {
       case 'hello': {
-        if (this.role !== 'host' || !this.p2p || this.peerCars.has(peerId)) return;
-        const carId = this.nextCarId++;
+        if (this.role !== 'host' || !this.p2p || this.peerCars.has(peerId) || this.spectators.has(peerId)) return;
+        if (msg.spectator) {
+          const name = cleanName(msg.name) || 'Spectator';
+          this.spectators.set(peerId, name);
+          this.p2p.send(peerId, { type: 'map', map: this.map });
+          this.p2p.send(peerId, { type: 'welcome', carId: SPECTATOR_ID, hostName: this.profile.name, spectator: true });
+          this.ui.setNetPeers(this.peerNameList());
+          this.ui.toast(`${name} is watching`, 'good');
+          return;
+        }
+        const reclaimed = this.reclaimCar(msg.token, peerId);
+        const carId = reclaimed ?? this.nextCarId++;
         // Older clients send only a name; their paint follows the car number.
         const profile = sanitizeProfile({
           name: msg.name,
           colorIndex: msg.colorIndex ?? carId % CAR_COLORS.length,
           design: msg.design,
+          setup: msg.setup,
         });
         this.peerCars.set(peerId, carId);
         this.peerProfiles.set(peerId, profile);
+        if (msg.token) this.peerTokens.set(peerId, msg.token);
         // A guest can arrive at any time: between sessions they take the next
         // grid slot, mid-session they roll out of their pit box.
         const live = this.race?.session.phase === 'running';
-        this.race?.addCar(carId, profile.name, profile.colorIndex, false, profile.design);
+        if (reclaimed !== undefined) {
+          const car = this.race?.getCar(carId);
+          if (car) car.robot = false;
+        } else {
+          this.race?.addCar(carId, profile.name, profile.colorIndex, false, profile.design, profile.setup);
+        }
         // Map first, then the welcome: loading the map resets the guest's
         // view, and the car id must survive that.
         this.p2p.send(peerId, { type: 'map', map: this.map });
-        this.p2p.send(peerId, { type: 'welcome', carId, hostName: this.profile.name });
+        this.p2p.send(peerId, { type: 'welcome', carId, hostName: this.profile.name, rejoined: reclaimed !== undefined });
         this.ui.setNetPeers(this.peerNameList());
         this.ui.toast(
-          live ? `${profile.name} joined mid-session — out of the pit lane` : `${profile.name} joined as car ${carId + 1}`,
+          reclaimed !== undefined ? `${profile.name} reconnected — back in their car`
+            : live ? `${profile.name} joined mid-session — out of the pit lane` : `${profile.name} joined as car ${carId + 1}`,
           'good',
         );
         this.ui.updateMenuPlayers(this.menuData());
         break;
       }
       case 'profile': {
-        // A guest changed name / paint / body in their menu.
+        // A guest changed name / paint / body / setup in their menu.
         const carId = this.peerCars.get(peerId);
         if (carId === undefined) return;
         const profile = sanitizeProfile(msg);
@@ -755,6 +960,7 @@ export class Game {
           car.name = profile.name;
           car.colorIndex = profile.colorIndex;
           car.design = profile.design;
+          car.setup = profile.setup;
         }
         this.ui.setNetPeers(this.peerNameList());
         this.ui.updateMenuPlayers(this.menuData());
@@ -765,7 +971,9 @@ export class Game {
           this.localId = msg.carId;
           this.hostName = msg.hostName;
           this.carIdAssigned = true;
-          this.ui.setNetLog(`You are racing as car ${msg.carId + 1}.`);
+          this.spectator = !!msg.spectator;
+          this.ui.setNetLog(msg.spectator ? 'You are watching the race.'
+            : msg.rejoined ? `Reconnected — back in car ${msg.carId + 1}.` : `You are racing as car ${msg.carId + 1}.`);
           this.ui.updateMenuPlayers(this.menuData());
         }
         break;
@@ -778,11 +986,12 @@ export class Game {
           this.snapshot = msg.snapshot;
           this.netBuffer.push(msg.snapshot, at);
           // The newest visual for our own car also steers its prediction.
-          if (this.carIdAssigned) {
+          if (this.carIdAssigned && !this.spectator) {
             const own = msg.snapshot.cars.find((c) => c.id === this.localId);
             if (own) this.predictor.reconcile(own, this.track, at);
           }
-          if (msg.snapshot.session.phase !== 'idle' && this.ui.hasOverlay) this.ui.closeModal();
+          if (msg.snapshot.session.phase !== 'idle' && msg.snapshot.session.phase !== 'finished'
+            && this.ui.hasOverlay && !this.menuOpen) this.ui.closeModal();
         }
         break;
       case 'input': {
@@ -803,7 +1012,37 @@ export class Game {
         this.closeOverlayForLaunch();
         break;
       }
+      case 'ping':
+        if (this.role === 'guest') this.p2p?.sendToHost({ type: 'pong', t: msg.t });
+        break;
+      case 'pong': {
+        const carId = this.peerCars.get(peerId);
+        if (carId !== undefined) this.pings.set(carId, Math.max(0, performance.now() - msg.t));
+        break;
+      }
+      case 'rematch':
+        if (this.role === 'host') this.onRematchVote(peerId, msg.want);
+        break;
     }
+  }
+
+  /** Host: when every racing guest asks for a rematch, start one. */
+  private onRematchVote(peerId: number, want: boolean): void {
+    if (!this.peerCars.has(peerId)) return;
+    if (want) this.rematchVotes.add(peerId); else this.rematchVotes.delete(peerId);
+    const name = this.peerProfiles.get(peerId)?.name ?? 'A guest';
+    const needed = this.peerCars.size;
+    if (!want) return;
+    if (this.rematchVotes.size < needed) {
+      this.ui.toast(`${name} wants a rematch (${this.rematchVotes.size}/${needed}) — press Race again to start it`, 'info');
+      return;
+    }
+    this.ui.toast('Everyone wants a rematch — lights in 4 seconds', 'good');
+    window.clearTimeout(this.rematchTimer);
+    this.rematchTimer = window.setTimeout(() => {
+      if (this.role !== 'host' || this.race?.session.phase !== 'finished' || this.ui.editorOpen) return;
+      this.startSession('race');
+    }, 4000);
   }
 
   private leaveNetwork(): void {
@@ -812,14 +1051,49 @@ export class Game {
     this.role = 'solo';
     this.localId = 0;
     this.carIdAssigned = false;
+    this.spectator = false;
+    this.spectatorJoin = false;
+    this.reconnecting = false;
     this.testMap = null;
     this.peerCars.clear();
     this.peerProfiles.clear();
+    this.spectators.clear();
+    this.peerTokens.clear();
+    this.parkedCars.clear();
+    this.pings.clear();
+    this.rematchVotes.clear();
     this.hostName = '';
     this.remoteInputs.clear();
     this.loadMap(this.map);
     this.ui.toast('Left the multiplayer session');
     this.openMenu();
+  }
+
+  // ---------- Tracks from links ----------
+
+  /** A `#track=` link: add the circuit to the library and select it. */
+  private async openTrackLink(payload: string): Promise<void> {
+    const map = await decodeTrackPayload(payload);
+    try { history.replaceState(null, '', location.pathname + location.search); } catch { /* ignore */ }
+    if (!map) { this.ui.toast('That track link is damaged or from a newer version', 'warn'); return; }
+    try {
+      const imported = this.store.import(JSON.stringify(map));
+      this.loadMap(imported);
+      this.ui.toast(`Added "${imported.name}" to your library`, 'good');
+      this.refreshMenu();
+    } catch (err) {
+      this.ui.toast(`Could not add the track: ${(err as Error).message}`, 'warn');
+    }
+  }
+
+  private async shareMap(map: MapDefinition): Promise<void> {
+    const link = await encodeTrackLink(map);
+    try {
+      await navigator.clipboard.writeText(link);
+      this.ui.toast(`Link to "${map.name}" copied — anyone who opens it gets the circuit`, 'good');
+    } catch {
+      window.prompt('Copy this link to share the circuit:', link);
+    }
   }
 
   // ---------- UI actions ----------
@@ -837,26 +1111,38 @@ export class Game {
         car.name = this.profile.name;
         car.colorIndex = this.profile.colorIndex;
         car.design = this.profile.design;
+        car.setup = this.profile.setup;
       }
     }
     this.refreshMenu();
   }
 
+  private updateSettings(next: GameSettings): void {
+    this.settings = sanitizeSettings(next);
+    saveSettings(this.settings);
+    this.applySettings();
+  }
+
   private openMenu(): void {
+    this.stopReplay();
     this.menuOpen = true;
+    this.input.clear();
     this.ui.closeModal();
+    this.ui.p2Hud.hide();
     this.ui.showMenu(this.menuData());
   }
 
   /** Host/solo: begin one of the classic single sessions. A manual start
-   * always opts out of a running weekend. */
-  private startSession(type: 'practice' | 'qualifying' | 'race'): void {
+   * always opts out of a running weekend and of a championship round. */
+  private startSession(type: 'practice' | 'qualifying' | 'race', mode: Mode = 'race'): void {
     if (this.role === 'guest') {
       this.ui.toast('Only the host can control the session', 'warn');
       return;
     }
+    this.setMode(mode);
     if (!this.race) return;
     this.testMap = null;
+    this.championshipLive = false;
     if (this.race.weekendActive) this.race.cancelWeekend();
     this.race.startSession(type);
     this.afterSessionBegin();
@@ -868,8 +1154,10 @@ export class Game {
       this.ui.toast('Only the host can start the race weekend', 'warn');
       return;
     }
+    this.setMode('race');
     if (!this.race) return;
     this.testMap = null;
+    this.championshipLive = false;
     this.race.startWeekend();
     this.afterSessionBegin();
   }
@@ -882,9 +1170,30 @@ export class Game {
     this.lastCountdownBeep = -1;
     this.lastLightsBeep = 0;
     this.wasSafetyActive = false;
+    this.championshipScored = false;
+    this.rematchVotes.clear();
+    window.clearTimeout(this.rematchTimer);
+    this.timeTrial.reset();
+    this.replayRecorder.clear();
+    this.stopReplay();
     this.menuOpen = false;
     this.ui.hideMenu();
     this.ui.closeModal();
+  }
+
+  /** Run the next championship round on its circuit. */
+  private startChampionshipRound(): void {
+    if (!this.championship || this.role === 'guest') return;
+    const id = currentRoundMap(this.championship);
+    if (!id) { this.ui.toast('The championship is over', 'info'); return; }
+    const map = BUILTIN_MAPS.find((m) => m.id === id) ?? this.store.get(id);
+    if (!map) { this.ui.toast('This round\'s circuit is no longer in your library', 'warn'); return; }
+    this.mode = 'race';
+    this.loadMap(map);
+    if (this.championship.roundFormat === 'weekend') this.startWeekend();
+    else this.startSession('race');
+    this.championshipLive = true;
+    this.ui.toast(`${this.championship.name} — round ${this.championship.round + 1}: ${map.name}`, 'good');
   }
 
   /** READY in a gated weekend stage. The host records it directly; a guest
@@ -892,12 +1201,14 @@ export class Game {
   private toggleReady(): void {
     if (!this.snapshot?.weekend.active) return;
     if (this.role === 'guest') {
+      if (this.spectator) return;
       const youReady = this.snapshot.weekend.readyCarIds.includes(this.localId);
       this.p2p?.sendToHost({ type: 'ready', ready: !youReady });
       return;
     }
     const youReady = this.race?.readyCarIds.includes(this.localId) ?? false;
-    this.race?.setReady(this.localId, !youReady);
+    // Split screen: one READY counts for both drivers on this screen.
+    for (const id of this.localIds()) this.race?.setReady(id, !youReady);
     this.closeOverlayForLaunch();
   }
 
@@ -909,6 +1220,10 @@ export class Game {
     if (!this.menuOpen && this.ui.hasOverlay && this.race?.session.phase === 'countdown') {
       this.ui.closeModal();
     }
+  }
+
+  private findMap(id: string): MapDefinition | undefined {
+    return BUILTIN_MAPS.find((m) => m.id === id) ?? this.store.get(id);
   }
 
   private async handleAction(action: string, payload?: any): Promise<any> {
@@ -928,7 +1243,7 @@ export class Game {
       case 'practice':
       case 'qualifying':
       case 'race':
-        this.startSession(action);
+        this.startSession(action, this.mode === 'timetrial' && action === 'practice' ? 'timetrial' : 'race');
         return;
       case 'skip':
         if (this.role !== 'guest') this.race?.skipSession();
@@ -939,7 +1254,7 @@ export class Game {
         this.race?.triggerSafetyCar('Manual deployment');
         return;
       case 'camera':
-        this.toggleCamera();
+        this.toggleCamera(0);
         return;
       case 'zoom-in':
         this.renderer.camera.zoomByScale(1.25);
@@ -954,13 +1269,47 @@ export class Game {
         this.race?.setSafetyCarEnabled(this.safetyCarEnabled);
         this.refreshMenu();
         return;
+      case 'toggle-split':
+        if (this.role !== 'solo') return;
+        this.split = !this.split;
+        this.input.split = this.split;
+        this.mode = 'race';
+        this.loadMap(this.map);
+        if (this.split) this.ui.toast(`Split screen: player 2 drives with ${keysLabel(this.settings.keys2.throttle)} (throttle) and ${keysLabel(this.settings.keys2.lane)} (lane), or a gamepad`, 'good');
+        this.refreshMenu();
+        return;
       case 'sound':
         this.sound.unlock();
         this.sound.setEnabled(!this.sound.enabled);
         this.refreshMenu();
         return;
-      case 'controls':
-        this.ui.showControls(this.gamepad.connected);
+      case 'controls': {
+        const k = this.settings.keys;
+        this.ui.showControls(
+          this.input.anyGamepad,
+          `throttle ${keysLabel(k.throttle)}, brake ${keysLabel(k.brake)}, lane change ${keysLabel(k.lane)}, horn ${keysLabel(k.horn)}`,
+        );
+        return;
+      }
+      case 'settings':
+        if (payload) this.updateSettings({ ...payload, tutorialDone: this.settings.tutorialDone });
+        else showSettings(this.ui.modalApi, this.settings);
+        return;
+      case 'tutorial':
+        showTutorial(this.ui.modalApi, this.settings.keys);
+        return;
+      case 'tutorial-done':
+        this.updateSettings({ ...this.settings, tutorialDone: true });
+        return;
+      case 'set-race-length':
+        this.updateSettings({ ...this.settings, raceLength: String(payload) });
+        return;
+      case 'set-setup':
+        this.updateProfile({ setup: sanitizeSetup({ ...this.profile.setup, ...payload }) });
+        return;
+      case 'install':
+        if (await promptInstall()) this.ui.toast('Installed — SlotCar Arena now opens like an app', 'good');
+        this.refreshMenu();
         return;
       case 'laptimes':
         if (this.snapshot) this.ui.showLapTimes(this.snapshot.cars, this.localId);
@@ -988,10 +1337,21 @@ export class Game {
         this.setupNetwork('host');
         return;
       case 'join':
+        this.spectatorJoin = false;
+        this.setupNetwork('guest');
+        return;
+      case 'spectate':
+        this.spectatorJoin = true;
         this.setupNetwork('guest');
         return;
       case 'leave-net':
         this.leaveNetwork();
+        return;
+      case 'rematch':
+        if (this.role === 'guest') {
+          this.p2p?.sendToHost({ type: 'rematch', want: true });
+          this.ui.toast('Rematch vote sent to the host', 'good');
+        }
         return;
       case 'set-name':
         this.updateProfile({ name: cleanName(payload) });
@@ -1016,9 +1376,93 @@ export class Game {
         this.ui.hideMenu();
         this.ui.showNetwork('host', this.peerNameList(), P2P.useStun);
         return;
+
+      // ----- Time trial -----
+      case 'timetrial':
+        if (this.role !== 'solo') { this.ui.toast('Time trial is a solo mode', 'warn'); return; }
+        this.timeTrial.load(this.map.id, this.map.name);
+        showTimeTrial(this.ui.modalApi, { mapName: this.map.name, best: this.timeTrial.best, rival: this.timeTrial.rival });
+        return;
+      case 'tt-start':
+        this.split = false;
+        this.input.split = false;
+        this.startSession('practice', 'timetrial');
+        return;
+      case 'tt-export':
+        if (this.timeTrial.best) downloadGhost(this.timeTrial.best);
+        return;
+      case 'tt-import': {
+        const ghost = await readGhostFile(payload as File);
+        if (!ghost) { this.ui.toast('That is not a ghost file', 'warn'); return; }
+        if (ghost.mapId !== this.map.id) {
+          this.ui.toast(`That ghost was set on "${ghost.mapName}" — select that circuit first`, 'warn');
+          return;
+        }
+        saveRivalGhost(ghost);
+        this.ui.toast(`Rival ghost: ${ghost.driver}, ${ghost.lapTime.toFixed(3)} s`, 'good');
+        return this.handleAction('timetrial');
+      }
+      case 'tt-clear-rival':
+        saveRivalGhost(null, this.map.id);
+        return this.handleAction('timetrial');
+
+      // ----- Championship -----
+      case 'championship':
+        showChampionship(
+          this.ui.modalApi, this.championship,
+          [...BUILTIN_MAPS, ...this.store.list()].map((m) => ({ id: m.id, name: m.name })),
+          this.role !== 'guest',
+        );
+        return;
+      case 'champ-create': {
+        const p = payload as { name: string; rounds: string[]; format: 'race' | 'weekend' };
+        this.championship = createChampionship(p.name, p.rounds, p.format);
+        saveChampionship(this.championship);
+        this.startChampionshipRound();
+        return;
+      }
+      case 'champ-start':
+        this.startChampionshipRound();
+        return;
+      case 'champ-abandon':
+        this.championship = null;
+        this.championshipLive = false;
+        saveChampionship(null);
+        this.ui.closeModal();
+        this.refreshMenu();
+        return;
+
+      // ----- Replay -----
+      case 'replay':
+        this.startReplay();
+        return;
+      case 'replay-exit':
+        this.stopReplay();
+        return;
+      case 'replay-pause':
+        if (this.replay) {
+          if (this.replay.done) { this.replay.seek(this.replay.start); this.replay.paused = false; } else this.replay.paused = !this.replay.paused;
+        }
+        return;
+      case 'replay-restart':
+        this.replay?.seek(this.replay.start);
+        return;
+      case 'replay-speed':
+        if (this.replay) {
+          const speeds = [1, 0.5, 0.25, 2];
+          this.replay.speed = speeds[(speeds.indexOf(this.replay.speed) + 1) % speeds.length];
+        }
+        return;
+      case 'replay-seek':
+        if (this.replay) this.replay.seek(this.replay.start + (this.replay.end - this.replay.start) * Number(payload));
+        return;
+      case 'replay-camera':
+        this.toggleCamera(0);
+        return;
+
+      // ----- Circuits -----
       case 'select-map': {
-        const id = String(payload);
-        const map = BUILTIN_MAPS.find((m) => m.id === id) ?? this.store.get(id);
+        const map = this.findMap(String(payload));
         if (!map) return;
         if (this.role === 'guest') { this.ui.toast('The host chooses the circuit', 'warn'); return; }
         this.testMap = null;
@@ -1027,6 +1471,18 @@ export class Game {
         this.refreshMenu();
         return;
       }
+      case 'share-map': {
+        const map = this.findMap(String(payload));
+        if (map) await this.shareMap(map);
+        return;
+      }
+      case 'save-host-track':
+        try {
+          this.store.save(this.map);
+          this.ui.toast(`Saved "${this.map.name}" to your library`, 'good');
+        } catch (err) { this.ui.toast((err as Error).message, 'warn'); }
+        this.refreshMenu();
+        return;
       case 'open-editor':
       case 'editor':
         this.testMap = null;
@@ -1052,6 +1508,7 @@ export class Game {
       case 'test-map': {
         const map = payload as MapDefinition;
         if (this.role === 'guest') { this.ui.toast('The host chooses the circuit', 'warn'); return; }
+        this.mode = 'race';
         this.loadMap(map);
         this.startSession('practice');
         // Kept after the session start (which clears any earlier test) so
@@ -1060,7 +1517,7 @@ export class Game {
         return;
       }
       case 'export-map': {
-        const map = BUILTIN_MAPS.find((m) => m.id === payload) ?? this.store.get(String(payload));
+        const map = this.findMap(String(payload));
         if (map) downloadMap(map);
         return;
       }

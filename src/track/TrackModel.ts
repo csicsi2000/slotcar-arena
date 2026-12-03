@@ -1,5 +1,5 @@
 import type { ElevationPoint, LaneChangeZone, MapDefinition, Projection, TrackSample, Vec2 } from '../core/types';
-import { BASE_GRIP, lerp, smoothstep, wrapAngle } from '../core/types';
+import { BASE_GRIP, clamp, lerp, smoothstep, wrapAngle } from '../core/types';
 import { findCrossings, type Crossing } from './Crossings';
 
 const SAMPLES_PER_SEGMENT = 48;
@@ -55,6 +55,9 @@ export class TrackModel {
 
   private elevations: ElevationPoint[];
   private knots: number[] = [];
+  /** Signed bank angle (radians) per sample: positive leans toward +normal
+   * (the inside of a left-hand… i.e. positive-curvature corner). */
+  private banks: number[] = [];
 
   constructor(map: MapDefinition) {
     this.map = map;
@@ -74,6 +77,7 @@ export class TrackModel {
     // now so samples[].y is correct (sampleAt also recomputes it on demand).
     for (const sample of this.samples) sample.y = this.heightAtS(sample.s);
     this.crossings = findCrossings(this);
+    this.buildBanking();
     // Map file positions are lap fractions; everything downstream uses metres.
     this.laneChangeZones = (map.laneChanges ?? [])
       .map((z) => ({ s: this.wrapS(z.at * this.length), dir: z.dir }))
@@ -268,6 +272,83 @@ export class TrackModel {
     for (let i = 0; i < count; i++) this.samples[i].curvature = source[i];
   }
 
+  /**
+   * Bank angles for a banked map: each corner leans in by an angle that
+   * grows with its curvature, up to `map.banking` degrees for the tightest
+   * corner on the lap, eased in and out over ~12 m so the road twists
+   * smoothly from flat straights into the banking. Flat crossings and
+   * bridges stay flat — a banked deck over another road would not fit.
+   */
+  private buildBanking(): void {
+    const count = this.samples.length;
+    this.banks = new Array(count).fill(0);
+    const maxDeg = clamp(this.map.banking ?? 0, 0, 30);
+    if (maxDeg <= 0) return;
+    const maxRad = (maxDeg * Math.PI) / 180;
+    let kRef = 0;
+    for (const sample of this.samples) kRef = Math.max(kRef, Math.abs(sample.curvature));
+    if (kRef < 1e-4) return;
+    const raw = this.samples.map((sample) => {
+      // Gentle kinks (radius > ~400 m) do not lean at all.
+      const k = Math.abs(sample.curvature);
+      if (k < 0.0025 || sample.y > 0.3 || this.nearFlatCrossing(sample.s, 2)) return 0;
+      return Math.sign(sample.curvature) * maxRad * Math.min(1, Math.sqrt(k / kRef));
+    });
+    const RADIUS = 12;
+    let source = raw;
+    for (let pass = 0; pass < 2; pass++) {
+      const out = new Array<number>(count);
+      for (let i = 0; i < count; i++) {
+        let sum = source[i];
+        let weight = 1;
+        for (const dir of [1, -1]) {
+          for (let d = 0, j = i; ;) {
+            const prev = j;
+            j = (j + dir + count) % count;
+            d += Math.abs(this.signedDistance(this.samples[prev].s, this.samples[j].s));
+            if (d > RADIUS || j === i) break;
+            sum += source[j];
+            weight += 1;
+          }
+        }
+        out[i] = sum / weight;
+      }
+      source = out;
+    }
+    this.banks = source;
+  }
+
+  /** Signed bank angle at s, in radians (0 on a flat track). */
+  bankAt(s: number): number {
+    if (!this.banks.length || !this.map.banking) return 0;
+    const i = this.indexAtS(s);
+    const a = this.samples[i];
+    const segLen = this.segmentLength(i);
+    const t = segLen > 1e-6 ? clamp((this.wrapS(s) - a.s) / segLen, 0, 1) : 0;
+    return lerp(this.banks[i], this.banks[(i + 1) % this.banks.length], t);
+  }
+
+  /** How much a bank at s helps a car through the corner: the lateral
+   * demand scales by cos² and gravity takes sin off it (in g). Only a bank
+   * that leans into the turn helps; banking is always built that way. */
+  bankRelief(s: number): { cos2: number; sin: number } {
+    const b = Math.abs(this.bankAt(s));
+    if (b < 1e-5) return { cos2: 1, sin: 0 };
+    const c = Math.cos(b);
+    return { cos2: c * c, sin: Math.sin(b) };
+  }
+
+  /** Height of the road surface at s and a lateral offset, including the
+   * bank: the road rotates about its centreline, and anything beyond the
+   * road edge (pit and safety lanes, kerbs) sits at the edge's height. */
+  surfaceY(s: number, lateral: number): number {
+    const y = this.heightAtS(s);
+    const bank = this.bankAt(s);
+    if (bank === 0) return y;
+    const half = this.map.width / 2;
+    return y - Math.sin(bank) * clamp(lateral, -half, half);
+  }
+
   private segmentLength(index: number): number {
     const a = this.samples[index];
     const b = this.samples[(index + 1) % this.samples.length];
@@ -366,7 +447,8 @@ export class TrackModel {
   cornerSpeedLimit(s: number, grip = BASE_GRIP): number {
     const k = Math.abs(this.curvatureAt(s));
     if (k < 1e-4) return Infinity;
-    return Math.sqrt((grip * 9.81) / k);
+    const bank = this.bankRelief(s);
+    return Math.sqrt(((grip + bank.sin) * 9.81) / (k * bank.cos2));
   }
 
   pointAt(s: number, lateral = 0): Vec2 {

@@ -92,3 +92,25 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Tell a false starter why they were demoted: a centre-screen verdict ("JUMP START!") stays up through the light sequence, plus the immediate penalty chime.
 - [x] Base the starting grid on the qualifying classification — pole ahead, staggered rows, everyone else at the back.
 - [x] Fix ready-up / ready timer so the race never starts with drivers who have not pressed ready when the time limit expires: they sit the race out and return next session; with nobody ready the grid keeps waiting.
+
+## Modes, polish and code health
+
+- [x] Split-screen local multiplayer: two cars and two cameras on one screen, a second key set or one gamepad per player, and a player-2 HUD.
+- [x] Time trial with ghost cars: unlimited practice with no wear, a best-lap ghost saved per circuit, a live delta, and ghost export/import to race a friend.
+- [x] Piece-based track editor ("Set pieces"): straights, curves in four radius classes, lane-change pieces, and a close-loop helper.
+- [x] Car setup: magnet strength (grip vs. tyre wear and drag) and gearing (acceleration vs. top speed).
+- [x] Championship mode with F1 points, standings after each round, saved in the browser.
+- [x] Race length options: 3/5/8/12/20 laps or 3/5/10 minutes; fuel and tyre use scale so longer races need exactly one stop.
+- [x] Banked corners: maps set a bank angle; it is applied in the physics, the rendering and the AI. Sunset Speedway is banked.
+- [x] Multiplayer: spectator seat, reconnect to your own car, ping in the standings, rematch votes, and saving the host's track.
+- [x] Share tracks as a link (`#track=`, compressed into the URL).
+- [x] Installable PWA with an offline cache and an install button.
+- [x] Instant replay with a slow-motion photo finish.
+- [x] Settings: volume mixer, rebindable keys for both players, graphics quality.
+- [x] First-launch tutorial, including how fuel and tyre wear affect the car.
+- [x] AI: corner speed and braking planned from the track, racecraft (follow, set up, pass, defend), and a fuel and tyre strategy. Hard is now about 25% faster than before and Easy, Medium and Hard finish in that order.
+- [x] Code health: input moved to Input.ts and settings to Settings.ts; new screens in ui/Panels.ts.
+- [x] Browser smoke test (`npm run test:e2e`, Playwright in installed Chrome): boot, quick race, two tabs connecting.
+- [ ] Mobile performance on a real phone. Desktop measurements with an 8-car field on night Monaco at phone size: about 1000 draw calls on high or medium and 478 on low. Batching trackside objects (instancing) would help weaker phones.
+- [ ] Split the network code out of Game.ts into its own module.
+

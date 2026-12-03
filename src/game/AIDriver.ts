@@ -1,26 +1,105 @@
-import { emptyInput, type CarInput, type CarState, type Difficulty, type SessionType } from '../core/types';
+import {
+  clamp, emptyInput, setupFactors, type CarInput, type CarState, type Difficulty, type SessionType,
+} from '../core/types';
 import { gripAvailable, gripDemand, PHYSICS } from '../physics/CarPhysics';
 import type { TrackModel } from '../track/TrackModel';
 
-const SETTINGS: Record<Difficulty, {
-  speedFactor: number; reaction: number; aggression: number; mistakeRate: number; laneUse: number;
-}> = {
-  easy: { speedFactor: 0.70, reaction: 0.42, aggression: 0.15, mistakeRate: 0.055, laneUse: 0.22 },
-  medium: { speedFactor: 0.85, reaction: 0.24, aggression: 0.45, mistakeRate: 0.022, laneUse: 0.48 },
-  hard: { speedFactor: 0.97, reaction: 0.11, aggression: 0.72, mistakeRate: 0.006, laneUse: 0.72 },
+/** How each difficulty drives. Every number is measured against the real
+ * physics, so a change in CarPhysics moves all three levels together. */
+export interface AIProfile {
+  /** Fraction of the car's available grip the driver plans corners at.
+   * Above 1 the tail hangs out (PHYSICS.slideRatio is 1.08); the deslot
+   * threshold only comes near ~1.9, so a brave driver lives past 1. */
+  gripUse: number;
+  /** Top speed on the straights as a fraction of PHYSICS.maxSpeed. */
+  topSpeed: number;
+  /** Seconds of lookahead lost to reaction: braking starts this late. */
+  reaction: number;
+  /** Uses the brake pedal (not just lifting off) for the big stops. */
+  brakes: boolean;
+  /** Chance per second of a mistake (a hesitation or an overcooked corner). */
+  mistakeRate: number;
+  /** Willingness to try a pass, and to block a car attacking from behind. */
+  aggression: number;
+  /** Lights-out reaction window, in seconds. */
+  launch: [number, number];
+  /** Spread of per-driver talent around the profile (± fraction of pace). */
+  talentSpread: number;
+}
+
+export const AI_PROFILES: Record<Difficulty, AIProfile> = {
+  easy: {
+    gripUse: 0.78, topSpeed: 0.82, reaction: 0.34, brakes: false,
+    mistakeRate: 0.05, aggression: 0.15, launch: [0.35, 0.85], talentSpread: 0.04,
+  },
+  medium: {
+    gripUse: 0.98, topSpeed: 0.93, reaction: 0.2, brakes: true,
+    mistakeRate: 0.018, aggression: 0.5, launch: [0.2, 0.5], talentSpread: 0.03,
+  },
+  hard: {
+    gripUse: 1.32, topSpeed: 1, reaction: 0.08, brakes: true,
+    mistakeRate: 0.003, aggression: 0.9, launch: [0.12, 0.26], talentSpread: 0.012,
+  },
 };
 
-/** A simple but credible opponent: it brakes for corners, uses lane-change
- * points, defends its line and occasionally makes a mistake. */
+/** What the pit strategy needs to know about the session; a full
+ * SessionState satisfies it. */
+export interface AISessionInfo {
+  type: SessionType;
+  totalLaps: number;
+  timeLimit?: number;
+  clock?: number;
+  consumption?: number;
+}
+
+/** Planning step along the track, in metres. */
+const PLAN_STEP = 1.5;
+/** Arc length the planner ever looks ahead, in metres. */
+const PLAN_MAX = 220;
+
+/** Deceleration (m/s²) a driver can count on when lifting off at `speed`:
+ * the motor brake of a shorted controller plus rolling and air drag. */
+function liftDecel(speed: number): number {
+  return PHYSICS.coastDrag + PHYSICS.motorBrake + PHYSICS.quadraticDrag * speed * speed;
+}
+
+/**
+ * Highest speed at which a car with `grip` g available holds the corner at
+ * s: demand = v²k/g + |Δk|·v·0.22 (+ a lane change) must stay below grip.
+ * Solved as a quadratic in v so the entry-angle term is honoured exactly
+ * the way gripDemand charges it.
+ */
+export function cornerSpeed(track: TrackModel, s: number, grip: number, laneTerm = 0): number {
+  const k = Math.abs(track.curvatureAt(s));
+  // The entry term looks ahead by speed·0.45 s; probe at a typical corner
+  // speed, which is all a planner needs.
+  const kAhead = Math.abs(track.curvatureAt(track.wrapS(s + 14)));
+  // Banking (see gripDemand): lateral load × cos², gravity helps by sin.
+  const bank = track.bankRelief(s);
+  const a = k * bank.cos2 / 9.81;
+  const b = Math.abs(kAhead - k) * 0.22 + laneTerm;
+  const budget = grip + bank.sin;
+  if (a < 1e-7) return b > 1e-7 ? budget / b : Infinity;
+  return (-b + Math.sqrt(b * b + 4 * a * budget)) / (2 * a);
+}
+
+/** A driver: plans its braking from the track ahead, passes at the
+ * lane-change points, defends from attacks, and boxes when the race
+ * distance calls for it. Difficulty decides how close to the limit it
+ * lives, how fast it reacts and how often it makes a mistake. */
 export class AIDriver {
   readonly carId: number;
   readonly difficulty: Difficulty;
-  private cfg: typeof SETTINGS.easy;
-  private skill: number;
-  private wishTimer = 0;
-  private thinkTimer = 0;
+  readonly profile: AIProfile;
+  /** This driver's personal pace around the profile (≈1). */
+  private talent: number;
   private mistakeTimer = 0;
-  private targetSpeed = 0;
+  private mistakeKind: 'lift' | 'overcook' = 'lift';
+  /** A wanted lane change: the target lane and why. */
+  private laneIntent: { lane: number; until: number } | null = null;
+  private clock = 0;
+  private thinkTimer = 0;
+  private lastCars: CarState[] = [];
   /** Seconds left on the current horn blast, and until the next is allowed. */
   private hornTimer = 0;
   private hornCooldown = 3 + Math.random() * 4;
@@ -28,8 +107,14 @@ export class AIDriver {
   constructor(carId: number, difficulty: Difficulty) {
     this.carId = carId;
     this.difficulty = difficulty;
-    this.cfg = SETTINGS[difficulty];
-    this.skill = 0.94 + Math.random() * 0.12;
+    this.profile = AI_PROFILES[difficulty];
+    this.talent = 1 + (Math.random() * 2 - 1) * this.profile.talentSpread;
+  }
+
+  /** Lights-out reaction delay for this driver, in seconds. */
+  launchDelay(): number {
+    const [lo, hi] = this.profile.launch;
+    return lo + Math.random() * (hi - lo);
   }
 
   /** Session facts the pit strategy needs; a full SessionState satisfies it. */
@@ -38,83 +123,77 @@ export class AIDriver {
     track: TrackModel,
     cars: CarState[],
     dt: number,
-    session?: { type: SessionType; totalLaps: number },
+    session?: AISessionInfo,
   ): CarInput {
     const input = emptyInput();
     // Deslotted cars are put back by the marshal automatically.
     if (car.deslotted || car.finished) return input;
-
-    this.thinkTimer -= dt;
-    this.wishTimer -= dt;
+    const p = this.profile;
+    this.lastCars = cars;
+    this.clock += dt;
     this.mistakeTimer -= dt;
     this.hornTimer -= dt;
     this.hornCooldown -= dt;
+    this.thinkTimer -= dt;
 
-      if (this.thinkTimer <= 0) {
-      this.thinkTimer = this.cfg.reaction;
-      const sNow = car.s;
-      const s1 = track.wrapS(sNow + car.speed * 0.35);
-      const s2 = track.wrapS(sNow + car.speed * 0.72);
-      const s3 = track.wrapS(sNow + car.speed * 1.15);
-      const corner = Math.min(
-        track.cornerSpeedLimit(sNow),
-        track.cornerSpeedLimit(s1),
-        track.cornerSpeedLimit(s2),
-        track.cornerSpeedLimit(s3),
-      );
-      const wearFactor = 1 - car.wear * PHYSICS.wearGripLoss * 0.5;
-      const target = Math.min(PHYSICS.maxSpeed * this.cfg.speedFactor, corner * 0.88 * wearFactor) * this.skill;
-
-      // Back off when following another car closely in the same lane, and wish
-      // for a lane change to overtake at the next marker.
-      let blocked = false;
-      for (const other of cars) {
-        if (other.id === car.id || other.deslotted || other.finished) continue;
-        const gap = track.forwardDistance(car.s, other.s);
-        if (gap > 0 && gap < 12 && Math.abs(car.lateral - other.lateral) < PHYSICS.carWidth) {
-          blocked = true;
-          if (Math.random() < 0.75 + this.cfg.aggression * 0.25) {
-            this.wishTimer = Math.max(this.wishTimer, 1.8);
-          }
-          // Stuck right behind someone: an impatient toot, now and then.
-          if (gap < 7 && this.hornCooldown <= 0 && Math.random() < 0.15 + this.cfg.aggression * 0.35) {
-            this.hornTimer = 0.25 + Math.random() * 0.3;
-            this.hornCooldown = 6 + Math.random() * 6;
-          }
-          break;
-        }
-      }
-      this.targetSpeed = blocked ? target * 0.82 : target;
-
-      if (Math.random() < this.cfg.mistakeRate * this.cfg.reaction * 4) {
-        this.mistakeTimer = 0.4 + Math.random() * 0.7;
-      }
+    if (this.mistakeTimer <= 0 && Math.random() < p.mistakeRate * dt) {
+      // Most errors are a lift; now and then a driver dives in too hot.
+      this.mistakeKind = Math.random() < 0.35 ? 'overcook' : 'lift';
+      this.mistakeTimer = this.mistakeKind === 'lift' ? 0.35 + Math.random() * 0.5 : 1.4;
     }
 
-    // A mistake is a brief hesitation, not a permanent change of target.
-    // Mutating targetSpeed here would compound on every frame (7-25 times per
-    // think tick at 60 fps) and bring the car almost to a standstill.
-    const target = this.mistakeTimer > 0 ? this.targetSpeed * 0.55 : this.targetSpeed;
-
-    // The controller sets a voltage (≈ a free-running speed), so hold the
-    // throttle near the target speed and add a bit to accelerate toward it.
-    if (car.speed > target * 1.04) input.throttle = 0;
-    else input.throttle = Math.max(0, Math.min(1, target / PHYSICS.maxSpeed + (target - car.speed) * 0.08));
-
-    // Hard safety net: back off before the grip model would spit the car off.
-    if (gripDemand(track, car) > gripAvailable(car) * 0.84) input.throttle = 0;
-
-    // Decide at lane-change markers whether to use this one.
-    const zones = track.crossedLaneChanges(car.prevS, car.s);
-    if (zones.length && Math.random() < this.cfg.laneUse + this.cfg.aggression * 0.15) {
-      this.wishTimer = 1.4;
+    // ---- Traffic: who is ahead in our lane, who attacks from behind ----
+    const ahead = this.carAhead(car, track, cars);
+    if (this.thinkTimer <= 0) {
+      this.thinkTimer = 0.15;
+      this.decideLane(car, track, cars, ahead);
     }
-    input.laneChangeHeld = this.wishTimer > 0;
+
+    // ---- Speed plan ----
+    let target = this.plannedSpeed(car, track);
+    if (ahead && ahead.gap < 14) {
+      // Stuck behind a slower car in the same lane: it cannot be passed
+      // here, so close up and lean on its bumper gently — a ram above the
+      // bash speed only costs both cars grip.
+      const push = 2 + p.aggression * 4;
+      target = Math.min(target, ahead.car.speed + push + Math.max(0, ahead.gap - 5) * 0.8);
+      if (ahead.gap < 7 && this.hornCooldown <= 0 && Math.random() < (0.15 + p.aggression * 0.35) * dt * 4) {
+        this.hornTimer = 0.25 + Math.random() * 0.3;
+        this.hornCooldown = 6 + Math.random() * 6;
+      }
+    }
+    // Pulling out of the lane while still on the leader's bumper is contact
+    // during a lane change (+5 s): drop back a few metres before the marker.
+    if (this.laneIntent && ahead && ahead.car.lane === car.lane && ahead.car.laneT <= 0) {
+      const zone = this.nextZone(car, track);
+      const needGap = PHYSICS.carLength + 3;
+      if (zone && zone.distance < car.speed * 1.4 + 12 && ahead.gap < needGap + 2) {
+        target = Math.min(target, ahead.car.speed - (needGap + 2 - ahead.gap) * 1.6);
+      }
+    }
+    if (this.mistakeTimer > 0 && this.mistakeKind === 'lift') target *= 0.6;
+
+    // ---- Pedals ----
+    if (car.speed > target + 0.6) {
+      input.throttle = 0;
+      input.brake = p.brakes && car.speed > target + 3;
+    } else {
+      // Controller voltage sets a free-running speed: hold the target and
+      // add a little to accelerate toward it.
+      const top = PHYSICS.maxSpeed * setupFactors(car.setup).topSpeed;
+      input.throttle = clamp(target / top + (target - car.speed) * 0.12, 0, 1);
+    }
+    // Last-ditch save when the car is already over the edge.
+    const ratio = gripDemand(track, car) / gripAvailable(car);
+    if (ratio > Math.max(1.15, p.gripUse * 1.25)) {
+      input.throttle = 0;
+      input.brake = p.brakes;
+    }
+
+    input.laneChangeHeld = this.holdLaneChange(car, track);
     input.horn = this.hornTimer > 0;
 
-    // Pit strategy: box for fuel or tyres when the car cannot reach the end of
-    // the race without service. The box can be taken from any lane now, so
-    // arming the request is all that is needed.
+    // ---- Pit strategy ----
     const needsService = this.needsService(car, track, session);
     const toEntry = track.forwardDistance(car.s, track.pitEntryS);
     if (!car.inPit) {
@@ -126,6 +205,185 @@ export class AIDriver {
     return input;
   }
 
+  /** Grip (g) this driver plans with right now. */
+  private planGrip(car: CarState): number {
+    let use = this.profile.gripUse * this.talent;
+    if (this.mistakeTimer > 0 && this.mistakeKind === 'overcook') use *= 1.45;
+    return gripAvailable(car) * use;
+  }
+
+  /**
+   * The fastest speed from which every corner ahead can still be made:
+   * for each point within braking range, the corner speed there plus what
+   * lifting (and braking) can scrub off over the distance to it, minus the
+   * reaction distance this driver loses before acting.
+   */
+  plannedSpeed(car: CarState, track: TrackModel): number {
+    const p = this.profile;
+    const grip = this.planGrip(car);
+    let target = PHYSICS.maxSpeed * setupFactors(car.setup).topSpeed * p.topSpeed * Math.min(1, this.talent);
+    if (car.inPit) return Math.min(target, PHYSICS.pitSpeed);
+    const decel = (liftDecel(car.speed) + (p.brakes ? PHYSICS.brakeForce * 0.85 : 0)) * 0.85;
+    const reactDist = car.speed * p.reaction;
+    const range = Math.min(PLAN_MAX, reactDist + (car.speed * car.speed) / (2 * decel) + 12);
+    // A lane change under way, or wanted at a marker in range, loads the
+    // tyres sideways too: plan the corner at the branch with that extra.
+    const laneLoad = PHYSICS.carWidth / 9 / 9.81 * 0.9 * 1.7;
+    const changing = car.laneT > 0.02 && car.laneT < 0.98;
+    const changeZone = this.laneIntent ? this.nextZone(car, track) : null;
+    for (let d = 0; d <= range; d += PLAN_STEP) {
+      const s = track.wrapS(car.s + d);
+      let lane = 0;
+      if (changing && d < 9) lane = laneLoad;
+      if (changeZone && d >= changeZone.distance && d <= changeZone.distance + 10) lane = laneLoad;
+      const vc = cornerSpeed(track, s, grip, lane);
+      if (!isFinite(vc)) continue;
+      const brakeRoom = Math.max(0, d - reactDist);
+      const allowed = Math.sqrt(vc * vc + 2 * decel * brakeRoom);
+      if (allowed < target) target = allowed;
+    }
+    return target;
+  }
+
+  /** The nearest car in front of us that is, or soon will be, in our path:
+   * anything in our lane or the lane we are switching into, and anything
+   * whose own lane change sweeps across our line. */
+  private carAhead(car: CarState, track: TrackModel, cars: CarState[]): { car: CarState; gap: number } | null {
+    let best: { car: CarState; gap: number } | null = null;
+    const span = (c: CarState): [number, number] => {
+      const a = track.laneOffset(c.lane);
+      const b = c.laneT > 0 ? track.laneOffset(c.targetLane) : a;
+      return [Math.min(a, b, c.lateral), Math.max(a, b, c.lateral)];
+    };
+    const [myLo, myHi] = span(car);
+    for (const other of cars) {
+      if (other.id === car.id || other.deslotted || other.finished) continue;
+      const [lo, hi] = span(other);
+      if (lo > myHi + PHYSICS.carWidth * 0.9 || hi < myLo - PHYSICS.carWidth * 0.9) continue;
+      const gap = track.forwardDistance(car.s, other.s);
+      if (gap > 0 && gap < 40 && (!best || gap < best.gap)) best = { car: other, gap };
+    }
+    return best;
+  }
+
+  private nextZone(car: CarState, track: TrackModel): { distance: number; dir: -1 | 0 | 1; s: number } | null {
+    let best: { distance: number; dir: -1 | 0 | 1; s: number } | null = null;
+    for (const zone of track.laneChangeZones) {
+      const distance = track.forwardDistance(car.s, zone.s);
+      if (!best || distance < best.distance) best = { distance, dir: zone.dir, s: zone.s };
+    }
+    return best;
+  }
+
+  /** Would `lane` be clear around the marker when we get there? */
+  private laneClearAt(car: CarState, track: TrackModel, cars: CarState[], lane: number, zoneS: number): boolean {
+    const lat = track.laneOffset(lane);
+    const arrive = track.forwardDistance(car.s, zoneS) / Math.max(5, car.speed);
+    for (const other of cars) {
+      if (other.id === car.id || other.deslotted || other.finished) continue;
+      const inLane = Math.abs(other.lateral - lat) < PHYSICS.carWidth
+        || (other.laneT > 0 && other.targetLane === lane);
+      if (!inLane) continue;
+      // Where that car will be when we reach the marker, relative to it.
+      const at = track.signedDistance(zoneS, track.wrapS(other.s + other.speed * arrive));
+      // Too close alongside, or closing from behind fast enough to hit us
+      // while we are half-way across.
+      const behindMargin = PHYSICS.carLength + 2 + Math.max(0, other.speed - car.speed) * 0.6;
+      // A slower car ahead in that lane is caught during the branch itself.
+      const branchTime = 9 / Math.max(5, car.speed);
+      const aheadMargin = PHYSICS.carLength + 3 + Math.max(0, car.speed - other.speed) * branchTime * 1.5;
+      if (at > -behindMargin && at < aheadMargin) return false;
+    }
+    return true;
+  }
+
+  /** Pick a lane to be in after the next marker: pass, defend, or stay. */
+  private decideLane(
+    car: CarState,
+    track: TrackModel,
+    cars: CarState[],
+    ahead: { car: CarState; gap: number } | null,
+  ): void {
+    if (this.laneIntent && this.clock > this.laneIntent.until) this.laneIntent = null;
+    if (car.inPit || car.laneT > 0 || track.isPitLane(car.lane)) { this.laneIntent = null; return; }
+    if (this.laneIntent && this.laneIntent.lane === car.lane) this.laneIntent = null;
+    const zone = this.nextZone(car, track);
+    if (!zone || zone.distance > 160) return;
+    const edge = track.roadEdgeLane;
+    const options: number[] = [];
+    if (zone.dir >= 0 && car.lane < edge) options.push(car.lane + 1);
+    if (zone.dir <= 0 && car.lane > 0) options.push(car.lane - 1);
+    if (!options.length) { this.laneIntent = null; return; }
+    const p = this.profile;
+
+    // Attack: somebody slower in our lane ahead, inside striking distance.
+    const myPace = this.plannedSpeed(car, track);
+    if (ahead && ahead.gap < 30 + p.aggression * 20 && (ahead.gap < 10 || ahead.car.speed < myPace - 1)) {
+      for (const lane of options) {
+        if (this.laneClearAt(car, track, cars, lane, zone.s) && Math.random() < 0.5 + p.aggression) {
+          this.laneIntent = { lane, until: this.clock + 3 };
+          return;
+        }
+      }
+    }
+
+    // Defend: an attacker behind in another lane and closing. Moving in
+    // front of it at the marker leaves it stuck behind us again.
+    if (p.aggression > 0.3) {
+      for (const other of cars) {
+        if (other.id === car.id || other.deslotted || other.finished || other.inPit) continue;
+        const behind = track.forwardDistance(other.s, car.s);
+        if (behind <= 0 || behind > 25) continue;
+        if (Math.abs(other.lateral - car.lateral) < PHYSICS.carWidth) continue;
+        if (other.speed < car.speed - 1) continue;
+        const lane = options.find((l) => Math.abs(track.laneOffset(l) - other.lateral) < PHYSICS.carWidth);
+        if (lane === undefined) continue;
+        // Never squeeze in when the attacker is already alongside.
+        if (behind < PHYSICS.carLength + 6 + Math.max(0, other.speed - car.speed)) continue;
+        if (!this.laneClearAt(car, track, cars, lane, zone.s)) continue;
+        if (Math.random() < p.aggression * 0.8) {
+          this.laneIntent = { lane, until: this.clock + 3 };
+          return;
+        }
+      }
+    }
+
+    // Keep an intent only while it stays safe.
+    if (this.laneIntent && !this.laneClearAt(car, track, cars, this.laneIntent.lane, zone.s)) {
+      this.laneIntent = null;
+    }
+  }
+
+  /** Hold lane change only on the approach to the wanted marker, and only
+   * when the corner there leaves grip for the sideways load. */
+  private holdLaneChange(car: CarState, track: TrackModel): boolean {
+    if (!this.laneIntent) return false;
+    const zone = this.nextZone(car, track);
+    if (!zone) return false;
+    const reach = Math.max(4, car.speed * 0.3 + 3);
+    if (zone.distance > reach) return false;
+    // Never pull out while touching the car in front.
+    for (const other of this.lastCars) {
+      if (other.id === car.id || other.deslotted || other.lane !== car.lane || other.laneT > 0) continue;
+      const gap = track.forwardDistance(car.s, other.s);
+      if (gap > 0 && gap < PHYSICS.carLength + 3 && car.speed > other.speed - 1) return false;
+    }
+    // A zone's direction must lead to the lane we want.
+    const dir = this.laneIntent.lane > car.lane ? 1 : -1;
+    if (zone.dir !== 0 && zone.dir !== dir) return false;
+    // At a two-way marker the car alternates directions; only hold when the
+    // alternation sends it our way (or the edge forces it).
+    if (zone.dir === 0) {
+      let next = car.laneDir;
+      if ((next === 1 && car.lane === track.roadEdgeLane) || (next === -1 && car.lane === 0)) next = -next as 1 | -1;
+      if (next !== dir) return false;
+    }
+    const laneDemand = car.speed * track.laneDistance(car.lane, this.laneIntent.lane)
+      / track.branchLength(car.lane, this.laneIntent.lane) / 9.81 * 0.9;
+    const corner = car.speed * car.speed * Math.abs(track.curvatureAt(zone.s)) / 9.81;
+    return corner + laneDemand < gripAvailable(car) * Math.max(1, this.profile.gripUse) * 1.1;
+  }
+
   /**
    * True when the car should be boxed: fuel or tyres are past their stop
    * threshold — unless the race can be finished on what is left, in which
@@ -135,18 +393,32 @@ export class AIDriver {
   private needsService(
     car: CarState,
     track: TrackModel,
-    session?: { type: SessionType; totalLaps: number },
+    session?: AISessionInfo,
   ): boolean {
     let needed = car.fuel < 0.3 || car.wear > 0.65;
-    if (needed && session && session.type === 'race' && session.totalLaps > 0) {
+    const timed = !!session && session.totalLaps === 0 && (session.timeLimit ?? 0) > 0;
+    if (session && session.type === 'race' && (session.totalLaps > 0 || timed)) {
+      const toLine = track.forwardDistance(car.s, 0) / track.length;
       // Distance still to drive, in laps; the finish line is the lap wrap.
-      const lapsLeft = Math.max(0, session.totalLaps - car.lap)
-        + track.forwardDistance(car.s, 0) / track.length;
+      // A timed race runs until the clock is out plus the lap in progress.
+      const pace = car.lastLap > 0 ? car.lastLap : track.length / 36;
+      const lapsLeft = timed
+        ? Math.max(0, ((session.timeLimit ?? 0) - (session.clock ?? 0)) / pace) + 1
+        : Math.max(0, session.totalLaps - car.lap) + toLine;
+      const consumption = session.consumption ?? 1;
+      const fuelLaps = PHYSICS.fuelLaps / consumption;
       // A tank lasts fuelLaps laps even flat out, so keep a small margin.
-      const fuelLasts = car.fuel * PHYSICS.fuelLaps > lapsLeft + 0.15;
+      const fuelLasts = car.fuel * fuelLaps > lapsLeft + 0.15;
       // Grip loss only turns heavy well past the stop threshold.
-      const tyresLast = car.wear + lapsLeft * PHYSICS.wearPerLap < 0.8;
-      if (fuelLasts && tyresLast) needed = false;
+      const tyresLast = car.wear + lapsLeft * PHYSICS.wearPerLap * consumption < 0.8;
+      if (needed && fuelLasts && tyresLast) needed = false;
+      // A sharp strategist stops once, on the lap that lets one full tank
+      // reach the flag, instead of crawling in on fumes and then needing a
+      // long refuel anyway. It never stops when the flag is in reach.
+      if (!needed && this.profile.aggression > 0.6 && !fuelLasts
+          && lapsLeft < fuelLaps * 0.92 && car.fuel < 0.55) {
+        needed = true;
+      }
     }
     return needed;
   }

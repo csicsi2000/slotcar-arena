@@ -47,6 +47,27 @@ export interface MapDefinition {
   /** Editor-managed: one entry per self-crossing of the centreline, ordered by
    * the arc length of its first pass. 'bridge' raises one pass over the other. */
   crossings?: CrossingMode[];
+  /** Optional banked corners: the bank angle in degrees (0–30) that the
+   * tightest corners lean in by; gentler corners lean proportionally less
+   * and straights stay flat. Banking adds grip, so cars carry more speed. */
+  banking?: number;
+  /** Editor-managed: the set-piece list a piece-built track was made from,
+   * so the piece editor can reopen it. Ignored by the game itself. */
+  pieces?: TrackPiece[];
+}
+
+/** One section of a piece-built track, Carrera-style. */
+export interface TrackPiece {
+  kind: 'straight' | 'curve';
+  /** Straights: length in metres. */
+  length?: number;
+  /** Curves: radius class 1 (tight) … 4 (sweeping) and the turn in degrees,
+   * positive = left. */
+  radius?: number;
+  angle?: number;
+  /** A lane-change point on this piece (straights only): 0 both ways,
+   * 1 outward only, -1 inward only. */
+  laneChange?: -1 | 0 | 1;
 }
 
 export type CrossingMode = 'bridge' | 'flat';
@@ -90,6 +111,41 @@ export function emptyInput(): CarInput {
   };
 }
 
+/**
+ * A car's tuning, chosen in the garage. Both values run 0..1 with 0.5 the
+ * balanced default. A stronger magnet pulls the car into the slot (more
+ * corner grip) but drags on the rails (lower top speed, faster tyre wear);
+ * a short gear launches hard out of corners but runs out of revs on the
+ * straights, a long gear the opposite.
+ */
+export interface CarSetup {
+  magnet: number;
+  gear: number;
+}
+
+export const DEFAULT_SETUP: CarSetup = { magnet: 0.5, gear: 0.5 };
+
+/** Clamp an untrusted setup (storage, network) into range. */
+export function sanitizeSetup(raw: unknown): CarSetup {
+  const r = (raw ?? {}) as Partial<CarSetup>;
+  const unit = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? clamp(v, 0, 1) : 0.5);
+  return { magnet: unit(r.magnet), gear: unit(r.gear) };
+}
+
+/** What a setup does to the car, as multipliers on the base physics. */
+export function setupFactors(setup: CarSetup | undefined): {
+  grip: number; topSpeed: number; accel: number; wear: number;
+} {
+  const m = setup ? clamp(setup.magnet, 0, 1) : 0.5;
+  const g = setup ? clamp(setup.gear, 0, 1) : 0.5;
+  return {
+    grip: 0.86 + 0.28 * m,
+    topSpeed: (1.03 - 0.06 * m) * (0.95 + 0.1 * g),
+    accel: 1.135 - 0.27 * g,
+    wear: 0.9 + 0.2 * m,
+  };
+}
+
 export interface Penalty {
   seconds: number;
   reason: string;
@@ -106,6 +162,8 @@ export interface CarState {
   horn: boolean;
   /** True for AI drivers: they never ready up and never jump the start. */
   robot: boolean;
+  /** Garage setup: magnet strength and gear ratio. */
+  setup: CarSetup;
   /** Set once this car false-starts at the lights: it is demoted to the back
    * of the grid and its throttle is ignored until lights out. */
   jumpStart: boolean;
@@ -182,6 +240,12 @@ export interface CarVisual {
   design?: number;
   /** True while this car's horn is sounding. */
   horn?: boolean;
+  /** Round-trip time to the host in ms (remote human drivers only). */
+  ping?: number;
+  /** Garage setup, so a guest predicts its own car with the right physics. */
+  setup?: CarSetup;
+  /** A time-trial ghost: drawn translucent, never collides. */
+  ghost?: boolean;
   s: number;
   lateral: number;
   speed: number;
@@ -229,7 +293,27 @@ export interface SessionState {
   /** F1 start: how many of the five red lights are lit (0–5). For races in
    * the countdown phase; 0 again once the lights have gone out. */
   startLights: number;
+  /** Fuel burn / tyre wear multiplier for this session, scaled to the race
+   * length so every race of five laps or more needs one stop. */
+  consumption?: number;
 }
+
+/** Race distance: a number of laps, or a timed race in minutes. */
+export interface RaceLength {
+  laps: number;
+  minutes: number;
+}
+
+export const RACE_LENGTH_OPTIONS: { id: string; label: string; length: RaceLength }[] = [
+  { id: 'l3', label: '3 laps (sprint, no stop)', length: { laps: 3, minutes: 0 } },
+  { id: 'l5', label: '5 laps', length: { laps: 5, minutes: 0 } },
+  { id: 'l8', label: '8 laps', length: { laps: 8, minutes: 0 } },
+  { id: 'l12', label: '12 laps', length: { laps: 12, minutes: 0 } },
+  { id: 'l20', label: '20 laps (endurance)', length: { laps: 20, minutes: 0 } },
+  { id: 't3', label: '3 minutes', length: { laps: 0, minutes: 3 } },
+  { id: 't5', label: '5 minutes', length: { laps: 0, minutes: 5 } },
+  { id: 't10', label: '10 minutes', length: { laps: 0, minutes: 10 } },
+];
 
 export interface ResultRow {
   carId: number;

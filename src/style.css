@@ -694,3 +694,64 @@ html.mobile-ui .mobile-small.horn-hold { touch-action: none; }
 .hud.role-host .role-chip .small { color: #b9b0ff; }
 .hud.role-guest .role-chip { border-color: rgba(78,227,106,.5); }
 .hud.role-guest .role-chip .small { color: var(--green); }
+
+/* ---------- Car setup sliders ---------- */
+.profile-row.setup-row > .muted { width: 52px; }
+.setup-row input[type="range"] { flex: 1; min-width: 80px; accent-color: var(--accent); }
+.setup-end { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+
+/* ---------- Time trial delta ---------- */
+.session-bar .delta { font-family: 'Rajdhani'; font-size: 18px; font-weight: 700; margin-top: 2px; color: var(--muted); }
+.session-bar .delta.ahead { color: var(--green); }
+.session-bar .delta.behind { color: var(--red); }
+.stand-row .ping { color: var(--green); }
+.stand-row .ping.bad { color: var(--amber); }
+
+/* ---------- Settings, tutorial, championship ---------- */
+.settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+.settings-grid h3 { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); margin: 14px 0 8px; }
+.setting-row { display: flex; align-items: center; gap: 10px; justify-content: space-between; font-size: 13px; padding: 5px 0; }
+.setting-row > span:first-child { color: #cbd5e5; }
+.setting-row input[type="range"] { flex: 1; accent-color: var(--accent); }
+.setting-row b { width: 42px; text-align: right; font-size: 12px; }
+.setting-row input:not([type]), .setting-row select { min-width: 180px; }
+.key-bind { min-width: 110px; }
+.tutorial-dots { display: flex; gap: 6px; margin: 4px 0 6px; }
+.tutorial-dots span { width: 22px; height: 4px; border-radius: 2px; background: rgba(255,255,255,.14); }
+.tutorial-dots span.on { background: var(--accent); }
+.tutorial-title { font-size: 20px !important; letter-spacing: 0 !important; text-transform: none !important; color: #fff !important; }
+.tutorial-body { font-size: 14px; line-height: 1.55; color: #d6deeb; max-width: 620px; }
+.tutorial-body ul { padding-left: 20px; margin: 8px 0; }
+.tutorial-body li { margin-bottom: 6px; }
+.champ-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px; max-height: 260px; overflow: auto; margin-top: 8px; }
+.champ-pick { font-size: 13px; display: flex; gap: 8px; align-items: center; background: rgba(255,255,255,.04); border-radius: 8px; padding: 6px 9px; cursor: pointer; }
+.lap-chip.active { background: var(--accent); color: #041018; font-weight: 700; }
+label.btn { cursor: pointer; }
+@media (max-width: 720px) { .settings-grid { grid-template-columns: 1fr; } }
+
+/* ---------- Instant replay ---------- */
+.replay-bar {
+  position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 6;
+  display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 14px;
+  background: rgba(8, 12, 22, .86); border: 1px solid rgba(255,255,255,.12); backdrop-filter: blur(10px);
+  width: min(760px, calc(100vw - 32px));
+}
+.replay-bar input[type="range"] { flex: 1; accent-color: var(--red); }
+.replay-tag { font-family: 'Rajdhani'; font-weight: 700; letter-spacing: .12em; color: var(--red); white-space: nowrap; }
+.replay-time { font-size: 12px; color: var(--muted); white-space: nowrap; min-width: 92px; text-align: right; }
+
+/* ---------- Split screen ---------- */
+.p2-hud {
+  position: absolute; left: 50%; transform: translateX(-50%); top: calc(50% + 10px); z-index: 3; pointer-events: none;
+  text-align: center;
+  padding: 10px 14px; border-radius: 12px; background: rgba(8, 12, 22, .72); border: 1px solid rgba(255,255,255,.1);
+  min-width: 210px;
+}
+.p2-hud::before {
+  content: ''; position: fixed; left: 0; right: 0; top: 50%; height: 2px; background: rgba(255,255,255,.25);
+}
+.p2-name { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--accent); }
+.p2-speed { font-family: 'Rajdhani'; font-size: 32px; font-weight: 700; line-height: 1.1; }
+.p2-speed small { font-size: 12px; color: var(--muted); }
+.p2-row { font-size: 12px; color: #cbd5e5; margin-top: 2px; }
+.p2-status { margin-top: 6px; font-weight: 800; color: var(--red); letter-spacing: .06em; }

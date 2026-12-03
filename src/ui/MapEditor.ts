@@ -4,6 +4,17 @@ import { uid } from '../core/types';
 import { validateMap } from '../track/MapFormat';
 import { checkTrack, type TrackIssues } from '../track/TrackCheck';
 import { TrackModel } from '../track/TrackModel';
+import { STARTER_PIT, chainGap, piecesToMap, sanitizePieces, starterPieces } from '../track/Pieces';
+import { encodeTrackLink } from '../track/ShareLink';
+import { PieceEditor } from './PieceEditor';
+import type { TrackPiece } from '../core/types';
+
+type EditorMode = 'freehand' | 'pieces';
+
+const HEAD_HINT: Record<EditorMode, string> = {
+  freehand: 'Click empty space to add a point · drag points to move · right-click a point to delete · “Race this track” brings you straight back here afterwards',
+  pieces: 'Snap set pieces together from the palette · click a piece to select it, then replace it from the palette or press Del · Ctrl+Z undoes · close the loop to race',
+};
 
 interface EditorCallbacks {
   onSave(map: MapDefinition): void;
@@ -37,6 +48,9 @@ export class MapEditor {
   /** Debounce handle for the usability check — it must not run per drag frame. */
   private checkTimer: number | null = null;
   private issueKey = '';
+  private mode: EditorMode = 'freehand';
+  private pieceEditor: PieceEditor | null = null;
+  private keyHandler: ((e: KeyboardEvent) => void) | null = null;
 
   constructor(root: HTMLElement, source: MapDefinition | undefined, callbacks: EditorCallbacks) {
     this.callbacks = callbacks;
@@ -52,6 +66,9 @@ export class MapEditor {
         pit: { start: 0.01, end: 0.15 },
       };
     this.map.id = source?.id ?? uid('custom_');
+    const storedPieces = sanitizePieces(this.map.pieces);
+    if (storedPieces) this.mode = 'pieces';
+    else delete this.map.pieces;
 
     this.root = document.createElement('div');
     this.root.className = 'editor';
@@ -59,12 +76,18 @@ export class MapEditor {
       <div class="editor-head">
         <div>
           <h2>Track Editor</h2>
-          <p class="muted">Click empty space to add a point · drag points to move · right-click a point to delete · “Race this track” brings you straight back here afterwards</p>
+          <p class="muted" id="ed-head-hint"></p>
         </div>
         <button class="btn ghost" data-act="close">Close</button>
       </div>
       <div class="editor-body">
         <div class="editor-side">
+          <div class="ed-mode" role="tablist">
+            <button class="ed-mode-btn" data-mode="freehand" role="tab">Freehand</button>
+            <button class="ed-mode-btn" data-mode="pieces" role="tab">Set pieces</button>
+          </div>
+          <p class="hint ed-mode-hint" id="ed-mode-hint"></p>
+          <div id="ed-pieces-slot"></div>
           <label>Name <input id="ed-name" maxlength="60" value="${escapeHtml(this.map.name)}" /></label>
           <label>Author <input id="ed-author" maxlength="40" value="${escapeHtml(this.map.author)}" /></label>
           <label>Theme <select id="ed-theme">
@@ -82,15 +105,23 @@ export class MapEditor {
             <input id="ed-bridge-h" type="range" min="3" max="10" step="0.5" value="5" /></label>
           <p class="hint">Where several passes overlap, the levels stack automatically: a triple crossing becomes 5 m over 10 m over the table.</p>
           <div class="crossing-list" id="ed-crossings"></div>
-          <label>Lane-change points <span class="value" id="ed-lc-v">6</span>
+          <label>Banked corners <span class="value" id="ed-bank-v">Flat</span>
+            <input id="ed-bank" type="range" min="0" max="30" step="1" value="0" /></label>
+          <p class="hint">How far the tightest corners lean in; gentler corners lean less and straights stay flat. Banking adds grip, so cars carry more speed.</p>
+          <label class="freehand-only">Lane-change points <span class="value" id="ed-lc-v">6</span>
             <input id="ed-lc" type="range" min="0" max="12" step="1" value="6" /></label>
-          <p class="hint">The pit lane runs along the outside of the track between these two points of the lap. Lane-change points alternate between two-way and one-way. Wherever the track crosses itself, choose a bridge (one pass is lifted over the other) or a flat crossing.</p>
+          <p class="hint"><span class="freehand-only">Lane-change points alternate between two-way and one-way. </span><span class="pieces-only">Lane changes come from the lane-change pieces. </span>The pit lane runs along the outside of the track between the pit start and end points of the lap. Wherever the track crosses itself, choose a bridge (one pass is lifted over the other) or a flat crossing.</p>
           <div class="editor-issues" id="ed-issues"></div>
           <div class="editor-actions">
             <button class="btn primary" data-act="save">Save to library</button>
             <button class="btn" data-act="test">Race this track</button>
             <button class="btn" data-act="export">Export JSON</button>
-            <button class="btn danger" data-act="clear">Clear points</button>
+            <button class="btn danger" data-act="clear" id="ed-clear">Clear points</button>
+            <button class="btn ed-share-btn" data-act="share">Copy share link</button>
+          </div>
+          <div class="ed-share" id="ed-share" hidden>
+            <span class="hint">Copy this link and send it — opening it loads the track:</span>
+            <input id="ed-share-url" readonly />
           </div>
           <div class="editor-status" id="ed-status"></div>
         </div>
@@ -119,12 +150,134 @@ export class MapEditor {
     (this.root.querySelector('#ed-bridge-h-v') as HTMLElement).textContent = `${bridgeH.value} m`;
     lc.value = String(this.map.laneChanges?.length ?? 6);
     (this.root.querySelector('#ed-lc-v') as HTMLElement).textContent = lc.value;
+    const bank = this.root.querySelector('#ed-bank') as HTMLInputElement;
+    bank.value = String(Math.round(this.map.banking ?? 0));
+    this.showBanking();
+    if (storedPieces) this.startPieces(storedPieces);
+    this.applyMode();
 
     this.bindInputs();
     this.bindCanvas();
     this.draw();
     this.observer = new ResizeObserver(() => this.draw());
     this.observer.observe(this.canvas);
+    this.keyHandler = (e) => this.onKey(e);
+    window.addEventListener('keydown', this.keyHandler);
+  }
+
+  // --- modes ---------------------------------------------------------------
+
+  private startPieces(pieces: TrackPiece[]): void {
+    this.pieceEditor?.panel.remove();
+    this.pieceEditor = new PieceEditor(pieces, {
+      onChange: () => { this.syncPieces(); this.draw(); },
+      setStatus: (text, error) => this.setStatus(text, error),
+    });
+    const slot = this.root.querySelector('#ed-pieces-slot') as HTMLElement;
+    slot.replaceChildren(this.pieceEditor.panel);
+    this.syncPieces();
+  }
+
+  /** Rebuild the map from the piece chain whenever it is closed. */
+  private syncPieces(): void {
+    if (!this.pieceEditor) return;
+    const pieces = this.pieceEditor.pieces;
+    this.map.pieces = pieces.map((p) => ({ ...p }));
+    if (!chainGap(pieces).closed) return;
+    try {
+      this.map = piecesToMap(this.map, pieces);
+    } catch (err) {
+      this.setStatus((err as Error).message, true);
+    }
+    this.syncLaneSlider();
+  }
+
+  private syncPitSliders(): void {
+    const pit0 = this.root.querySelector('#ed-pit0') as HTMLInputElement;
+    const pit1 = this.root.querySelector('#ed-pit1') as HTMLInputElement;
+    pit0.value = String(Math.round(this.map.pit.start * 100));
+    pit1.value = String(Math.round(this.map.pit.end * 100));
+    (this.root.querySelector('#ed-pit0-v') as HTMLElement).textContent = `${pit0.value}%`;
+    (this.root.querySelector('#ed-pit1-v') as HTMLElement).textContent = `${pit1.value}%`;
+  }
+
+  private syncLaneSlider(): void {
+    const lc = this.root.querySelector('#ed-lc') as HTMLInputElement;
+    lc.value = String(this.map.laneChanges?.length ?? 0);
+    (this.root.querySelector('#ed-lc-v') as HTMLElement).textContent = lc.value;
+  }
+
+  private pieceChainOpen(): boolean {
+    return this.mode === 'pieces' && (!this.pieceEditor || !this.pieceEditor.gap().closed);
+  }
+
+  private setMode(next: EditorMode): void {
+    if (next === this.mode) return;
+    if (next === 'freehand') {
+      if (this.pieceChainOpen()) {
+        this.setStatus('Close the loop first — only a closed piece track can become freehand points', true);
+        return;
+      }
+      // One-way: the pieces become plain control points.
+      delete this.map.pieces;
+      this.pieceEditor?.panel.remove();
+      this.pieceEditor = null;
+      this.mode = 'freehand';
+      this.setStatus('Converted the pieces to freehand control points', false);
+    } else {
+      const drawn = this.map.points.length >= 4;
+      if (drawn && !window.confirm('Set pieces mode starts a new layout from a starter oval and replaces the freehand drawing. Continue?')) {
+        return;
+      }
+      this.mode = 'pieces';
+      this.selected = -1;
+      this.map.pit = { ...STARTER_PIT };
+      this.syncPitSliders();
+      this.startPieces(starterPieces());
+      this.setStatus('Started from a starter oval — add, replace or delete pieces', false);
+    }
+    this.crossingKey = '';
+    this.applyMode();
+    this.draw();
+  }
+
+  /** Show the controls of the current mode. */
+  private applyMode(): void {
+    const pieces = this.mode === 'pieces';
+    this.root.classList.toggle('mode-pieces', pieces);
+    this.root.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((b) => {
+      const on = b.dataset.mode === this.mode;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', String(on));
+    });
+    (this.root.querySelector('#ed-head-hint') as HTMLElement).textContent = HEAD_HINT[this.mode];
+    (this.root.querySelector('#ed-mode-hint') as HTMLElement).textContent = pieces
+      ? 'Switching to Freehand turns the pieces into control points — that is one way, the piece list is not kept.'
+      : 'Set pieces starts a new layout from real slot-car set pieces.';
+    (this.root.querySelector('#ed-clear') as HTMLElement).textContent = pieces ? 'Clear pieces' : 'Clear points';
+    this.canvas.style.cursor = pieces ? 'pointer' : '';
+  }
+
+  private onKey(e: KeyboardEvent): void {
+    if (this.mode !== 'pieces' || !this.pieceEditor) return;
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      this.pieceEditor.undo();
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (this.pieceEditor.selected >= 0) { e.preventDefault(); this.pieceEditor.deleteSelected(); }
+    } else if (e.key === 'Escape' && this.pieceEditor.selected >= 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.pieceEditor.select(-1);
+      this.draw();
+    }
+  }
+
+  private showBanking(): void {
+    const v = Number((this.root.querySelector('#ed-bank') as HTMLInputElement).value);
+    (this.root.querySelector('#ed-bank-v') as HTMLElement).textContent = v > 0 ? `${v}°` : 'Flat';
   }
 
   private bindInputs(): void {
@@ -171,6 +324,15 @@ export class MapEditor {
       (this.root.querySelector('#ed-bridge-h-v') as HTMLElement).textContent = `${bridgeH.value} m`;
       updateElevation();
     };
+    const bank = this.root.querySelector('#ed-bank') as HTMLInputElement;
+    bank.oninput = () => {
+      const v = Math.max(0, Math.min(30, Number(bank.value)));
+      if (v > 0) this.map.banking = v; else delete this.map.banking;
+      this.showBanking();
+    };
+    this.root.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((b) => {
+      b.onclick = () => this.setMode(b.dataset.mode as EditorMode);
+    });
     lc.oninput = () => {
       const n = Number(lc.value);
       (this.root.querySelector('#ed-lc-v') as HTMLElement).textContent = lc.value;
@@ -186,7 +348,11 @@ export class MapEditor {
       btn.onclick = () => {
         switch (btn.dataset.act) {
           case 'close': this.callbacks.onClose(); break;
-          case 'clear': this.map.points = []; this.selected = -1; this.draw(); break;
+          case 'clear':
+            if (this.pieceEditor) this.pieceEditor.clear();
+            else { this.map.points = []; this.selected = -1; this.draw(); }
+            break;
+          case 'share': void this.share(); break;
           case 'save': this.submit('save'); break;
           case 'test': this.submit('test'); break;
           case 'export': this.submit('export'); break;
@@ -195,11 +361,19 @@ export class MapEditor {
     });
   }
 
-  private submit(mode: 'save' | 'test' | 'export'): void {
+  /** Validate and check the map; null (with the reason shown) if it is not usable yet. */
+  private prepare(): MapDefinition | null {
+    if (this.pieceChainOpen()) {
+      const g = this.pieceEditor?.gap();
+      this.setStatus(g && this.pieceEditor?.pieces.length
+        ? `The piece track is not closed yet (gap ${g.gap.toFixed(1)} m) — try “Close loop”`
+        : 'Lay down some pieces first', true);
+      return null;
+    }
     const result = validateMap(this.map);
     if (!result.ok || !result.map) {
       this.setStatus(result.errors.join(' · '), true);
-      return;
+      return null;
     }
     this.map = result.map;
     // A track may only be saved, exported or raced once it is actually
@@ -208,14 +382,46 @@ export class MapEditor {
     if (issues.errors.length) {
       this.setStatus(`Not raceable — ${issues.errors[0]}${issues.errors.length > 1
         ? ` (and ${issues.errors.length - 1} more)` : ''}`, true);
-      return;
+      return null;
     }
     const warn = issues.warnings.length
       ? ` — ${issues.warnings.length} warning${issues.warnings.length === 1 ? '' : 's'}, see the list` : '';
     this.setStatus(`Track looks good!${warn}`, false);
+    return this.map;
+  }
+
+  private submit(mode: 'save' | 'test' | 'export'): void {
+    if (!this.prepare()) return;
     if (mode === 'save') this.callbacks.onSave(this.map);
     else if (mode === 'test') this.callbacks.onTest(this.map);
     else this.callbacks.onExport(this.map);
+  }
+
+  /** Copy a `#track=` link to the clipboard; show it in a field if that fails. */
+  private async share(): Promise<void> {
+    const map = this.prepare();
+    if (!map) return;
+    const box = this.root.querySelector('#ed-share') as HTMLElement;
+    const field = this.root.querySelector('#ed-share-url') as HTMLInputElement;
+    let link: string;
+    try {
+      link = await encodeTrackLink(map);
+    } catch (err) {
+      this.setStatus(`Could not build the link: ${(err as Error).message}`, true);
+      return;
+    }
+    field.value = link;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('no clipboard');
+      await navigator.clipboard.writeText(link);
+      box.hidden = true;
+      this.setStatus(`Share link copied to the clipboard (${link.length} characters)`, false);
+    } catch {
+      box.hidden = false;
+      field.focus();
+      field.select();
+      this.setStatus('Could not reach the clipboard — copy the link below', false);
+    }
   }
 
   private setStatus(text: string, error: boolean): void {
@@ -237,7 +443,19 @@ export class MapEditor {
   }
 
   private runCheck(force = false): TrackIssues {
-    const issues = checkTrack(this.map);
+    let issues: TrackIssues;
+    if (this.pieceChainOpen()) {
+      const g = this.pieceEditor?.gap();
+      issues = {
+        errors: [!g || !this.pieceEditor?.pieces.length
+          ? 'Lay down some pieces to start a track'
+          : `The track is not closed: the end is ${g.gap.toFixed(1)} m from the start`
+            + `${Math.abs(g.headingError) > 1 ? ` and points ${Math.round(Math.abs(g.headingError))}° off` : ''}`],
+        warnings: [],
+      };
+    } else {
+      issues = checkTrack(this.map);
+    }
     const key = JSON.stringify(issues);
     if (!force && key === this.issueKey) return issues;
     this.issueKey = key;
@@ -264,7 +482,12 @@ export class MapEditor {
 
     const pts = this.map.points;
     let minX = -80, maxX = 80, minZ = -80, maxZ = 80;
-    if (pts.length) {
+    const pieceBounds = this.pieceEditor?.bounds();
+    if (pieceBounds) {
+      ({ minX, maxX, minZ, maxZ } = pieceBounds);
+    } else if (this.mode === 'pieces') {
+      minX = -40; maxX = 80; minZ = -60; maxZ = 60;
+    } else if (pts.length) {
       minX = Math.min(...pts.map((p) => p.x));
       maxX = Math.max(...pts.map((p) => p.x));
       minZ = Math.min(...pts.map((p) => p.z));
@@ -296,6 +519,12 @@ export class MapEditor {
     this.canvas.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || this.activePointer !== null) return;
       const p = local(e);
+      if (this.pieceEditor) {
+        const hit = this.pieceEditor.hitTest(this.toWorld(p.x, p.z), Math.max(this.map.width / 2 + 1, 10 / this.scale));
+        this.pieceEditor.select(hit === this.pieceEditor.selected ? -1 : hit);
+        this.draw();
+        return;
+      }
       let nearest = -1;
       let best = 16;
       this.map.points.forEach((point, i) => {
@@ -351,6 +580,7 @@ export class MapEditor {
 
     this.canvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
+      if (this.pieceEditor) return;
       const p = local(e);
       const idx = this.map.points.findIndex((point) => {
         const s = this.toScreen(point);
@@ -394,8 +624,10 @@ export class MapEditor {
     }
 
     const pts = this.map.points;
+    const pieceMode = !!this.pieceEditor;
+    const pieceOpen = this.pieceChainOpen();
     let model: TrackModel | null = null;
-    if (pts.length >= 4) {
+    if (pts.length >= 4 && !pieceOpen) {
       try {
         model = new TrackModel(this.map);
         model = this.applyBridges(model);
@@ -507,7 +739,7 @@ export class MapEditor {
         ctx.fillStyle = zone.dir === 0 ? '#2ee6ff' : '#ffb02e';
         ctx.fill();
       }
-    } else if (pts.length >= 2) {
+    } else if (pts.length >= 2 && !pieceMode) {
       ctx.beginPath();
       pts.forEach((p, i) => {
         const s = this.toScreen(p);
@@ -522,20 +754,26 @@ export class MapEditor {
       ctx.stroke();
     }
 
-    pts.forEach((p, i) => {
-      const s = this.toScreen(p);
-      ctx.beginPath();
-      ctx.arc(s.x, s.z, i === this.selected ? 8 : 6, 0, Math.PI * 2);
-      ctx.fillStyle = i === this.selected ? '#ff3b5c' : '#2ee6ff';
-      ctx.fill();
-      ctx.strokeStyle = '#0b0e15';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    });
+    if (this.pieceEditor) {
+      this.pieceEditor.draw(ctx, (p) => this.toScreen(p), this.scale, this.map.width, !!model);
+    } else {
+      pts.forEach((p, i) => {
+        const s = this.toScreen(p);
+        ctx.beginPath();
+        ctx.arc(s.x, s.z, i === this.selected ? 8 : 6, 0, Math.PI * 2);
+        ctx.fillStyle = i === this.selected ? '#ff3b5c' : '#2ee6ff';
+        ctx.fill();
+        ctx.strokeStyle = '#0b0e15';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      });
+    }
 
     ctx.fillStyle = '#7f8ba3';
     ctx.font = '12px system-ui, sans-serif';
-    ctx.fillText(`${pts.length} control points`, 12, 20);
+    ctx.fillText(this.pieceEditor
+      ? `${this.pieceEditor.pieces.length} pieces${model ? ` · ${Math.round(model.length)} m lap` : ' · open chain'}`
+      : `${pts.length} control points`, 12, 20);
 
     // Debounced so dragging a point around does not rebuild the check
     // every frame.
@@ -608,6 +846,8 @@ export class MapEditor {
   destroy(): void {
     if (this.checkTimer !== null) window.clearTimeout(this.checkTimer);
     this.checkTimer = null;
+    if (this.keyHandler) window.removeEventListener('keydown', this.keyHandler);
+    this.keyHandler = null;
     this.observer?.disconnect();
     this.observer = null;
     this.root.remove();

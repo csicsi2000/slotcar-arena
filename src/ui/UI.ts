@@ -5,6 +5,8 @@ import {
 } from '../core/types';
 import { MapEditor } from './MapEditor';
 import { CONTROLS } from './controls';
+import { RACE_LENGTH_OPTIONS, type CarSetup } from '../core/types';
+import { PlayerTwoHud, ReplayBar, type ModalApi } from './Panels';
 
 /** Who this browser is in the session: alone, running the room, or a guest in it. */
 export type NetRole = 'solo' | 'host' | 'guest';
@@ -28,6 +30,16 @@ export interface MenuData {
   safetyCarEnabled: boolean;
   /** True while the current session is a test drive of an editor draft. */
   testingCustom: boolean;
+  setup: CarSetup;
+  /** Race distance id (RACE_LENGTH_OPTIONS). */
+  raceLength: string;
+  splitScreen: boolean;
+  /** The browser offers to install the game as an app. */
+  canInstall: boolean;
+  /** Guest: the host's circuit is custom and not in our library yet. */
+  canSaveTrack: boolean;
+  /** A running championship: its name and progress. */
+  championship: { name: string; round: number; rounds: number } | null;
 }
 
 export interface HUDData {
@@ -80,8 +92,20 @@ export interface HUDData {
   };
   standings: {
     id: number; name: string; colorIndex: number; position: number; lap: number;
-    bestLap: number; lastLap: number; prefix: string;
+    bestLap: number; lastLap: number; prefix: string; ping?: number;
   }[];
+  /** Time trial: lap time against the ghost (negative = ahead). */
+  timeTrial: { delta: number | null; vs: string } | null;
+}
+
+/** Extra content for the results modal. */
+export interface ResultsExtra {
+  /** HTML shown under the results table (championship standings). */
+  html?: string;
+  /** Extra buttons, emitted as actions. */
+  buttons?: { action: string; label: string; primary?: boolean }[];
+  /** Hide the default "Race again" / next-session button (guests). */
+  hideNext?: boolean;
 }
 
 function esc(s: string): string {
@@ -145,6 +169,8 @@ export class UI {
   private throttlePointer: number | null = null;
   private appliedThrottle = 0;
   private rotationLocked = false;
+  readonly replayBar: ReplayBar;
+  readonly p2Hud: PlayerTwoHud;
 
   constructor(root: HTMLElement, emit: (action: string, payload?: any) => any) {
     this.root = root;
@@ -165,6 +191,7 @@ export class UI {
           <div class="label" id="hud-session">Practice</div>
           <div class="clock" id="hud-clock">00:00.000</div>
           <div class="sub" id="hud-sub">—</div>
+          <div class="delta" id="hud-delta" style="display:none"></div>
           <div class="weekend-chips" id="hud-weekend" style="display:none">
             <span data-stage="practice">Practice</span><span data-stage="qualifying">Qualifying</span><span data-stage="grid">Grid</span><span data-stage="race">Race</span>
           </div>
@@ -303,6 +330,8 @@ export class UI {
         <div class="rotate-hint">↻ &nbsp; Rotate to play</div>
       </div>`;
     root.append(this.hud, this.toastHost, this.modalHost, rotate);
+    this.replayBar = new ReplayBar(root, emit);
+    this.p2Hud = new PlayerTwoHud(root);
     this.bindDriverControls();
     this.setupMobileMode();
     this.setupOrientation();
@@ -491,6 +520,22 @@ export class UI {
     });
   }
 
+  /** Modal plumbing for the screens in Panels.ts. */
+  get modalApi(): ModalApi {
+    return {
+      open: (html) => this.openModal(html),
+      close: () => this.closeModal(),
+      emit: (a, p) => this.emit(a, p),
+      toast: (t, k) => this.toast(t, k),
+    };
+  }
+
+  /** Hide or show the whole driving HUD (the instant replay hides it). */
+  setHudVisible(visible: boolean): void {
+    this.hud.style.display = visible ? '' : 'none';
+    this.hideToastHost(visible);
+  }
+
   get hasOverlay(): boolean {
     return !!this.menu || this.modalHost.childElementCount > 0;
   }
@@ -540,6 +585,10 @@ export class UI {
         <label class="name-field">Racer name <input id="menu-name" maxlength="18" value="${esc(data.playerName)}" /></label>
         <div class="profile-row"><span class="muted">Paint</span><div class="swatches">${swatches}</div></div>
         <div class="profile-row"><span class="muted">Car</span><div class="designs">${designs}</div></div>
+        <div class="profile-row setup-row"><span class="muted" title="Strong magnet: more grip in corners, but more tyre wear and a little less top speed">Magnet</span>
+          <span class="setup-end">loose</span><input type="range" min="0" max="100" step="5" id="menu-magnet" value="${Math.round(data.setup.magnet * 100)}" /><span class="setup-end">strong</span></div>
+        <div class="profile-row setup-row"><span class="muted" title="Short gears accelerate harder; long gears reach a higher top speed">Gearing</span>
+          <span class="setup-end">short</span><input type="range" min="0" max="100" step="5" id="menu-gear" value="${Math.round(data.setup.gear * 100)}" /><span class="setup-end">long</span></div>
         <div class="profile-note">Saved in this browser — your setup is ready next time.</div>
       </div>`;
   }
@@ -598,12 +647,21 @@ export class UI {
           <button class="btn primary" data-menu="quick">Quick Race</button>
           <button class="btn red" data-menu="weekend" title="Practice → Qualifying → Race, chained automatically">Race Weekend</button>`}
           ${data.role === 'solo' ? `
+          <button class="btn" data-menu="timetrial" title="No rivals, no wear: race your best-lap ghost">Time Trial</button>` : ''}
+          ${data.role !== 'guest' ? `
+          <button class="btn" data-menu="championship" title="A season of races with F1 points">${data.championship ? `Championship · R${Math.min(data.championship.round + 1, data.championship.rounds)}/${data.championship.rounds}` : 'Championship'}</button>` : ''}
+          ${data.role === 'solo' ? `
           <button class="btn" data-menu="host">Host Multiplayer</button>
-          <button class="btn" data-menu="join">Join Multiplayer</button>` : ''}
+          <button class="btn" data-menu="join">Join Multiplayer</button>
+          <button class="btn ghost" data-menu="spectate" title="Join a room without a car and watch the race">Watch a Race</button>` : ''}
+          ${data.canSaveTrack ? '<button class="btn" data-menu="save-host-track">Save this circuit</button>' : ''}
           ${data.testingCustom ? '<button class="btn" data-menu="edit-track">Back to Track Editor</button>' : ''}
           ${data.role === 'guest' ? '' : '<button class="btn" data-menu="editor">Track Editor</button>'}
           <button class="btn ghost" data-menu="library">Track Library</button>
           <button class="btn ghost" data-menu="controls">Controls</button>
+          <button class="btn ghost" data-menu="settings">Settings</button>
+          <button class="btn ghost" data-menu="tutorial">How to Play</button>
+          ${data.canInstall ? '<button class="btn ghost" data-menu="install" title="Install as an app — plays offline">Install App</button>' : ''}
           ${data.isMultiplayer ? '<button class="btn danger" data-menu="leave-net">Leave Session</button>' : ''}
         </div>
         <div class="menu-section-title">Session players</div>
@@ -620,6 +678,10 @@ export class UI {
             <option value="medium" ${data.difficulty === 'medium' ? 'selected' : ''}>Medium</option>
             <option value="hard" ${data.difficulty === 'hard' ? 'selected' : ''}>Hard</option>
           </select>`}
+          ${data.role === 'guest' ? '' : `
+          <span class="muted" style="margin-left:12px">Race</span>
+          <select id="menu-race-length">${RACE_LENGTH_OPTIONS.map((o) => `<option value="${o.id}" ${o.id === data.raceLength ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`}
+          ${data.role === 'solo' ? `<button class="btn small" data-menu="toggle-split" title="Two players on one screen: keyboard + keyboard, or gamepads">${data.splitScreen ? 'Split screen: On' : 'Split screen: Off'}</button>` : ''}
           <button class="btn small" data-menu="sound">${data.soundEnabled ? 'Sound: On' : 'Sound: Off'}</button>
           ${data.role === 'guest' ? '' : `<button class="btn small" data-menu="toggle-safety" title="With the safety car off, a deslotted car is simply reslotted by the marshal">${data.safetyCarEnabled ? 'Safety car: On' : 'Safety car: Off'}</button>`}
         </div>
@@ -647,6 +709,12 @@ export class UI {
     menu.querySelectorAll<HTMLButtonElement>('[data-design]').forEach((btn) => {
       btn.onclick = () => this.emit('set-design', Number(btn.dataset.design));
     });
+    const raceLength = menu.querySelector<HTMLSelectElement>('#menu-race-length');
+    if (raceLength) raceLength.onchange = () => this.emit('set-race-length', raceLength.value);
+    const magnet = menu.querySelector<HTMLInputElement>('#menu-magnet')!;
+    magnet.onchange = () => this.emit('set-setup', { magnet: Number(magnet.value) / 100 });
+    const gear = menu.querySelector<HTMLInputElement>('#menu-gear')!;
+    gear.onchange = () => this.emit('set-setup', { gear: Number(gear.value) / 100 });
     const difficulty = menu.querySelector<HTMLSelectElement>('#menu-difficulty');
     if (difficulty) {
       difficulty.onchange = () => this.emit('set-difficulty', difficulty.value);
@@ -680,6 +748,8 @@ export class UI {
         : Math.ceil(data.session.countdown).toString();
     } else if (data.session.type === 'race') {
       $('hud-clock').textContent = formatTime(data.session.clock);
+    } else if (data.session.timeLimit <= 0) {
+      $('hud-clock').textContent = formatTime(data.session.clock);
     } else {
       const remaining = Math.max(0, data.session.timeLimit - data.session.clock);
       $('hud-clock').textContent = formatTime(remaining);
@@ -688,6 +758,10 @@ export class UI {
       ? data.session.type === 'race' ? 'Watch the lights — do not jump it' : 'Grid forming'
       : gridStage
         ? 'On the grid — ready up for the race'
+        : data.timeTrial
+          ? 'Time trial — beat the ghost'
+        : data.session.type === 'race' && data.totalLaps === 0
+          ? `Lap ${data.lap + 1} · ${data.session.clock >= data.session.timeLimit ? 'last lap' : `${formatTime(Math.max(0, data.session.timeLimit - data.session.clock))} left`}`
         : data.session.type === 'race'
           ? `Lap ${Math.min(data.lap + 1, Math.max(1, data.totalLaps))} of ${data.totalLaps}`
           : data.session.phase === 'running' ? 'Session running' : 'Session complete';
@@ -729,6 +803,15 @@ export class UI {
     roleLabel.textContent = data.role === 'host' ? 'Hosting' : data.role === 'guest' ? 'Guest' : 'Network';
     // While the grid-stage results modal is open, keep its READY state live.
     if (data.weekend.ready) this.syncWeekendModal(data.weekend.ready);
+
+    const delta = $('hud-delta');
+    delta.style.display = data.timeTrial ? '' : 'none';
+    if (data.timeTrial) {
+      const d = data.timeTrial.delta;
+      delta.textContent = d === null ? `vs ${data.timeTrial.vs}` : `${d <= 0 ? '−' : '+'}${Math.abs(d).toFixed(2)} vs ${data.timeTrial.vs}`;
+      delta.classList.toggle('ahead', d !== null && d <= 0);
+      delta.classList.toggle('behind', d !== null && d > 0);
+    }
 
     const banner = $('hud-safety-banner');
     banner.style.display = data.safety.active ? '' : 'none';
@@ -840,7 +923,7 @@ export class UI {
         <span class="pos">${s.position}</span>
         <span class="dot" style="background:${hex(CAR_COLORS[s.colorIndex % CAR_COLORS.length])}"></span>
         <span class="nm">${esc(s.name)}${s.prefix === 'me' ? ' (you)' : ''}</span>
-        <span class="lap">L${s.lap} · ${formatTime(s.bestLap)}</span>
+        <span class="lap">L${s.lap} · ${formatTime(s.bestLap)}${s.ping !== undefined ? ` · <span class="ping ${s.ping > 150 ? 'bad' : ''}">${Math.round(s.ping)}ms</span>` : ''}</span>
       </div>`).join('');
 
     this.syncToasts(data.events);
@@ -951,6 +1034,7 @@ export class UI {
     type: SessionState['type'],
     localId: number,
     weekend?: WeekendReadyInfo,
+    extra: ResultsExtra = {},
   ): void {
     const body = rows.map((r) => `
       <tr class="${r.carId === localId ? 'me' : ''}">
@@ -969,10 +1053,13 @@ export class UI {
         <thead><tr><th>Pos</th><th>Driver</th><th>Laps</th><th>Best lap</th><th>Total</th><th>Penalty</th></tr></thead>
         <tbody>${body}</tbody>
       </table>
+      ${extra.html ?? ''}
       <div class="modal-actions">
         ${weekend ? this.weekendActions(weekend)
+        : extra.hideNext ? ''
         : next ? `<button class="btn primary" data-modal="next">Start ${next}</button>`
         : '<button class="btn primary" data-modal="again">Race again</button>'}
+        ${(extra.buttons ?? []).map((b) => `<button class="btn ${b.primary ? 'primary' : ''}" data-extra="${esc(b.action)}">${esc(b.label)}</button>`).join('')}
         ${weekend ? '' : '<button class="btn" data-modal="menu">Back to menu</button>'}
       </div>`);
     modal.querySelectorAll<HTMLButtonElement>('[data-modal]').forEach((btn) => {
@@ -984,6 +1071,9 @@ export class UI {
         else if (a === 'again') { this.closeModal(); this.emit('race'); }
         else { this.closeModal(); this.emit('open-menu'); }
       };
+    });
+    modal.querySelectorAll<HTMLButtonElement>('[data-extra]').forEach((btn) => {
+      btn.onclick = () => this.emit(btn.dataset.extra!);
     });
   }
 
@@ -1004,9 +1094,10 @@ export class UI {
   }
 
   /** In-game reference so players always know which key/button does what. */
-  showControls(gamepadConnected = false): void {
+  showControls(gamepadConnected = false, keysNote = ''): void {
     const modal = this.openModal(`
       <div class="modal-head"><h2>Controls</h2><button class="btn ghost small" data-modal="close">Close</button></div>
+      ${keysNote ? `<p class="hint"><b>Your keys:</b> ${esc(keysNote)} — change them under Settings.</p>` : ''}
       <p class="hint">Throttle is analog: the further you drag the lever or pull the right trigger, the faster the car accelerates. Like a real slot car you mostly slow down by lifting off; the brake is optional.</p>
       <table class="controls-table">
         <thead><tr><th>Action</th><th>Keyboard / mouse</th><th>Controller</th></tr></thead>
@@ -1027,6 +1118,7 @@ export class UI {
       <div class="library-row">
         <div class="grow"><b>${esc(m.name)}</b><div class="hint">${esc(m.author)} · ${m.laneCount} lanes · ${m.theme}${m.description ? ` — ${esc(m.description)}` : ''}</div></div>
         <button class="btn small" data-load="${esc(m.id)}">Load</button>
+        <button class="btn small" data-share="${esc(m.id)}" title="Copy a link that opens this circuit">Share link</button>
         ${isCustom ? `<button class="btn small" data-edit="${esc(m.id)}">Edit</button>
         <button class="btn small" data-export="${esc(m.id)}">Export</button>
         <button class="btn small danger" data-delete="${esc(m.id)}">Delete</button>` : ''}
@@ -1042,6 +1134,7 @@ export class UI {
       </div>`);
     modal.querySelectorAll<HTMLButtonElement>('[data-load]').forEach((b) => { b.onclick = () => this.emit('select-map', b.dataset.load); });
     modal.querySelectorAll<HTMLButtonElement>('[data-edit]').forEach((b) => { b.onclick = () => this.emit('edit-map', b.dataset.edit); });
+    modal.querySelectorAll<HTMLButtonElement>('[data-share]').forEach((b) => { b.onclick = () => this.emit('share-map', b.dataset.share); });
     modal.querySelectorAll<HTMLButtonElement>('[data-export]').forEach((b) => { b.onclick = () => this.emit('export-map', b.dataset.export); });
     modal.querySelectorAll<HTMLButtonElement>('[data-delete]').forEach((b) => { b.onclick = () => this.emit('delete-map', b.dataset.delete); });
     modal.querySelectorAll<HTMLButtonElement>('[data-modal]').forEach((b) => {

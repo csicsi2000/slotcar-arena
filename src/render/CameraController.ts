@@ -113,9 +113,9 @@ export class CameraController {
       const heading = focus.deslotted
         ? focus.worldAngle
         : this.track.headingAt(focus.s) + (focus.yawOffset ?? 0);
-      const ground = focus.deslotted ? (focus.worldY ?? 0) : (sample?.y ?? 0);
+      const ground = focus.deslotted ? (focus.worldY ?? 0) : this.track.surfaceY(focus.s, focus.lateral);
       const carQuaternion = new THREE.Quaternion().setFromEuler(new THREE.Euler(
-        focus.deslotted ? 0 : slip * 0.22,
+        focus.deslotted ? 0 : slip * 0.22 - this.track.bankAt(focus.s),
         -heading - slip,
         focus.deslotted ? 0 : this.track.slopeAt(focus.s),
         'YZX',
@@ -144,7 +144,8 @@ export class CameraController {
         const angle = focus.deslotted ? focus.worldAngle : this.track.headingAt(focus.s);
         const fx = Math.cos(angle);
         const fz = Math.sin(angle);
-        const ground = focus.deslotted ? (focus.worldY ?? 0) : (sample?.y ?? 0);
+        const ground = focus.deslotted ? (focus.worldY ?? 0) : this.track.surfaceY(focus.s, focus.lateral);
+        void sample;
         const behind = 9.5 * this.followZoom;
         const height = 4.8 * this.followZoom;
         desired = new THREE.Vector3(pos.x - fx * behind, ground + height, pos.z - fz * behind);

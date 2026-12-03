@@ -129,6 +129,7 @@ export class OwnCarPredictor {
       addPenalty: () => {},
       emit: () => {},
       random: Math.random,
+      consumption: session.consumption ?? 1,
     };
     stepCar(car, input, dt, ctx);
     return {
@@ -156,7 +157,7 @@ export class OwnCarPredictor {
   /** Replace the ghost with the authoritative visual, aligned in every
    * field the ghost's physics continues from. */
   private seed(v: CarVisual, track: TrackModel): void {
-    const car = createCar(v.id, v.name, v.colorIndex, track, v.s, v.lane, false, v.design);
+    const car = createCar(v.id, v.name, v.colorIndex, track, v.s, v.lane, false, v.design, v.setup);
     car.s = track.wrapS(v.s);
     car.prevS = car.s;
     car.speed = v.speed;

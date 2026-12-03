@@ -236,6 +236,22 @@ export function cockpitEye(style: number): { x: number; y: number } {
 }
 
 /** Instantiates and positions detailed 3D slot cars with sculpted bodies and details. */
+/** Turn a freshly built car into a translucent time-trial ghost. Every car
+ * owns its own materials, so this never leaks onto a real car. */
+function makeGhost(group: THREE.Group): void {
+  group.traverse((node) => {
+    const mesh = node as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.castShadow = false;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of mats) {
+      mat.transparent = true;
+      mat.opacity = Math.min(mat.opacity, 1) * 0.34;
+      mat.depthWrite = false;
+    }
+  });
+}
+
 export class CarRenderer {
   readonly group = new THREE.Group();
   private cars = new Map<number, CarObject>();
@@ -685,7 +701,8 @@ export class CarRenderer {
     return { group, beacon, dispose: () => disposables.forEach((d) => d.dispose()) };
   }
 
-  sync(visuals: CarVisual[], localId: number, track: TrackModel, time: number): void {
+  sync(visuals: CarVisual[], localId: number | number[], track: TrackModel, time: number): void {
+    const locals = new Set(Array.isArray(localId) ? localId : [localId]);
     const ids = new Set(visuals.map((v) => v.id));
     for (const [id, obj] of this.cars) {
       if (!ids.has(id)) {
@@ -699,7 +716,8 @@ export class CarRenderer {
     for (const visual of visuals) {
       let obj = this.cars.get(visual.id);
       const style = styleOf(visual);
-      if (obj && obj.buildKey !== `${visual.colorIndex}|${style}`) {
+      const buildKey = `${visual.colorIndex}|${style}|${visual.ghost ? 'ghost' : 'car'}`;
+      if (obj && obj.buildKey !== buildKey) {
         // The driver picked another paint or body between sessions.
         obj.label.material.map?.dispose();
         obj.group.removeFromParent();
@@ -709,6 +727,8 @@ export class CarRenderer {
       }
       if (!obj) {
         obj = this.build(visual.colorIndex, style);
+        obj.buildKey = buildKey;
+        if (visual.ghost) makeGhost(obj.group);
         this.cars.set(visual.id, obj);
         this.group.add(obj.group);
       }
@@ -718,7 +738,7 @@ export class CarRenderer {
         : track.pointAt(visual.s, visual.lateral);
       // On a lane-change branch the car yaws to follow the moulded slot.
       const angle = visual.deslotted ? visual.worldAngle : track.headingAt(visual.s) + (visual.yawOffset ?? 0);
-      const y = visual.deslotted ? (visual.worldY ?? 0) : (sample?.y ?? 0);
+      const y = visual.deslotted ? (visual.worldY ?? 0) : track.surfaceY(visual.s, visual.lateral);
       obj.group.position.set(pos.x, y + RIDE_HEIGHT, pos.z);
 
       // Oversteer slip: the tail steps out, so the nose points INTO the
@@ -740,15 +760,18 @@ export class CarRenderer {
         : track.slopeAt(visual.s);
       // Roll: weight transfer banks a drifting car toward the outside of the
       // corner, curvature-signed like the slip yaw above.
-      obj.group.rotation.x = !visual.deslotted && sample ? slipHeading * 0.22 : 0;
+      // On banked corners the whole car leans with the road (+lateral is the
+      // car's local -Z, so a bank lowering +lateral is a negative X roll).
+      obj.group.rotation.x = !visual.deslotted && sample ? slipHeading * 0.22 - track.bankAt(visual.s) : 0;
 
-      obj.ring.visible = visual.id === localId;
+      const isLocal = locals.has(visual.id);
+      obj.ring.visible = isLocal && !visual.ghost;
 
-      const key = `${visual.name}|${visual.id === localId}`;
+      const key = `${visual.name}|${isLocal}`;
       if (key !== obj.labelKey) {
         const mat = obj.label.material;
         mat.map?.dispose();
-        mat.map = nameTexture(visual.name, CAR_COLORS[visual.colorIndex % CAR_COLORS.length], visual.id === localId);
+        mat.map = nameTexture(visual.name, CAR_COLORS[visual.colorIndex % CAR_COLORS.length], isLocal);
         mat.needsUpdate = true;
         obj.labelKey = key;
       }

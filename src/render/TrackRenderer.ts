@@ -35,10 +35,10 @@ function makeRibbonGeometry(
   for (let i = 0; i < total; i++) {
     const s = track.wrapS(startS + (i / count) * length);
     const sample = track.sampleAt(s);
-    const y = sample.y + yOffset;
+    // Per-edge heights follow the bank of the road.
     positions.push(
-      sample.pos.x + sample.normal.x * latA, y, sample.pos.z + sample.normal.z * latA,
-      sample.pos.x + sample.normal.x * latB, y, sample.pos.z + sample.normal.z * latB,
+      sample.pos.x + sample.normal.x * latA, track.surfaceY(s, latA) + yOffset, sample.pos.z + sample.normal.z * latA,
+      sample.pos.x + sample.normal.x * latB, track.surfaceY(s, latB) + yOffset, sample.pos.z + sample.normal.z * latB,
     );
     const hex = options.colorFn ? options.colorFn(s) : 0xffffff;
     const c = new THREE.Color(hex);
@@ -134,7 +134,6 @@ function flatDecal(
   track: TrackModel, s: number, lateral: number, along: number, across: number,
   texture: THREE.Texture, opacity = 1,
 ): THREE.Mesh {
-  const sample = track.sampleAt(s);
   const p = track.pointAt(s, lateral);
   const mesh = new THREE.Mesh(
     new THREE.PlaneGeometry(along, across),
@@ -142,10 +141,12 @@ function flatDecal(
       map: texture, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false,
     }),
   );
-  mesh.position.set(p.x, sample.y + 0.07, p.z);
+  mesh.position.set(p.x, track.surfaceY(s, lateral) + 0.07, p.z);
   const yaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -track.headingAt(s));
+  // Lean with the banked road (rotation about the tangent).
+  const bank = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -track.bankAt(s));
   const flat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
-  mesh.quaternion.copy(yaw).multiply(flat);
+  mesh.quaternion.copy(yaw).multiply(bank).multiply(flat);
   return mesh;
 }
 
@@ -187,10 +188,11 @@ export function makeCenterStrip(
     const bU = Math.min(u + 0.05, startS + length);
     const slope = (center(track.wrapS(bU)) - center(track.wrapS(aU))) / (bU - aU || 1e-9);
     const k = Math.sqrt(1 + slope * slope);
-    const y = sample.y + yOffset;
+    const latA = lat + offA * k;
+    const latB = lat + offB * k;
     positions.push(
-      sample.pos.x + sample.normal.x * (lat + offA * k), y, sample.pos.z + sample.normal.z * (lat + offA * k),
-      sample.pos.x + sample.normal.x * (lat + offB * k), y, sample.pos.z + sample.normal.z * (lat + offB * k),
+      sample.pos.x + sample.normal.x * latA, track.surfaceY(s, latA) + yOffset, sample.pos.z + sample.normal.z * latA,
+      sample.pos.x + sample.normal.x * latB, track.surfaceY(s, latB) + yOffset, sample.pos.z + sample.normal.z * latB,
     );
     c.setHex(colorFn(s));
     colors.push(c.r, c.g, c.b, c.r, c.g, c.b);
@@ -229,10 +231,9 @@ function makeBetweenRibbon(
     const sample = track.sampleAt(s);
     const a = latA(s);
     const b = latB(s);
-    const y = sample.y + yOffset;
     positions.push(
-      sample.pos.x + sample.normal.x * a, y, sample.pos.z + sample.normal.z * a,
-      sample.pos.x + sample.normal.x * b, y, sample.pos.z + sample.normal.z * b,
+      sample.pos.x + sample.normal.x * a, track.surfaceY(s, a) + yOffset, sample.pos.z + sample.normal.z * a,
+      sample.pos.x + sample.normal.x * b, track.surfaceY(s, b) + yOffset, sample.pos.z + sample.normal.z * b,
     );
     colors.push(c.r, c.g, c.b, c.r, c.g, c.b);
   }
@@ -476,7 +477,7 @@ export class TrackRenderer {
       if (!usable) continue;
       const p = track.pointAt(zone.s - 1.0, track.laneOffset(lane) + 0.45);
       const dot = new THREE.Mesh(sensorGeo, sensorMat);
-      dot.position.set(p.x, track.sampleAt(zone.s - 1.0).y + 0.045, p.z);
+      dot.position.set(p.x, track.surfaceY(zone.s - 1.0, track.laneOffset(lane) + 0.45) + 0.045, p.z);
       this.group.add(dot);
     }
   }
@@ -771,7 +772,7 @@ export class TrackRenderer {
       if (this.props.blocked(p, 0.45, 0.45)) continue;
       this.props.reserve(p, 0.45);
       const stack = new THREE.Mesh(tyreGeo, idx % 2 === 0 ? redMat : whiteMat);
-      stack.position.set(p.x, sample.y + 0.34, p.z);
+      stack.position.set(p.x, track.surfaceY(s, outside * (half + 1.45)) + 0.34, p.z);
       stack.castShadow = true;
       this.group.add(stack);
       idx++;
@@ -785,7 +786,7 @@ export class TrackRenderer {
     for (let i = 0; i <= count; i++) {
       const s = track.wrapS(startS + (i / count) * length);
       const p = track.pointAt(s, lateral);
-      const y = track.sampleAt(s).y;
+      const y = track.surfaceY(s, lateral);
       positions.push(p.x, y + 0.02, p.z, p.x, y + height, p.z);
       if (i < count) {
         const a = i * 2;
@@ -882,7 +883,8 @@ export class TrackRenderer {
         const sample = track.sampleAt(s);
         const x = sample.pos.x + sample.normal.x * side;
         const z = sample.pos.z + sample.normal.z * side;
-        positions.push(x, sample.y + 0.1, z, x, sample.y + 0.95, z);
+        const postY = track.surfaceY(s, side);
+        positions.push(x, postY + 0.1, z, x, postY + 0.95, z);
         const nextS = track.wrapS(((i + 1) / count) * L);
         if (i < count && (elevated(s) || elevated(nextS))) {
           const a = i * 2;
@@ -1148,7 +1150,7 @@ export class TrackRenderer {
     for (const [lat, along] of corners) {
       positions.push(
         sample.pos.x + sample.normal.x * (lateral + lat) + sample.tangent.x * along,
-        sample.y + 0.028,
+        track.surfaceY(sample.s, lateral + lat) + 0.028,
         sample.pos.z + sample.normal.z * (lateral + lat) + sample.tangent.z * along,
       );
     }

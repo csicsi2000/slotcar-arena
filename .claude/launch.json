@@ -4,12 +4,29 @@
     {
       "name": "dev",
       "runtimeExecutable": "npx",
-      "runtimeArgs": ["vite", "--port", "5174"],
+      "runtimeArgs": [
+        "vite",
+        "--port",
+        "5174",
+        "--bypass-lock"
+      ],
       "port": 5174
     },
     {
       "name": "existing-dev",
       "url": "http://localhost:5174"
+    },
+    {
+      "name": "preview",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "vite",
+        "preview",
+        "--port",
+        "4173",
+        "--strictPort"
+      ],
+      "port": 4173
     }
   ]
 }

@@ -1,4 +1,4 @@
-import type { MapDefinition, RaceSnapshot } from '../core/types';
+import type { CarSetup, MapDefinition, RaceSnapshot } from '../core/types';
 import { uid } from '../core/types';
 import type { Handshake } from './signalling';
 import { generateRoomCode, normaliseRoomCode } from './signalling';
@@ -13,10 +13,23 @@ export type P2PRole = 'host' | 'guest';
  */
 export type NetMessage =
   /** Guest → host on connect: who is driving, in which paint and body. */
-  | { type: 'hello'; name: string; colorIndex?: number; design?: number }
-  /** Guest → host: the driver changed their name / paint / body in the menu. */
-  | { type: 'profile'; name: string; colorIndex: number; design: number }
-  | { type: 'welcome'; carId: number; hostName: string }
+  /** Guest → host on connect: who is driving, in which paint, body and
+   * setup. `token` identifies this browser across reconnects, so a guest
+   * whose connection dropped gets their own car back. `spectator` joins
+   * without a car. */
+  | {
+    type: 'hello'; name: string; colorIndex?: number; design?: number; setup?: CarSetup;
+    token?: string; spectator?: boolean;
+  }
+  /** Guest → host: the driver changed their name / paint / body / setup in the menu. */
+  | { type: 'profile'; name: string; colorIndex: number; design: number; setup?: CarSetup }
+  /** Host → guest: your car (or -1 when spectating). */
+  | { type: 'welcome'; carId: number; hostName: string; spectator?: boolean; rejoined?: boolean }
+  /** Round-trip timing: either side pings, the other echoes the stamp. */
+  | { type: 'ping'; t: number }
+  | { type: 'pong'; t: number }
+  /** Guest → host: vote for an immediate rematch on the results screen. */
+  | { type: 'rematch'; want: boolean }
   | { type: 'map'; map: MapDefinition }
   | {
     type: 'input'; seq: number; throttle: number; brake: boolean; laneChangeHeld: boolean;
@@ -30,6 +43,8 @@ export interface P2PHandlers {
   onConnected(peerId: number): void;
   onDisconnected(peerId: number): void;
   onLog(text: string): void;
+  /** Guest: the link to the host dropped (not a deliberate leave). */
+  onHostLost?(): void;
 }
 
 interface Peer {
@@ -208,6 +223,8 @@ export class P2P implements Handshake {
   private roomPeer: PeerJsPeer | null = null;
   /** Host: the code guests type or open as `#room=CODE`. */
   roomCode: string | null = null;
+  /** Guest: the room last joined, for reconnecting after a drop. */
+  joinedRoom: string | null = null;
 
   constructor(handlers: P2PHandlers) {
     this.handlers = handlers;
@@ -242,6 +259,7 @@ export class P2P implements Handshake {
     channel.onclose = () => {
       if (this.closed) return;
       if (peer.id) this.handlers.onDisconnected(peer.id);
+      else if (peer === this.guestPeer) this.handlers.onHostLost?.();
     };
     channel.onmessage = (event) => {
       if (typeof event.data !== 'string') return;
@@ -321,6 +339,7 @@ export class P2P implements Handshake {
     if (this.role !== 'guest') throw new Error('Switch to Join mode first');
     const code = normaliseRoomCode(text);
     if (!code) throw new Error('That is not a room code — it has 6 letters and digits');
+    this.joinedRoom = code;
     this.leaveGuestPeer();
     this.roomPeer?.destroy();
     const room = await createPeerJs(undefined, this.roomIceServers());
@@ -367,6 +386,7 @@ export class P2P implements Handshake {
         this.handlers.onDisconnected(peer.id);
       } else if (peer === this.guestPeer) {
         this.handlers.onLog('Lost the connection to the host');
+        this.handlers.onHostLost?.();
       }
     });
     conn.on('error', (err) => console.warn('Room connection error', err));

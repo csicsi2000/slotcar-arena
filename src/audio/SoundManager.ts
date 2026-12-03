@@ -16,10 +16,23 @@ export function hornLevel(own: boolean, distance: number): number {
   return clamp(1 / (1 + distance / 22), 0.08, 0.8);
 }
 
+/** Mixer levels, each 0..1 (1 = the designed level). */
+export interface SoundLevels {
+  master: number;
+  engine: number;
+  effects: number;
+  horn: number;
+}
+
 export class SoundManager {
   enabled = true;
   private ctx?: AudioContext;
   private master?: GainNode;
+  /** Sub-mixes: engine + tyres, one-shot effects and the horn. */
+  private engineBus?: GainNode;
+  private fxBus?: GainNode;
+  private hornBus?: GainNode;
+  levels: SoundLevels = { master: 1, engine: 1, effects: 1, horn: 1 };
   private engineGain?: GainNode;
   private engineOsc?: OscillatorNode;
   private engineFilter?: BiquadFilterNode;
@@ -44,9 +57,18 @@ export class SoundManager {
       const ctx = new AudioContext();
       this.ctx = ctx;
       const master = ctx.createGain();
-      master.gain.value = this.enabled ? 0.32 : 0;
+      master.gain.value = this.enabled ? 0.32 * this.levels.master : 0;
       master.connect(ctx.destination);
       this.master = master;
+      const bus = (level: number) => {
+        const g = ctx.createGain();
+        g.gain.value = level;
+        g.connect(master);
+        return g;
+      };
+      this.engineBus = bus(this.levels.engine);
+      this.fxBus = bus(this.levels.effects);
+      this.hornBus = bus(this.levels.horn);
 
       // A single sawtooth buzzed like a lawnmower. Layer a square sub-octave
       // for low-end punch, a resonant low-pass for the "electric motor" body,
@@ -63,7 +85,7 @@ export class SoundManager {
       engineGain.gain.value = 0;
       engineOsc.connect(engineFilter);
       engineFilter.connect(engineGain);
-      engineGain.connect(master);
+      engineGain.connect(this.engineBus);
 
       const engineSub = ctx.createOscillator();
       engineSub.type = 'square';
@@ -77,7 +99,7 @@ export class SoundManager {
       engineWhine.frequency.value = 200;
       const whineGain = ctx.createGain();
       whineGain.gain.value = 0;
-      engineWhine.connect(whineGain).connect(master);
+      engineWhine.connect(whineGain).connect(this.engineBus);
 
       engineOsc.start();
       engineSub.start();
@@ -105,7 +127,7 @@ export class SoundManager {
       squealFilter.Q.value = 6;
       const squealGain = ctx.createGain();
       squealGain.gain.value = 0;
-      squealSource.connect(squealFilter).connect(squealGain).connect(master);
+      squealSource.connect(squealFilter).connect(squealGain).connect(this.engineBus);
       squealSource.start();
       this.squealGain = squealGain;
       this.squealFilter = squealFilter;
@@ -116,7 +138,7 @@ export class SoundManager {
       sirenOsc.frequency.value = 700;
       const sirenGain = ctx.createGain();
       sirenGain.gain.value = 0;
-      sirenOsc.connect(sirenGain).connect(master);
+      sirenOsc.connect(sirenGain).connect(this.fxBus);
       sirenOsc.start();
       this.sirenOsc = sirenOsc;
       this.sirenGain = sirenGain;
@@ -129,7 +151,7 @@ export class SoundManager {
       hornFilter.Q.value = 4;
       const hornGain = ctx.createGain();
       hornGain.gain.value = 0;
-      hornFilter.connect(hornGain).connect(master);
+      hornFilter.connect(hornGain).connect(this.hornBus);
       for (const freq of [HORN_LOW, HORN_HIGH]) {
         const osc = ctx.createOscillator();
         osc.type = 'square';
@@ -145,9 +167,26 @@ export class SoundManager {
 
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
-    if (this.master && this.ctx) {
-      this.master.gain.setTargetAtTime(enabled ? 0.32 : 0, this.ctx.currentTime, 0.05);
+    this.applyLevels();
+  }
+
+  /** Set the mixer (Settings → Sound). Values are clamped to 0..1. */
+  setLevels(levels: Partial<SoundLevels>): void {
+    for (const key of ['master', 'engine', 'effects', 'horn'] as const) {
+      const v = levels[key];
+      if (typeof v === 'number' && Number.isFinite(v)) this.levels[key] = clamp(v, 0, 1);
     }
+    this.applyLevels();
+  }
+
+  private applyLevels(): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    this.master?.gain.setTargetAtTime(this.enabled ? 0.32 * this.levels.master : 0, t, 0.05);
+    this.engineBus?.gain.setTargetAtTime(this.levels.engine, t, 0.05);
+    this.fxBus?.gain.setTargetAtTime(this.levels.effects, t, 0.05);
+    this.hornBus?.gain.setTargetAtTime(this.levels.horn, t, 0.05);
   }
 
   /** `gripLoad` is demand / available grip — passed in by the game each frame. */
@@ -207,7 +246,7 @@ export class SoundManager {
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0.5, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
-      source.connect(filter).connect(gain).connect(this.master!);
+      source.connect(filter).connect(gain).connect(this.fxBus!);
       source.start(now);
       source.stop(now + 0.42);
       // Low thud under the noise so a deslot feels like a physical impact.
@@ -218,7 +257,7 @@ export class SoundManager {
       const thudGain = ctx.createGain();
       thudGain.gain.setValueAtTime(0.32, now);
       thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
-      thud.connect(thudGain).connect(this.master!);
+      thud.connect(thudGain).connect(this.fxBus!);
       thud.start(now);
       thud.stop(now + 0.28);
       return;
@@ -238,7 +277,7 @@ export class SoundManager {
       gain.gain.setValueAtTime(0.0001, start);
       gain.gain.exponentialRampToValueAtTime(0.3, start + 0.012);
       gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
-      osc.connect(gain).connect(this.master!);
+      osc.connect(gain).connect(this.fxBus!);
       osc.start(start);
       osc.stop(start + duration + 0.02);
     });

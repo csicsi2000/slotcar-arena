@@ -72,6 +72,8 @@ export interface CircuitSpec {
   bridges?: boolean;
   /** Manual elevation profile (not for bridge circuits — those generate it). */
   elevations?: { mark: string; height: number }[];
+  /** Bank angle of the tightest corners, in degrees (see MapDefinition). */
+  banking?: number;
 }
 
 const TAU = Math.PI * 2;
@@ -377,9 +379,11 @@ const ALPINE: CircuitSpec = {
 const SUNSET: CircuitSpec = {
   id: 'builtin_speedway',
   name: 'Sunset Speedway',
-  description: 'The classic paperclip: two flat-out constant-radius ends and a dogleg on the back straight. Nothing to hit, nowhere to hide — pure throttle control and nerve.',
+  description: 'The classic paperclip: two banked constant-radius ends and a dogleg on the back straight. Nothing to hit, nowhere to hide — pure throttle control and nerve.',
   theme: 'dusk',
   width: 7.2,
+  // A speedway gets proper banked ends.
+  banking: 24,
   pitFrom: 'sunset_pit0',
   pitTo: 'sunset_pit1',
   safety: 'sunset_safety',

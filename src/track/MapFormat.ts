@@ -1,5 +1,6 @@
 import type { CrossingMode, ElevationPoint, LaneChangeZone, MapDefinition, Theme, Vec2 } from '../core/types';
 import { uid } from '../core/types';
+import { sanitizePieces } from './Pieces';
 
 const THEMES: Theme[] = ['day', 'dusk', 'night'];
 
@@ -85,6 +86,13 @@ export function validateMap(input: unknown): ValidationResult {
     ? raw.crossings.slice(0, 64).map((c) => (c === 'flat' ? 'flat' : 'bridge'))
     : undefined;
 
+  // Banked corners: degrees, 0–30. Zero (flat) is stored by omitting the field.
+  const banking = isFiniteNumber(raw.banking)
+    ? Math.round(Math.max(0, Math.min(30, raw.banking)) * 10) / 10
+    : 0;
+  // Editor-only piece list: kept when well-formed, silently dropped otherwise.
+  const pieces = raw.pieces === undefined ? null : sanitizePieces(raw.pieces);
+
   if (errors.length) return { ok: false, errors };
 
   const map: MapDefinition = {
@@ -103,6 +111,8 @@ export function validateMap(input: unknown): ValidationResult {
     laneChanges,
     safetySpot,
     ...(crossings ? { crossings } : {}),
+    ...(banking > 0 ? { banking } : {}),
+    ...(pieces ? { pieces } : {}),
   };
   return { ok: true, errors: [], map };
 }

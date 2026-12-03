@@ -1,0 +1,136 @@
+import { clamp, RACE_LENGTH_OPTIONS } from './types';
+import type { SoundLevels } from '../audio/SoundManager';
+
+/** Things a driver does with a key. Player 2 has their own set for the
+ * shared-keyboard split screen. */
+export type KeyAction = 'throttle' | 'brake' | 'lane' | 'horn';
+
+export type KeyBindings = Record<KeyAction, string[]>;
+
+/** Graphics presets: low drops shadows, antialiasing and most smoke and
+ * renders at native pixel density; high is the full show. */
+export type GraphicsQuality = 'low' | 'medium' | 'high';
+
+export interface GameSettings {
+  sound: SoundLevels;
+  /** Player 1 keys (solo, or the left driver in split screen). */
+  keys: KeyBindings;
+  /** Player 2 keys in split screen. */
+  keys2: KeyBindings;
+  graphics: GraphicsQuality;
+  /** Race distance (an id from RACE_LENGTH_OPTIONS). */
+  raceLength: string;
+  /** The first-launch tutorial has been seen (or skipped). */
+  tutorialDone: boolean;
+}
+
+export const SETTINGS_KEY = 'slotcar.settings';
+
+/** Key names are KeyboardEvent.key, lower-cased (' ' is the space bar). */
+export const DEFAULT_KEYS: KeyBindings = {
+  throttle: ['w', 'arrowup'],
+  brake: ['s', 'arrowdown'],
+  lane: [' ', 'f'],
+  horn: ['h'],
+};
+
+/** Shared keyboard: player 2 gets the arrows and the keys around them;
+ * player 1 keeps every one of their own keys that player 2 does not use. */
+export const DEFAULT_KEYS_P2: KeyBindings = {
+  throttle: ['arrowup'],
+  brake: ['arrowdown'],
+  lane: ['arrowleft', 'enter'],
+  horn: ['arrowright'],
+};
+
+/** Keys the game itself uses; a binding never steals them. */
+export const RESERVED_KEYS = ['escape', 'c', 'v', 'r', '+', '=', '-', '_'];
+
+export function defaultSettings(): GameSettings {
+  return {
+    sound: { master: 1, engine: 1, effects: 1, horn: 1 },
+    keys: cloneKeys(DEFAULT_KEYS),
+    keys2: cloneKeys(DEFAULT_KEYS_P2),
+    graphics: defaultQuality(),
+    raceLength: 'l8',
+    tutorialDone: false,
+  };
+}
+
+/** Phones and tablets start on medium; desktops on high. */
+function defaultQuality(): GraphicsQuality {
+  try {
+    if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches) return 'medium';
+  } catch { /* no matchMedia (tests) */ }
+  return 'high';
+}
+
+function cloneKeys(keys: KeyBindings): KeyBindings {
+  return {
+    throttle: [...keys.throttle], brake: [...keys.brake], lane: [...keys.lane], horn: [...keys.horn],
+  };
+}
+
+function sanitizeKeys(raw: unknown, fallback: KeyBindings): KeyBindings {
+  const out = cloneKeys(fallback);
+  if (!raw || typeof raw !== 'object') return out;
+  const r = raw as Record<string, unknown>;
+  for (const action of Object.keys(out) as KeyAction[]) {
+    const list = r[action];
+    if (!Array.isArray(list)) continue;
+    const keys = list
+      .filter((k): k is string => typeof k === 'string' && k.length > 0 && k.length <= 20)
+      .map((k) => k.toLowerCase())
+      .filter((k) => !RESERVED_KEYS.includes(k))
+      .slice(0, 3);
+    if (keys.length) out[action] = keys;
+  }
+  return out;
+}
+
+export function sanitizeSettings(raw: unknown): GameSettings {
+  const base = defaultSettings();
+  if (!raw || typeof raw !== 'object') return base;
+  const r = raw as Record<string, any>;
+  const level = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? clamp(v, 0, 1) : d);
+  return {
+    sound: {
+      master: level(r.sound?.master, 1),
+      engine: level(r.sound?.engine, 1),
+      effects: level(r.sound?.effects, 1),
+      horn: level(r.sound?.horn, 1),
+    },
+    keys: sanitizeKeys(r.keys, DEFAULT_KEYS),
+    keys2: sanitizeKeys(r.keys2, DEFAULT_KEYS_P2),
+    graphics: r.graphics === 'low' || r.graphics === 'medium' || r.graphics === 'high' ? r.graphics : base.graphics,
+    raceLength: RACE_LENGTH_OPTIONS.some((o) => o.id === r.raceLength) ? r.raceLength : base.raceLength,
+    tutorialDone: r.tutorialDone === true,
+  };
+}
+
+export function loadSettings(): GameSettings {
+  try {
+    const text = localStorage.getItem(SETTINGS_KEY);
+    if (text) return sanitizeSettings(JSON.parse(text));
+  } catch { /* blocked storage or corrupt JSON */ }
+  return defaultSettings();
+}
+
+export function saveSettings(settings: GameSettings): void {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch { /* storage full or blocked */ }
+}
+
+/** Human name for a key, for the settings screen and the controls card. */
+export function keyLabel(key: string): string {
+  const names: Record<string, string> = {
+    ' ': 'Space', arrowup: '↑', arrowdown: '↓', arrowleft: '←', arrowright: '→',
+    enter: 'Enter', shift: 'Shift', control: 'Ctrl', alt: 'Alt', tab: 'Tab', backspace: 'Backspace',
+  };
+  return names[key] ?? (key.length === 1 ? key.toUpperCase() : key[0].toUpperCase() + key.slice(1));
+}
+
+export function keysLabel(keys: string[]): string {
+  return keys.map(keyLabel).join(' / ');
+}

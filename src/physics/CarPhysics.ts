@@ -1,5 +1,7 @@
-import type { CarInput, CarState, GameEvent, Penalty, Vec2 } from '../core/types';
-import { BASE_GRIP, clamp, defaultDesign, lerp, smoothstep, wrapAngle } from '../core/types';
+import type { CarInput, CarSetup, CarState, GameEvent, Penalty, Vec2 } from '../core/types';
+import {
+  BASE_GRIP, clamp, DEFAULT_SETUP, defaultDesign, lerp, setupFactors, smoothstep, wrapAngle,
+} from '../core/types';
 import { branchProfile, branchSlope, PIT_BRANCH_LENGTH, type TrackModel } from '../track/TrackModel';
 
 export const PHYSICS = {
@@ -70,6 +72,8 @@ export interface PhysicsContext {
   canDrive: boolean;
   safetyActive: boolean;
   safetySpeed: number;
+  /** Fuel burn and tyre wear multiplier for this session (race length). */
+  consumption?: number;
   addPenalty: (car: CarState, seconds: number, reason: string) => void;
   emit: (text: string, kind: GameEvent['kind']) => void;
   random: () => number;
@@ -84,6 +88,7 @@ export function createCar(
   lane: number,
   robot = false,
   design = defaultDesign(colorIndex),
+  setup: CarSetup = DEFAULT_SETUP,
 ): CarState {
   const lateral = track.laneOffset(lane);
   const pos = track.pointAt(s, lateral);
@@ -92,6 +97,7 @@ export function createCar(
     design,
     horn: false,
     robot,
+    setup: { ...setup },
     jumpStart: false,
     s: track.wrapS(s),
     prevS: track.wrapS(s),
@@ -150,7 +156,10 @@ export function penaltyTime(car: CarState): number {
 export function gripDemand(track: TrackModel, car: CarState): number {
   const kNow = Math.abs(track.curvatureAt(car.s));
   const kAhead = Math.abs(track.curvatureAt(track.wrapS(car.s + car.speed * 0.45)));
-  const corner = car.speed * car.speed * kNow / 9.81;
+  // A banked corner turns part of the sideways load into the road: the
+  // lateral demand shrinks with cos²(bank) and gravity helps by sin(bank).
+  const bank = track.bankRelief(car.s);
+  const corner = Math.max(0, car.speed * car.speed * kNow / 9.81 * bank.cos2 - bank.sin);
   const entryAngle = Math.abs(kAhead - kNow) * car.speed * 0.22;
   const changing = car.laneT > 0.02 && car.laneT < 0.98;
   const laneDistance = track.laneDistance(car.lane, car.targetLane);
@@ -162,7 +171,7 @@ export function gripDemand(track: TrackModel, car: CarState): number {
 }
 
 export function gripAvailable(car: CarState): number {
-  return PHYSICS.grip
+  return PHYSICS.grip * setupFactors(car.setup).grip
     * (1 - clamp(car.wear, 0, 1) * PHYSICS.wearGripLoss)
     * (1 - clamp(car.gripPenalty * 0.22, 0, 0.6));
 }
@@ -290,15 +299,18 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   // insertion order instead of the order they crossed the line.
   if (!car.finished) car.totalTime += ctx.canDrive ? dt : 0;
 
+  const tune = setupFactors(car.setup);
+  const consumption = ctx.consumption ?? 1;
+  const topSpeed = PHYSICS.maxSpeed * tune.topSpeed;
   let throttle = ctx.canDrive && !car.finished ? clamp(input.throttle, 0, 1) : 0;
   if (car.fuel <= 0) throttle = Math.min(throttle, PHYSICS.emptyTankThrottle);
   if (car.pitTimer > 0) throttle = 0;
 
   // Controller voltage sets the motor's free-running speed: full power pulls
   // hard from low speed, while a partly open throttle holds a lower speed.
-  const voltageSpeed = throttle * PHYSICS.maxSpeed;
+  const voltageSpeed = throttle * topSpeed;
   if (throttle > 0) {
-    car.speed += PHYSICS.acceleration * throttle * (1 - 0.45 * car.speed / PHYSICS.maxSpeed) * dt;
+    car.speed += PHYSICS.acceleration * tune.accel * throttle * (1 - 0.45 * car.speed / topSpeed) * dt;
     if (car.speed > voltageSpeed) car.speed -= (car.speed - voltageSpeed) * PHYSICS.backEmf * dt;
   }
   if (ctx.canDrive && input.brake) car.speed -= PHYSICS.brakeForce * dt;
@@ -310,7 +322,7 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
 
   if (car.lane === pit || car.targetLane === pit) car.speed = Math.min(car.speed, PHYSICS.pitSpeed);
   if (ctx.safetyActive) car.speed = Math.min(car.speed, ctx.safetySpeed);
-  car.speed = clamp(car.speed, 0, PHYSICS.maxSpeed);
+  car.speed = clamp(car.speed, 0, topSpeed);
   if (car.finished) car.speed = Math.min(car.speed, 5);
 
   // Pit stop: the car rolls to a halt at its box, is refuelled and gets fresh
@@ -362,7 +374,7 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
 
   // Fuel burns with power and distance.
   if (ctx.canDrive && !car.finished) {
-    car.fuel = Math.max(0, car.fuel - (ds / track.length) * (0.25 + 0.75 * throttle) / PHYSICS.fuelLaps);
+    car.fuel = Math.max(0, car.fuel - (ds / track.length) * (0.25 + 0.75 * throttle) * consumption / PHYSICS.fuelLaps);
     if (car.fuel < 0.22 && !car.fuelWarned) {
       car.fuelWarned = true;
       ctx.emit(`${car.name} is low on fuel — box this lap!`, 'warn');
@@ -449,7 +461,10 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
     car.slide = Math.max(0, car.slide - dt * 3.2);
   }
   if (ctx.canDrive && !car.finished) {
-    car.wear = clamp(car.wear + (ds / track.length) * PHYSICS.wearPerLap + car.slide * dt * 0.012, 0, 1);
+    car.wear = clamp(
+      car.wear + ((ds / track.length) * PHYSICS.wearPerLap * consumption + (consumption > 0 ? car.slide * dt * 0.012 : 0)) * tune.wear,
+      0, 1,
+    );
   }
   // Sliding heats the tyres, clean laps cool them back down. The decay is
   // essential: without it a single bump (gripPenalty 2.4) cut grip for the
@@ -550,11 +565,17 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
       leader.contactCooldown = 0.8;
 
       if (unsafeChange && impactSpeed > 5) {
-        ctx.addPenalty(trailer, 5, 'Unsafe lane change — contact');
-        ctx.emit(`${trailer.name} hits ${leader.name} while changing lanes (+5s)`, 'penalty');
+        // The driver who swerved is to blame: a car that changes lanes
+        // across the nose of the one behind it earns the penalty, not the
+        // innocent car that was simply following its own slot.
+        const trailerChanging = trailer.laneT > 0.02 && trailer.laneT < 0.98;
+        const culprit = trailerChanging ? trailer : leader;
+        const victim = culprit === trailer ? leader : trailer;
+        ctx.addPenalty(culprit, 5, 'Unsafe lane change — contact');
+        ctx.emit(`${culprit.name} hits ${victim.name} while changing lanes (+5s)`, 'penalty');
         // Only a genuinely heavy high-speed hit knocks a car off; ordinary
         // contact at racing speed should not end a lap.
-        if (impactSpeed > 44) deslot(leader, ctx, `Knocked off by ${trailer.name}`);
+        if (impactSpeed > 44) deslot(victim, ctx, `Knocked off by ${culprit.name}`);
       } else if (impactSpeed > 26 || closing >= PHYSICS.pushBashSpeed) {
         ctx.emit(`${trailer.name} bumps ${leader.name}`, 'warn');
       }

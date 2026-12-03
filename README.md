@@ -58,7 +58,11 @@ Corners have a radius-based grip limit. Grip demand combines corner curvature, t
 
 ### Tests
 
-Run `npm test` (Vitest) for the track, physics, pit-lane, contact and race-director test suite; `npm run typecheck` and `npm run build` verify the TypeScript build.
+Run `npm test` (Vitest) for the track, physics, pit-lane, contact, race-director, AI, championship, ghost and replay suites; `npm run typecheck` and `npm run build` verify the TypeScript build.
+
+`npm run test:e2e` runs a Playwright smoke test in your installed Google Chrome (no browser download): it boots the game, runs a quick race, and connects a host and a guest in two browser contexts through the manual link flow. Playwright starts its own Vite server on port 5199. Set `E2E_SWIFTSHADER=1` on a machine without a GPU (slow).
+
+`npx vite-node scripts/ai-bench.ts` races the three AI levels against each other and prints lap times, pit stops and incidents.
 
 ---
 
@@ -79,6 +83,26 @@ Only the host can start or skip sessions and deploy the safety car manually.
 
 ---
 
+## Game modes
+
+- **Quick Race / Race Weekend** — single race, or practice → qualifying → race. Pick the distance in the menu: 3, 5, 8, 12 or 20 laps, or 3/5/10 minutes (the leader takes the flag after time runs out). Fuel and tyre use scale with distance so every race from 5 laps up needs exactly one stop; 3–4 laps is a sprint.
+- **Time Trial** — solo, no rivals, unlimited time, no fuel or tyre wear. Every lap that beats your best is saved per circuit as a ghost car (browser storage), and the HUD shows a live delta against it. Export your ghost as a `.slotcar-ghost.json` file and import a friend's as a rival ghost.
+- **Championship** — pick circuits and a round format (single race or full weekend); F1 points (25-18-15-12-10-8-6-4-2-1 + 1 for the fastest lap), standings after every round, saved in the browser. Works when hosting too.
+- **Split screen** — two players on one screen (solo). Player 2 uses the arrow keys (↑ throttle, ↓ brake, ← / Enter lane change, → horn) and V for the camera; with gamepads connected, one pad per player (a single pad goes to player 2).
+- **Instant replay** — the last 25 seconds are recorded; the results screen offers a replay with pause, seek and slow motion. A finish closer than 0.25 s opens as a slow-motion **photo finish**.
+
+### Car setup
+
+In the menu profile: **magnet** (strong = more corner grip, faster tyre wear, slightly lower top speed) and **gearing** (short = quicker acceleration, long = higher top speed). Sent to the host in multiplayer.
+
+### Settings and tutorial
+
+Settings: master / engine / effects / horn volumes, graphics quality (low drops shadows and most smoke and renders at 1× pixel density), and rebindable keys for both split-screen players. A short tutorial runs on first launch (and from **How to Play**): throttle and the tyre screech, deslots, lanes, fuel and tyre wear, pit stops and the start lights.
+
+### Banked corners
+
+Maps can set `banking` (0–30°, the bank of the tightest corner). Banking scales with curvature, stays flat on bridges and at flat crossings, and lets cars corner faster: the grip demand becomes `v²k/g·cos²θ − sinθ`. Sunset Speedway is banked at 24°.
+
 ## Multiplayer (no game server)
 
 1. Host clicks **Host Multiplayer**. A room opens straight away with a 6-character code (for example `B82VDD`). Press **Copy invite link** and send it to your friends.
@@ -94,6 +118,13 @@ The host gets a distinct **host view**: a purple *Hosting* badge, the Invite but
 
 The host simulates the race (including AI cars) and broadcasts state; guests send only their inputs. There is no authoritative server anywhere.
 
+**Extras:**
+- **Watch a Race** joins a room without a car. The camera follows the leader.
+- **Reconnect:** if a guest's link drops, their tab retries the room code for a few seconds. The host keeps their car for two minutes, so they slot straight back into it.
+- **Ping:** the live standings show each guest's round-trip time to the host.
+- **Rematch:** guests vote on the results screen. When every racing guest has voted, the host's next race starts by itself.
+- **Save this circuit:** a guest can save the host's custom track to their own library from the menu.
+
 **STUN / TURN:** the network dialog has a *Use STUN / TURN* checkbox. Keep it on for players on different networks. It only asks public STUN servers for your IP and port, and uses the PeerJS relay only when a direct path is impossible. If both players are on the same LAN (or two tabs on the same machine) and the connection stalls, turn it off and open the panel again.
 
 ---
@@ -105,6 +136,10 @@ The host simulates the race (including AI cars) and broadcasts state; guests sen
 The editor **validates the track live** while you draw: a panel lists every problem it can find — overlapping sections, corners too tight for a slot car, a lap too short to race, a pit or safety-car lane crossed by another part of the track. Errors (red) must be fixed before the track can be saved or raced; warnings (amber) are only advice. **Race this track** drops you straight into a practice session — and a **Back to editor** button on the HUD (and in the menu) puts you back in the editor with your draft exactly as you raced it, so trying out a track is a round trip, not a one-way door.
 
 **Bridges are planned automatically.** Wherever the centreline crosses itself the editor offers a bridge (one pass lifted over the other) or a flat crossing, and where **three or more passes overlap it stacks real multi-level bridges** — a triple crossing becomes a 5 m viaduct over a 10 m viaduct over the table (the level height is yours to choose). Crossings whose ramps could not fit without dragging the other pass up stay flat and are marked as conflicts.
+
+**Set pieces mode** builds a track the way you would build a real slot-car set: straights (5–30 m), curves in four radius classes (14–32 m) turning left or right by 22.5°, 45° or 90°, and lane-change straights. **Close loop** fixes a small gap at the end. **Banked corners** (0–30°) works in both modes.
+
+**Share as a link:** **Copy share link** in the editor, or **Share link** in the library, puts the whole track into a URL (`#track=…`, compressed). Opening that URL adds the track to your library and selects it, with no server and no file involved.
 
 Tracks are saved to `localStorage` and appear in **Track Library** and on the main menu. **Export JSON** downloads a portable `.slotcar.json` file; **Import JSON file** in the library loads one from disk. Anyone can share map files and import them.
 

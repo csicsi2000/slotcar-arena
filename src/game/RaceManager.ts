@@ -1,5 +1,5 @@
 import type {
-  CarInput, CarState, CarVisual, GameEvent, RaceSnapshot, ResultRow,
+  CarInput, CarSetup, CarState, CarVisual, GameEvent, RaceLength, RaceSnapshot, ResultRow,
   SessionState, SessionType, SafetyCarState, WeekendStage,
 } from '../core/types';
 import { emptyInput, formatTime, wrapAngle } from '../core/types';
@@ -10,7 +10,7 @@ export const SAFETY_PACE = 26;
 const SAFETY_RUN = 38;
 import { branchProfile, PIT_BRANCH_LENGTH, type TrackModel } from '../track/TrackModel';
 import {
-  createCar, gripAvailable, gripDemand, penaltyTime,
+  createCar, gripAvailable, gripDemand, penaltyTime, PHYSICS,
   resolveCarContacts, stepCar,
   type PhysicsContext,
 } from '../physics/CarPhysics';
@@ -22,6 +22,23 @@ const SESSION_CONFIG: Record<SessionType, { timeLimit: number; laps: number }> =
   // Long enough that fuel and tyre wear force at least one pit stop.
   race: { timeLimit: 0, laps: 8 },
 };
+
+/**
+ * Fuel burn and tyre wear multiplier for a race of `laps` laps: a sprint of
+ * up to four laps runs on one tank, and every longer race is tuned so a
+ * tank and a set of tyres last a little over half of it — one pit stop,
+ * whatever the distance.
+ */
+export function raceConsumption(laps: number): number {
+  if (laps <= 4) return 1;
+  return PHYSICS.fuelLaps / (laps * 0.56);
+}
+
+/** Laps a timed race is expected to run, for consumption scaling. */
+export function expectedLaps(minutes: number, trackLength: number): number {
+  // A brisk average pace round a slot-car circuit.
+  return (minutes * 60 * 36) / Math.max(50, trackLength);
+}
 
 // ---------- F1 race weekend ----------
 
@@ -81,12 +98,21 @@ export class RaceManager {
    * once set, the race is called after AI_ONLY_GRACE. */
   private aiOnlySince = -1;
 
+  /** Timed race: the clock has run out and the flag is out. */
+  private chequered = false;
   private eventId = 0;
   private recentDeslots: number[] = [];
   /** Wall-clock time of the last safety-car deployment, for the re-deploy cooldown. */
   private lastSafetyDeployAt = -Infinity;
   /** The safety car is optional; automatic reslotting is penalty enough. */
   safetyCarEnabled = false;
+  /** Lights-out reaction of each robot, in seconds (set by the AI drivers,
+   * so a Hard field launches sharper than an Easy one). */
+  robotReaction: ((carId: number) => number | undefined) | null = null;
+  /** Race distance used by every race session started from now on. */
+  raceLength: RaceLength = { laps: SESSION_CONFIG.race.laps, minutes: 0 };
+  /** Time trial: practice runs without a clock limit, fuel or tyre wear. */
+  timeTrial = false;
 
   constructor(track: TrackModel) {
     this.track = track;
@@ -122,7 +148,7 @@ export class RaceManager {
   }
 
   addCar(
-    id: number, name: string, colorIndex: number, robot = false, design?: number,
+    id: number, name: string, colorIndex: number, robot = false, design?: number, setup?: CarSetup,
   ): CarState {
     // A driver joining a session that is already under way (a guest who
     // opened the invite mid-race) must not be dropped onto the grid in the
@@ -136,7 +162,7 @@ export class RaceManager {
       ? this.track.pitBoxS
       : this.track.wrapS(this.track.length - 7 - slot * 7.5);
     const lane = live ? this.track.pitLane : slot % this.track.map.laneCount;
-    const car = createCar(id, name, colorIndex, this.track, s, lane, robot, design);
+    const car = createCar(id, name, colorIndex, this.track, s, lane, robot, design, setup);
     if (live) {
       // Fresh car, nothing to service: it rolls straight out of the box. Its
       // first start-line crossing opens lap 1, like a grid start, so a late
@@ -185,16 +211,21 @@ export class RaceManager {
       ? LIGHTS_HOLD_MIN + Math.random() * (LIGHTS_HOLD_MAX - LIGHTS_HOLD_MIN)
       : 0;
     const countdown = type === 'race' ? LIGHT_INTERVAL * 4 + this.lightsHold : 3.2;
+    const timed = type === 'race' && this.raceLength.minutes > 0;
+    const trial = this.timeTrial && type === 'practice';
+    const laps = type === 'race' ? (timed ? 0 : Math.max(1, Math.round(this.raceLength.laps))) : cfg.laps;
     this.session = {
       type,
       phase: 'countdown',
       countdown,
       clock: 0,
-      timeLimit: cfg.timeLimit,
-      totalLaps: cfg.laps,
+      timeLimit: timed ? this.raceLength.minutes * 60 : trial ? 0 : cfg.timeLimit,
+      totalLaps: laps,
       results: [],
       startTime: 0,
       startLights: 0,
+      consumption: trial ? 0 : type !== 'race' ? 1
+        : raceConsumption(timed ? expectedLaps(this.raceLength.minutes, this.track.length) : laps),
     };
     this.safety = this.parkedSafetyCar();
     this.recentDeslots = [];
@@ -203,6 +234,7 @@ export class RaceManager {
     this.eventId = 0;
     this.robotLaunch.clear();
     this.aiOnlySince = -1;
+    this.chequered = false;
 
     // The race grid comes from qualifying; everyone else (late joiners, cars
     // missing from a stale grid) still gets a slot at the back.
@@ -506,7 +538,7 @@ export class RaceManager {
         if (this.session.type === 'race') {
           // Robots launch with a small human-like reaction time.
           for (const car of this.cars) {
-            if (car.robot) this.robotLaunch.set(car.id, 0.1 + Math.random() * 0.5);
+            if (car.robot) this.robotLaunch.set(car.id, this.robotReaction?.(car.id) ?? 0.1 + Math.random() * 0.5);
           }
         }
         this.emit(this.session.type === 'race' ? 'LIGHTS OUT — GO GO GO!' : 'Session underway', 'good');
@@ -526,6 +558,7 @@ export class RaceManager {
       canDrive: running || raceCountdown,
       safetyActive: this.safety.active,
       safetySpeed: SAFETY_PACE,
+      consumption: this.session.consumption ?? 1,
       addPenalty: (car, seconds, reason) => this.addPenalty(car, seconds, reason),
       emit: (text, kind) => this.emit(text, kind),
       random: Math.random,
@@ -592,7 +625,7 @@ export class RaceManager {
 
     if (running) {
       if (this.session.type === 'practice' || this.session.type === 'qualifying') {
-        if (this.session.clock >= this.session.timeLimit) {
+        if (this.session.timeLimit > 0 && this.session.clock >= this.session.timeLimit) {
           if (this.weekendActive && this.session.type === 'practice' && this.weekendStage === 'practice') {
             // In the weekend, practice flows straight into qualifying.
             this.readyCarIds = [];
@@ -608,7 +641,11 @@ export class RaceManager {
             this.emit('Session complete', 'good');
           }
         }
-      } else if (this.session.totalLaps > 0) {
+      } else if (this.session.totalLaps > 0 || this.session.timeLimit > 0) {
+        if (this.session.totalLaps === 0 && this.session.clock >= this.session.timeLimit && !this.chequered) {
+          this.chequered = true;
+          this.emit('Time is up — the leader takes the chequered flag next time round', 'info');
+        }
         const leader = this.leader();
         const allDone = this.cars.length > 0 && this.cars.every((c) => c.finished);
         // Only AI cars left racing: every human has finished (or left the
@@ -661,7 +698,13 @@ export class RaceManager {
         }
       }
 
-      if (this.session.type === 'race' && car.lap > this.session.totalLaps) {
+      // Lap races end after the distance; a timed race ends for the leader
+      // on the first crossing after the clock runs out, then for everyone
+      // else on their next crossing.
+      const lapsDone = this.session.totalLaps > 0 && car.lap > this.session.totalLaps;
+      const timeDone = this.session.totalLaps === 0 && this.chequered
+        && (car.position === 1 || this.cars.some((c) => c.finished));
+      if (this.session.type === 'race' && (lapsDone || timeDone)) {
         car.finished = true;
         // Use the same wall clock as the "leader finished" grace check below;
         // totalTime excludes countdown/safety time and is not comparable here.
@@ -678,7 +721,7 @@ export class RaceManager {
 
   private leader(): CarState | undefined {
     return [...this.cars].sort((a, b) => {
-      if (a.finished && b.finished) return a.finishTime - b.finishTime;
+      if (a.finished && b.finished) return b.lap - a.lap || a.finishTime - b.finishTime;
       if (a.finished) return -1;
       if (b.finished) return 1;
       return (b.lap + b.s / this.track.length) - (a.lap + a.s / this.track.length);
@@ -687,7 +730,7 @@ export class RaceManager {
 
   private updatePositions(): void {
     const order = [...this.cars].sort((a, b) => {
-      if (a.finished && b.finished) return a.finishTime - b.finishTime;
+      if (a.finished && b.finished) return b.lap - a.lap || a.finishTime - b.finishTime;
       if (a.finished) return -1;
       if (b.finished) return 1;
       return (b.lap + b.s / this.track.length) - (a.lap + a.s / this.track.length);
@@ -718,10 +761,11 @@ export class RaceManager {
         const bv = b.bestLap > 0 ? b.bestLap : Infinity;
         return av - bv;
       }
-      if (a.finished && b.finished) return a.finishTime - b.finishTime;
+      if (a.finished && b.finished) return b.laps - a.laps || a.finishTime - b.finishTime;
       if (a.finished) return -1;
       if (b.finished) return 1;
-      return b.laps - a.laps;
+      // Unfinished cars on the same lap keep their order on the road.
+      return b.laps - a.laps || a.position - b.position;
     });
     rows.forEach((r, i) => { r.position = i + 1; });
     session.results = rows;
@@ -739,6 +783,7 @@ export class RaceManager {
       name: car.name,
       colorIndex: car.colorIndex,
       design: car.design,
+      setup: car.setup,
       horn: car.horn,
       s: car.s,
       lateral: car.lateral,

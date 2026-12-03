@@ -35,6 +35,7 @@ export function assembleCircuit(spec: CircuitSpec): { map: MapDefinition; corner
     pit: { start: f[spec.pitFrom], end: f[spec.pitTo] },
     safetySpot: f[spec.safety],
     description: spec.description,
+    ...(spec.banking ? { banking: spec.banking } : {}),
   };
 
   if (spec.bridges) {

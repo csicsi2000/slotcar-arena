@@ -390,6 +390,23 @@ describe('car-to-car contact', () => {
     resolveCarContacts([changer, victim], ctx);
     expect(penalties.some((p) => p.includes('Unsafe lane change'))).toBe(true);
   });
+
+  it('blames the car that swerves, not the one following its own slot', () => {
+    const track = makeTrack();
+    // The leader cuts across while the trailer simply follows its lane.
+    const trailer = createCar(0, 'Trailer', 0, track, 50, 1);
+    const swerver = createCar(1, 'Swerver', 1, track, 53, 1);
+    swerver.targetLane = 0;
+    swerver.laneT = 0.2;
+    swerver.lateral = track.laneOffset(1) + (track.laneOffset(0) - track.laneOffset(1)) * 0.1;
+    trailer.speed = 30;
+    swerver.speed = 22;
+    const blamed: string[] = [];
+    const ctx = makeCtx(track, [trailer, swerver]);
+    ctx.addPenalty = (car) => blamed.push(car.name);
+    resolveCarContacts([trailer, swerver], ctx);
+    expect(blamed).toEqual(['Swerver']);
+  });
 });
 
 describe('deslot and recovery', () => {

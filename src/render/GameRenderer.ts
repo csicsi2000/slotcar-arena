@@ -12,7 +12,12 @@ import { TrackRenderer } from './TrackRenderer';
 export class GameRenderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
-  readonly camera: CameraController;
+  /** One camera per local player: [0] is player 1 (and the only one alone). */
+  readonly cameras: CameraController[];
+  /** Two local players: the screen splits top / bottom. */
+  private split = false;
+  /** Tyre smoke emission scale (graphics quality). */
+  private smokeDensity = 1;
 
   private track: TrackModel | null = null;
   private trackRenderer: TrackRenderer | null = null;
@@ -35,7 +40,8 @@ export class GameRenderer {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    this.camera = new CameraController(window.innerWidth / Math.max(1, window.innerHeight));
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    this.cameras = [new CameraController(aspect), new CameraController(aspect)];
     this.environment = new Environment(this.scene, this.placeholderTrack(), 'day');
     this.scene.add(this.environment.group);
     this.scene.add(this.carRenderer.group);
@@ -66,27 +72,76 @@ export class GameRenderer {
     this.trackRenderer = new TrackRenderer(track, track.map.theme);
     this.scene.add(this.trackRenderer.group);
     this.environment.rebuild(track, track.map.theme, this.trackRenderer.props);
-    this.camera.setTrack(track);
+    for (const camera of this.cameras) camera.setTrack(track);
     this.smokeCarry.clear();
   }
 
-  update(dt: number, visuals: CarVisual[], localId: number, mode: CameraMode, safety?: SafetyCarState, startLights = 0): void {
+  /** Player 1's camera (the only one outside split screen). */
+  get camera(): CameraController {
+    return this.cameras[0];
+  }
+
+  /** Switch between one full-screen view and a top/bottom split. */
+  setSplit(split: boolean): void {
+    if (split === this.split) return;
+    this.split = split;
+    this.resize();
+  }
+
+  get isSplit(): boolean {
+    return this.split;
+  }
+
+  /**
+   * Graphics quality: pixel density, real-time shadows and tyre-smoke
+   * density. Low is for phones that struggle to hold 60 fps.
+   */
+  setQuality(quality: 'low' | 'medium' | 'high'): void {
+    const dpr = window.devicePixelRatio || 1;
+    this.renderer.setPixelRatio(quality === 'low' ? 1 : quality === 'medium' ? Math.min(dpr, 1.5) : Math.min(dpr, 2));
+    const shadows = quality !== 'low';
+    if (this.renderer.shadowMap.enabled !== shadows) {
+      this.renderer.shadowMap.enabled = shadows;
+      // Materials compile shadow support in; make them rebuild.
+      this.scene.traverse((node) => {
+        const mesh = node as THREE.Mesh;
+        if (!mesh.material) return;
+        for (const mat of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) mat.needsUpdate = true;
+      });
+    }
+    this.smokeDensity = quality === 'low' ? 0.3 : quality === 'medium' ? 0.65 : 1;
+    this.resize();
+  }
+
+  /**
+   * `focusIds[i]` is the car player i's camera follows, `modes[i]` its view.
+   * Visuals arrive either fresh from the local simulation (host/solo) or
+   * already interpolated between network snapshots (guest), so they are
+   * used exactly as given.
+   */
+  update(
+    dt: number, visuals: CarVisual[], focusIds: number | number[], modes: CameraMode | CameraMode[],
+    safety?: SafetyCarState, startLights = 0,
+  ): void {
     this.time += dt;
-    this.camera.setMode(mode);
-    // Visuals arrive either fresh from the local simulation (host/solo) or
-    // already interpolated between network snapshots (guest), so they are
-    // used exactly as given.
-    this.carRenderer.sync(visuals, localId, this.track!, this.time);
+    const ids = Array.isArray(focusIds) ? focusIds : [focusIds];
+    const camModes = Array.isArray(modes) ? modes : [modes];
+    this.carRenderer.sync(visuals, ids, this.track!, this.time);
     this.emitTyreSmoke(visuals, dt);
     this.smoke.update(dt);
     if (safety) this.updateSafetyCar(safety);
     // The 3D gantry mirrors the F1 start procedure light for light.
     this.trackRenderer?.setStartLights(startLights);
-    const focus = visuals.find((v) => v.id === localId) ?? visuals[0];
-    this.camera.update(dt, focus);
-    if (focus) {
-      const pos = focus.deslotted ? focus.world : this.track!.pointAt(focus.s, focus.lateral);
-      this.environment.update(pos);
+    const views = this.split ? 2 : 1;
+    for (let i = 0; i < views; i++) {
+      const camera = this.cameras[i];
+      camera.setMode(camModes[i] ?? camModes[0]);
+      const focus = visuals.find((v) => v.id === ids[i] && !v.ghost) ?? visuals.find((v) => !v.ghost);
+      camera.update(dt, focus);
+      if (i === 0 && focus) {
+        const pos = focus.deslotted ? focus.world : this.track!.pointAt(focus.s, focus.lateral);
+        this.environment.update(pos);
+      }
     }
   }
 
@@ -100,12 +155,12 @@ export class GameRenderer {
     const track = this.track;
     if (!track) return;
     for (const v of visuals) {
-      if (v.deslotted || v.speed < 5) continue;
+      if (v.deslotted || v.speed < 5 || v.ghost) continue;
       const intensity = skidIntensity(v.slide, v.gripLoad, v.speed);
       if (intensity <= 0.04) continue;
       // Budget accumulates per car: at 60 fps a full-intensity car sheds a
       // puff every ~3 frames, regardless of frame rate.
-      const carry = (this.smokeCarry.get(v.id) ?? 0) + dt * (2 + intensity * 16);
+      const carry = (this.smokeCarry.get(v.id) ?? 0) + dt * (2 + intensity * 16) * this.smokeDensity;
       if (carry < 1) {
         this.smokeCarry.set(v.id, carry);
         continue;
@@ -115,7 +170,7 @@ export class GameRenderer {
       const fx = Math.cos(angle);
       const fz = Math.sin(angle);
       const base = track.pointAt(v.s, v.lateral);
-      const y = track.sampleAt(v.s).y + 0.5;
+      const y = track.surfaceY(v.s, v.lateral) + 0.5;
       const side = Math.random() < 0.5 ? -1 : 1;
       const sideThrow = 0.4 + Math.random() * 0.8;
       this.smoke.spawn(
@@ -146,23 +201,48 @@ export class GameRenderer {
       this.scYaw = 0;
     }
     this.scPrev = { s: safety.s, lat: lateral };
-    group.position.set(p.x, sample.y + 0.08, p.z);
+    group.position.set(p.x, this.track.surfaceY(safety.s, lateral) + 0.08, p.z);
     group.rotation.y = -(this.track.headingAt(safety.s) + this.scYaw);
     // Like the racers, the safety car pitches with the track gradient
     // instead of sitting level on climbs and descents.
     group.rotation.z = this.track.slopeAt(safety.s);
+    group.rotation.x = -this.track.bankAt(safety.s);
     this.safetyCar.beacon.visible = safety.phase !== 'parked' && Math.sin(this.time * 12) > 0;
   }
 
   render(): void {
-    this.renderer.render(this.scene, this.camera.camera);
+    if (!this.split) {
+      this.renderer.setScissorTest(false);
+      this.renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+      this.renderer.render(this.scene, this.cameras[0].camera);
+      return;
+    }
+    // Player 1 on top, player 2 below (viewport y runs bottom-up).
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    const half = Math.floor(h / 2);
+    this.renderer.setScissorTest(true);
+    for (let i = 0; i < 2; i++) {
+      const y = i === 0 ? h - half : 0;
+      const height = i === 0 ? half : h - half;
+      this.renderer.setViewport(0, y, w, height);
+      this.renderer.setScissor(0, y, w, height);
+      this.renderer.render(this.scene, this.cameras[i].camera);
+    }
+    this.renderer.setScissorTest(false);
   }
 
   resize(): void {
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
     this.renderer.setSize(w, h, false);
-    this.camera.resize(w / h);
+    const viewH = this.split ? h / 2 : h;
+    for (const camera of this.cameras) camera.resize(w / viewH);
+  }
+
+  /** Frames per second over the last second (for the performance readout). */
+  get stats(): { calls: number; triangles: number } {
+    return { calls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles };
   }
 
   dispose(): void {

@@ -1,4 +1,4 @@
-import { CAR_COLORS, sanitizeColor, sanitizeDesign } from './types';
+import { CAR_COLORS, DEFAULT_SETUP, sanitizeColor, sanitizeDesign, sanitizeSetup, type CarSetup } from './types';
 
 /** The player's racer setup, kept in browser local storage between visits. */
 export interface PlayerProfile {
@@ -7,6 +7,8 @@ export interface PlayerProfile {
   colorIndex: number;
   /** Body style, an index into CAR_DESIGNS. */
   design: number;
+  /** Garage setup: magnet strength and gear ratio (0..1 each). */
+  setup: CarSetup;
 }
 
 export const PROFILE_KEY = 'slotcar.profile';
@@ -21,7 +23,7 @@ export interface ProfileStorage {
 }
 
 export function defaultProfile(): PlayerProfile {
-  return { name: 'Player 1', colorIndex: 0, design: 0 };
+  return { name: 'Player 1', colorIndex: 0, design: 0, setup: { ...DEFAULT_SETUP } };
 }
 
 /** Clean a racer name: trimmed, single-spaced, capped, never empty. */
@@ -40,6 +42,7 @@ export function sanitizeProfile(raw: unknown): PlayerProfile {
     name: cleanName(r.name, base.name),
     colorIndex,
     design: sanitizeDesign(r.design, colorIndex),
+    setup: sanitizeSetup(r.setup),
   };
 }
 
