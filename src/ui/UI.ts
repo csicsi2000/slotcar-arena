@@ -121,6 +121,16 @@ function esc(s: string): string {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 }
 
+/** A selector that finds the same menu control again after a rebuild. */
+function focusSelector(el: HTMLElement): string | null {
+  if (el.id) return `#${CSS.escape(el.id)}`;
+  for (const attr of ['data-menu', 'data-color', 'data-design', 'data-map']) {
+    const v = el.getAttribute(attr);
+    if (v !== null) return `[${attr}="${CSS.escape(v)}"]`;
+  }
+  return null;
+}
+
 function hex(n: number): string {
   return '#' + n.toString(16).padStart(6, '0');
 }
@@ -315,7 +325,7 @@ export class UI {
         <div class="speed" id="hud-speed">0</div>
         <div class="unit">KM/H</div>
         <div class="speed-bar"><div id="hud-speed-bar"></div></div>
-        <div class="row"><span>Lap</span><b id="hud-lap">0 / 3</b></div>
+        <div class="row" id="hud-lap-row"><span>Lap</span><b id="hud-lap">0 / 3</b></div>
         <div class="row row-best"><span>Best lap</span><b id="hud-best">--:--.---</b></div>
         <div class="row"><span>Position</span><b id="hud-pos">P1</b></div>
         <div class="row"><span>Lane</span><b id="hud-lane">1</b></div>
@@ -565,6 +575,11 @@ export class UI {
     this.hideToastHost(visible);
   }
 
+  /** A dialog is open (over the menu or the race). */
+  get hasModal(): boolean {
+    return this.modalHost.childElementCount > 0;
+  }
+
   get hasOverlay(): boolean {
     return !!this.menu || this.modalHost.childElementCount > 0;
   }
@@ -640,6 +655,12 @@ export class UI {
     this.resetDriverControls();
     this.hud.style.display = 'none';
     this.hideToastHost(false);
+    // The menu is rebuilt on every change (paint, body, circuit, AI count…):
+    // keep the scroll position and the focused control, or every pick would
+    // throw the player back to the top of the page.
+    const prevScroll = this.menu?.querySelector<HTMLElement>('.menu')?.scrollTop ?? 0;
+    const focused = this.menu?.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+    const focusKey = focused ? focusSelector(focused) : null;
     this.menu?.remove();
     const maps = [...data.maps, ...data.customMaps];
     const cards = maps.map((map) => {
@@ -666,7 +687,7 @@ export class UI {
     // options every one of them uses.
     const playButtons = guest ? `
           <button class="btn primary hero" data-menu="resume">Back to the race</button>` : `
-          ${data.canResume ? '<button class="btn primary hero" data-menu="resume">Resume<small>Back to your session</small></button>' : ''}
+          ${data.canResume ? '<button class="btn primary hero" data-menu="resume">Resume<small>Back to your session · Esc</small></button>' : ''}
           <button class="btn ${data.canResume ? '' : 'primary'} hero" data-menu="quick">Quick Race<small>Straight to the grid</small></button>
           <button class="btn red hero" data-menu="weekend" title="Practice → Qualifying → Race, chained automatically">Race Weekend<small>Practice · Qualifying · Race</small></button>`;
     const modeButtons = guest ? '' : `
@@ -769,6 +790,8 @@ export class UI {
       </div>`;
     this.root.appendChild(menu);
     this.menu = menu;
+    menu.querySelector<HTMLElement>('.menu')!.scrollTop = prevScroll;
+    if (focusKey) menu.querySelector<HTMLElement>(focusKey)?.focus({ preventScroll: true });
     const previewSlot = menu.querySelector<HTMLElement>('#car-preview');
     if (previewSlot) this.carPreview.attach(previewSlot, data.colorIndex, data.design);
 
@@ -832,17 +855,22 @@ export class UI {
       const remaining = Math.max(0, data.session.timeLimit - data.session.clock);
       $('hud-clock').textContent = formatTime(remaining);
     }
-    $('hud-sub').textContent = data.session.phase === 'countdown'
+    // The big lap counter carries the lap number while a session runs, so
+    // the line under the clock only adds what it does not say.
+    const lapBanner = this.lapBannerLive(data);
+    const sub = $('hud-sub');
+    sub.textContent = data.session.phase === 'countdown'
       ? data.session.type === 'race' ? 'Watch the lights — do not jump it' : 'Grid forming'
       : gridStage
         ? 'On the grid — ready up for the race'
         : data.timeTrial
           ? 'Time trial — beat the ghost'
         : data.session.type === 'race' && data.totalLaps === 0
-          ? `Lap ${Math.max(1, data.lap)} · ${data.session.clock >= data.session.timeLimit ? 'last lap' : `${formatTime(Math.max(0, data.session.timeLimit - data.session.clock))} left`}`
+          ? `${lapBanner ? '' : `Lap ${Math.max(1, data.lap)} · `}${data.session.clock >= data.session.timeLimit ? 'last lap' : `${formatTime(Math.max(0, data.session.timeLimit - data.session.clock))} left`}`
         : data.session.type === 'race'
-          ? `Lap ${Math.min(Math.max(1, data.lap), Math.max(1, data.totalLaps))} of ${data.totalLaps}`
-          : data.session.phase === 'running' ? 'Session running' : 'Session complete';
+          ? lapBanner ? '' : `Lap ${Math.min(Math.max(1, data.lap), Math.max(1, data.totalLaps))} of ${data.totalLaps}`
+          : lapBanner ? '' : data.session.phase === 'running' ? 'Session running' : 'Session complete';
+    sub.style.display = sub.textContent ? '' : 'none';
 
     // F1 start lights for races; the plain 3-2-1 number for other sessions.
     const raceCountdown = data.session.phase === 'countdown' && data.session.type === 'race';
@@ -901,6 +929,7 @@ export class UI {
     // the grid, 1 after the first crossing).
     const currentLap = data.totalLaps > 0 ? Math.min(Math.max(1, data.lap), data.totalLaps) : Math.max(1, data.lap);
     $('hud-lap').textContent = `${currentLap} / ${data.totalLaps || '—'}`;
+    $('hud-lap-row').style.display = lapBanner ? 'none' : '';
     $('hud-best').textContent = formatTime(data.bestLap);
     $('hud-pos').textContent = `P${data.position} / ${data.carCount}`;
     $('hud-lane').textContent = data.inPit ? (data.pitLine === 2 ? 'PIT 2' : 'PIT') : String(data.lane + 1);
@@ -1016,12 +1045,17 @@ export class UI {
     this.stackCenterBanners();
   }
 
+  /** Whether the big lap counter is on screen. */
+  private lapBannerLive(data: HUDData): boolean {
+    return (data.session.phase === 'running' || data.session.phase === 'finished')
+      && !data.spectating && !data.timeTrial;
+  }
+
   /** The big lap counter under the session name: everyone can see at a
    * glance which lap they are on, and the last one stands out. */
   private updateLapBanner(data: HUDData, currentLap: number): void {
     const el = this.hud.querySelector<HTMLElement>('#hud-lap-big')!;
-    const live = (data.session.phase === 'running' || data.session.phase === 'finished')
-      && !data.spectating && !data.timeTrial;
+    const live = this.lapBannerLive(data);
     el.style.display = live ? '' : 'none';
     if (!live) return;
     const race = data.session.type === 'race';

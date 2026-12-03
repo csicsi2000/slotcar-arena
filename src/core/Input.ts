@@ -149,10 +149,9 @@ export class InputController {
         horn: pressed(PAD.X),
       };
       const prev = this.padPrev[player];
-      if (active) {
-        if (pressed(PAD.Y) && !prev.has(PAD.Y)) this.hooks.action('camera', player);
-        if (pressed(PAD.START) && !prev.has(PAD.START)) this.hooks.action('menu', player);
-      }
+      if (active && pressed(PAD.Y) && !prev.has(PAD.Y)) this.hooks.action('camera', player);
+      // Start toggles the menu, so it also works while the menu is open.
+      if (pressed(PAD.START) && !prev.has(PAD.START)) this.hooks.action('menu', player);
       prev.clear();
       for (let i = 0; i < pad.buttons.length; i++) if (pressed(i)) prev.add(i);
     }
@@ -242,13 +241,14 @@ export class InputController {
         if (!this.hooks.blocked()) e.preventDefault();
       }
       this.keys.add(key);
+      // Esc toggles the menu, so it must reach the game while the menu is up.
+      if (key === 'escape' && !e.repeat) { this.hooks.action('menu', 0); return; }
       if (this.hooks.blocked() || e.repeat) return;
       if (this.bindings(0).lane.includes(key)) this.lanePresses[0] = true;
       if (this.split && this.bindings(1).lane.includes(key)) this.lanePresses[1] = true;
       if (key === 'c') this.hooks.action('camera', 0);
       if (key === 'v' && this.split) this.hooks.action('camera', 1);
       if (key === 'r') this.hooks.action('ready', 0);
-      if (key === 'escape') this.hooks.action('menu', 0);
       if (key === '+' || key === '=') this.hooks.action('zoom-in', 0);
       if (key === '-' || key === '_') this.hooks.action('zoom-out', 0);
     });

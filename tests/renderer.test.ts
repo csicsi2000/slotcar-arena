@@ -104,16 +104,14 @@ const BODY_PROFILES: Record<number, {
 /** Detail boxes ([size, position]) that sit anywhere near the decals. */
 const BODY_BOXES: Record<number, [number, number, number][]> = {
   0: [
-    [[2.4, 0.015, 0.22], [0.05, 0.59, 0]],   // racing stripe
     [[0.05, 0.22, 0.04], [0.22, 0.74, 0]],  // nose crest pylon
     [[0.05, 0.03, 1.38], [0.95, 0.34, 0]],   // front wishbone
     [[0.05, 0.03, 1.38], [0.83, 0.42, 0]],   // front wishbone
   ],
   1: [
     [[2.1, 0.08, 1.44], [0, 0.25, 0]],       // side skirt
-    [[0.14, 0.1, 0.18], [0.28, 0.74, 0.68]],  // door mirror
-    [[0.14, 0.1, 0.18], [0.28, 0.74, -0.68]], // door mirror
-    [[2.4, 0.015, 0.22], [0.05, 0.69, 0]],   // racing stripe
+    [[0.14, 0.1, 0.18], [0.28, 0.78, 0.7]],  // door mirror
+    [[0.14, 0.1, 0.18], [0.28, 0.78, -0.7]], // door mirror
     [[0.12, 0.44, 0.04], [-1.16, 0.94, 0.36]], // wing mount
     [[0.12, 0.44, 0.04], [-1.16, 0.94, -0.36]], // wing mount
   ],
@@ -124,7 +122,6 @@ const BODY_BOXES: Record<number, [number, number, number][]> = {
   ],
   3: [
     [[0.52, 0.14, 0.38], [0.72, 0.72, 0]],  // supercharger
-    [[2.4, 0.015, 0.22], [0.05, 0.69, 0]],  // racing stripe
   ],
 };
 
@@ -181,7 +178,7 @@ describe('car number decals', () => {
         let surface = -Infinity;
         for (const part of BODY_PROFILES[style] ?? []) {
           const zc = part.z ?? 0;
-          if (zc + part.width / 2 < -half || zc - part.width / 2 > half) continue;
+          if (zc + part.width / 2 + part.bevel < -half || zc - part.width / 2 - part.bevel > half) continue;
           surface = Math.max(surface, surfaceTopAt(part, x));
         }
         if (surface === -Infinity) continue;
@@ -206,6 +203,20 @@ describe('car number decals', () => {
         const below = py + sy / 2 + 0.005 <= planeY(xHi);
         const above = py - sy / 2 - 0.005 >= planeY(xLo);
         expect(below || above, `box ${size}@${pos} intersects the roundel`).toBe(true);
+      }
+    });
+
+    it(`style ${style}: top roundel never overhangs the panel it sits on`, () => {
+      // Every slice of the decal needs a part under it as wide as the decal
+      // itself — a roundel wider than the nose hangs in the air.
+      const half = decal.top.size / 2;
+      for (let x = decal.top.x - half; x <= decal.top.x + half + 1e-9; x += 0.02) {
+        const covered = (BODY_PROFILES[style] ?? []).some((part) => {
+          const zc = part.z ?? 0;
+          const reach = part.width / 2 + part.bevel;
+          return outlineYAt(part.pts, x) > -Infinity && zc - reach <= -half && zc + reach >= half;
+        });
+        expect(covered, `x=${x.toFixed(2)} is unsupported`).toBe(true);
       }
     });
 

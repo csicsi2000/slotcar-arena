@@ -157,7 +157,7 @@ export class Game {
       panBy: (dx, dy) => this.renderer.camera.panBy(dx, dy),
       action: (name, player) => {
         if (name === 'camera') this.toggleCamera(player);
-        else if (name === 'menu') this.handleAction('open-menu');
+        else if (name === 'menu') this.toggleMenu();
         else if (name === 'ready') this.handleAction('ready');
         else if (name === 'zoom-in') this.renderer.camera.zoomByScale(1.25);
         else this.renderer.camera.zoomByScale(0.8);
@@ -452,8 +452,28 @@ export class Game {
       this.renderer.update(dt, [], this.focusIds(), this.cameraModes);
     }
     this.renderer.render();
+    this.returnToMenuWhenIdle();
     requestAnimationFrame(this.frame);
   };
+
+  /** True while there is something to drive or watch: a live session, a
+   * race weekend between its sessions, or a guest's view of the host's room. */
+  private hasDrivableSession(): boolean {
+    if (this.role === 'guest') return !!this.snapshot;
+    if (!this.sessionLive || !this.race) return false;
+    if (this.race.weekendActive) return true;
+    const phase = this.race.session.phase;
+    return phase !== 'idle' && phase !== 'finished';
+  }
+
+  /** The menu is the hub: with nothing running, closing the last panel
+   * (results, invite, join, library…) lands back on it instead of on an
+   * empty track with a HUD that has nothing to show. */
+  private returnToMenuWhenIdle(): void {
+    if (this.menuOpen || this.ui.hasOverlay || this.ui.editorOpen || this.replay) return;
+    if (this.hasDrivableSession()) return;
+    this.openMenu();
+  }
 
   /** Cars the cameras follow: the local drivers, or the leader for a spectator. */
   private focusIds(): number[] {
@@ -1200,6 +1220,17 @@ export class Game {
     this.settings = sanitizeSettings(next);
     saveSettings(this.settings);
     this.applySettings();
+  }
+
+  /** Esc / Start: open the menu over a race, or close it again to drive
+   * on. Without a session the menu stays — there is nothing behind it. */
+  private toggleMenu(): void {
+    // The editor, a replay and open dialogs keep Esc for themselves.
+    if (this.ui.editorOpen || this.replay || this.ui.hasModal || this.ui.isRotationLocked) return;
+    if (!this.menuOpen) { this.openMenu(); return; }
+    if (!this.hasDrivableSession()) return;
+    this.menuOpen = false;
+    this.ui.hideMenu();
   }
 
   private openMenu(): void {

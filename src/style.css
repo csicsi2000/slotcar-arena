@@ -805,7 +805,10 @@ html.mobile-ui .mobile-small.horn-hold { touch-action: none; }
 }
 .car-preview-tag b { font-family: 'Rajdhani'; font-size: 18px; }
 .car-preview-tag span { font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: var(--accent); }
-.swatches, .designs { display: flex; flex-wrap: wrap; gap: 6px; }
+.swatches { display: flex; flex-wrap: wrap; gap: 6px; }
+/* A fixed grid: picking a body never changes a chip's width, so the card
+ * never re-wraps and the menu never shifts under the pointer. */
+.designs { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; }
 .swatch {
   width: 22px; height: 22px; border-radius: 7px; border: 2px solid rgba(255,255,255,.15);
   cursor: pointer; padding: 0; transition: transform .1s;
@@ -813,11 +816,12 @@ html.mobile-ui .mobile-small.horn-hold { touch-action: none; }
 .swatch:hover { transform: scale(1.1); }
 .swatch.active { border-color: #fff; box-shadow: 0 0 0 2px var(--accent); }
 .design-chip {
-  font: inherit; font-size: 11px; padding: 3px 8px; border-radius: 999px; cursor: pointer;
+  font: inherit; font-size: 11px; font-weight: 600; padding: 4px 8px; border-radius: 999px; cursor: pointer;
   background: rgba(255,255,255,.04); color: var(--muted); border: 1px solid var(--line);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; min-width: 0;
 }
 .design-chip:hover { color: var(--text); }
-.design-chip.active { color: #04121a; background: var(--accent); border-color: var(--accent); font-weight: 700; }
+.design-chip.active { color: #04121a; background: var(--accent); border-color: var(--accent); }
 .profile-note { font-size: 10px; color: var(--muted); letter-spacing: .03em; }
 
 /* ---------- Host / guest roles ---------- */
