@@ -155,7 +155,7 @@ button, input, select, textarea { font: inherit; }
 }
 .brand h1 { font-size: 38px; line-height: 1; font-weight: 700; }
 .brand p { margin: 5px 0 0; color: var(--muted); font-size: 13px; }
-.menu-actions { display: flex; gap: 10px; }
+.menu-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .menu-section-title { font-size: 12px; text-transform: uppercase; letter-spacing: .14em; color: var(--muted); margin: 20px 0 10px; }
 .map-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; }
 .map-card {
@@ -165,6 +165,15 @@ button, input, select, textarea { font: inherit; }
 .map-card:hover { border-color: rgba(46,230,255,.5); transform: translateY(-2px); }
 .map-card.active { border-color: var(--accent); background: rgba(46,230,255,.10); }
 .map-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+/* Guest's race card: the circuit the host has picked. */
+.host-pick {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  padding: 12px 14px; border-radius: 12px; border: 1px solid rgba(46,230,255,.35);
+  background: rgba(46,230,255,.06);
+}
+.host-pick h3 { font-size: 20px; margin-top: 3px; }
+.host-pick .meta { margin-top: 6px; }
+.host-pick svg { flex: none; }
 .map-thumb { width: 62px; height: 44px; flex: none; opacity: 0.9; filter: drop-shadow(0 2px 6px rgba(0,0,0,.45)); }
 .map-card h3 { font-size: 18px; }
 .map-card .meta { font-size: 11px; color: var(--muted); margin-top: 5px; text-transform: uppercase; letter-spacing: .08em; }
@@ -186,8 +195,8 @@ textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12px; resi
 .hud { position: absolute; inset: 0; pointer-events: none; }
 .hud button { pointer-events: auto; }
 .hud-top {
-  position: absolute; top: 14px; left: 16px; right: 16px; display: flex;
-  align-items: flex-start; justify-content: space-between; gap: 12px;
+  position: absolute; top: 14px; left: 264px; right: 16px; display: flex;
+  align-items: flex-start; justify-content: flex-end; gap: 12px;
 }
 .hud-chip {
   background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
@@ -198,14 +207,28 @@ textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12px; resi
 /* A transparent ghost button vanishes against a bright sky. */
 .hud-top-right .btn.ghost { background: var(--panel); }
 .hud-top-right { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
-.session-bar {
-  position: absolute; top: 74px; left: 50%; transform: translateX(-50%);
-  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
-  padding: 10px 22px; text-align: center; min-width: 250px; backdrop-filter: blur(8px);
+/* Race panel (top-left): the session, lap, position and timing at a glance. */
+.race-panel {
+  position: absolute; top: 14px; left: 18px; width: 230px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+  padding: 11px 15px 12px; backdrop-filter: blur(8px); box-shadow: 0 10px 34px rgba(0,0,0,.35);
 }
-.session-bar .label { font-size: 10px; letter-spacing: .18em; text-transform: uppercase; color: var(--accent); }
-.session-bar .clock { font-family: 'Rajdhani'; font-size: 30px; font-weight: 700; line-height: 1.1; }
-.session-bar .sub { font-size: 11px; color: var(--muted); }
+.rp-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.rp-head .label { font-size: 10px; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; color: var(--accent); }
+.rp-head .clock { font-family: 'Rajdhani'; font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.race-panel > .sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.race-panel .weekend-chips { justify-content: flex-start; }
+.rp-main { display: flex; justify-content: space-between; align-items: flex-end; gap: 8px; margin-top: 2px; }
+.rp-pos { font-family: 'Rajdhani'; font-weight: 700; line-height: 1; text-align: right; margin-left: auto; }
+.rp-pos small { display: block; font-size: 10px; letter-spacing: .14em; color: var(--muted); }
+.rp-pos b { font-size: 34px; }
+.rp-pos span { font-size: 18px; color: var(--muted); }
+.rp-times { margin-top: 6px; padding-top: 5px; border-top: 1px solid var(--line); }
+.rp-row { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; color: var(--muted); margin-top: 3px; }
+.rp-row b { font-family: 'Rajdhani'; font-size: 17px; color: var(--text); font-variant-numeric: tabular-nums; }
+.rp-current b { font-size: 21px; color: var(--accent); }
+.rp-row b.green { color: var(--green); }
+.rp-row b.purple { color: #c58bff; }
 /* Big lap counter: readable from across the room. */
 .lap-big {
   font-family: 'Rajdhani'; font-weight: 700; font-size: 22px; letter-spacing: .12em; line-height: 1.05;
@@ -471,6 +494,15 @@ html.mobile-ui .lap-big.final, html.mobile-ui .lap-big.finished { font-size: 22p
 }
 .player-row.me { color: var(--accent); font-weight: 700; }
 .player-row.me .tag { background: rgba(46,230,255,.16); color: var(--accent); }
+.player-row .tag.ready { background: rgba(78,227,106,.18); color: var(--green); }
+.player-row .tag.waiting { background: rgba(255,176,46,.14); color: var(--amber); }
+/* Online lobby: the guest's READY toggle and the host's count. */
+.btn.ready-on { background: linear-gradient(180deg, #43d567, #1f8f3e); color: #06200e; border-color: transparent; }
+.lobby-status {
+  flex: 1 1 100%; padding: 8px 12px; border-radius: 10px; font-size: 12px; font-weight: 600;
+  background: rgba(255,176,46,.1); border: 1px solid rgba(255,176,46,.35); color: var(--amber);
+}
+.lobby-status.all { background: rgba(78,227,106,.1); border-color: rgba(78,227,106,.4); color: var(--green); }
 .player-row.ai { color: var(--muted); }
 .players-hint { font-size: 11px; color: var(--muted); line-height: 1.5; border-top: 1px dashed rgba(140,170,215,.25); padding-top: 8px; }
 
@@ -624,7 +656,7 @@ html.mobile-ui .speed-card .unit { font-size: 10px; display: inline-block; margi
 html.mobile-ui .speed-card .speed-bar { height: 4px; margin: 4px 0 4px; }
 html.mobile-ui .speed-card .row { font-size: 10px; margin-top: 2px; }
 /* Best lap lives behind the Lap Times button — no room for it here. */
-html.mobile-ui .speed-card .row-best { display: none; }
+
 html.mobile-ui .speed-card .corner-warn,
 html.mobile-ui .speed-card .pit-status,
 html.mobile-ui .speed-card .deslot-warn { font-size: 11px; min-height: 0; margin-top: 5px; line-height: 1.3; }
@@ -644,8 +676,6 @@ html.mobile-ui .consumables {
 html.mobile-ui .consumable { flex: 1 1 0; min-width: 0; padding: 5px 7px; gap: 6px; border-radius: 10px; }
 html.mobile-ui .consumable-icon { width: 24px; height: 24px; border-radius: 6px; }
 html.mobile-ui .consumable-icon svg { width: 16px; height: 16px; }
-/* The circuit chip would sit under the fuel/tyre cards; the menu names it. */
-html.mobile-ui .hud-top > .hud-chip { visibility: hidden; }
 /* MENU sits beside the HORN button; the faint top-bar copy is redundant. */
 html.mobile-ui .hud-top-right [data-hud="menu"] { display: none; }
 html.mobile-ui .consumable-label { font-size: 8px; letter-spacing: .1em; }
@@ -667,11 +697,26 @@ html.mobile-ui .hud-top-right .hud-chip { display: none; }
 html.mobile-ui .hud-top-right [data-hud="camera"],
 html.mobile-ui .hud-top-right [data-hud="controls"] { display: none; }
 html.mobile-ui .hud-top-right .btn.small { padding: 4px 6px; font-size: 10px; border-radius: 6px; }
-html.mobile-ui .session-bar {
-  top: calc(58px + env(safe-area-inset-top)); min-width: 176px; padding: 4px 10px;
+/* Phones: the race panel is a compact strip at the top centre — lap,
+   position, the lap under way and the best lap; the rest is under Lap Times. */
+html.mobile-ui .race-panel {
+  top: calc(58px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+  width: auto; min-width: 200px; max-width: 300px; padding: 4px 10px; border-radius: 10px; text-align: center;
 }
-html.mobile-ui .session-bar .clock { font-size: 20px; }
-html.mobile-ui .session-bar .sub { font-size: 9px; }
+html.mobile-ui .rp-row:not(.rp-current),
+html.mobile-ui .race-panel .weekend-chips { display: none; }
+html.mobile-ui .rp-head { justify-content: center; gap: 8px; }
+html.mobile-ui .rp-head .clock { font-size: 14px; }
+html.mobile-ui .race-panel > .sub { font-size: 9px; }
+html.mobile-ui .rp-main { justify-content: center; gap: 12px; margin-top: 0; }
+html.mobile-ui .rp-pos { margin-left: 0; }
+html.mobile-ui .rp-pos small { display: none; }
+html.mobile-ui .rp-pos b { font-size: 22px; }
+html.mobile-ui .rp-pos span { font-size: 13px; }
+html.mobile-ui .rp-times { display: flex; justify-content: center; margin-top: 2px; padding-top: 2px; }
+html.mobile-ui .rp-row { gap: 5px; font-size: 9px; margin-top: 0; }
+html.mobile-ui .rp-row b, html.mobile-ui .rp-current b { font-size: 14px; }
+html.mobile-ui .hud-top { left: calc(10px + env(safe-area-inset-left)); }
 html.mobile-ui .safety-banner { top: 108px; font-size: 13px; padding: 6px 12px; }
 /* Toasts sit under the top-right buttons and above the VIEW/LANE column;
    only the newest two fit there without covering a control. */
@@ -688,6 +733,33 @@ html.mobile-ui .ready-bar { top: calc(102px + env(safe-area-inset-top)); padding
 html.mobile-ui .ready-bar .ready-count { font-size: 13px; }
 html.mobile-ui .ready-bar .btn { padding: 7px 11px; font-size: 12px; }
 html.mobile-ui .weekend-chips span { font-size: 8px; padding: 1px 6px; }
+/* Phones: nothing parks in the middle of the top edge, where it would hide
+   the track ahead. The race panel sits at the bottom centre, between the
+   pedal and the right-hand buttons, and the centre banners (start lights,
+   reaction time, jump verdict, READY gate, safety car, pit call) stack
+   upwards from it — UI.stackCenterBanners() keeps them from overlapping.
+   `.hud` raises specificity over the size-specific rules further down. */
+html.mobile-ui .hud .race-panel {
+  top: auto; bottom: calc(6px + env(safe-area-inset-bottom));
+  max-width: min(300px, calc(100vw - 2 * (178px + env(safe-area-inset-right))));
+  background: rgba(8, 12, 22, .62);
+}
+html.mobile-ui .hud .start-lights,
+html.mobile-ui .hud .reaction-board,
+html.mobile-ui .hud .jump-alert,
+html.mobile-ui .hud .ready-bar,
+html.mobile-ui .hud .safety-banner,
+html.mobile-ui .hud .pit-alert {
+  top: auto; bottom: calc(64px + env(safe-area-inset-bottom));
+  max-width: calc(100vw - 2 * (178px + env(safe-area-inset-right)));
+}
+html.mobile-ui .hud .start-lights { transform-origin: 50% 100%; }
+html.mobile-ui .hud .jump-alert .pit-alert-text > span { display: none; }
+/* Reaction time on a phone: one line with your own time, briefly. */
+html.mobile-ui .hud .reaction-board { min-width: 0; padding: 4px 12px; border-radius: 10px; white-space: nowrap; }
+html.mobile-ui .reaction-board h4 { display: inline; margin: 0 8px 0 0; font-size: 9px; }
+html.mobile-ui .reaction-board .react-row { display: inline-flex; padding: 0; font-size: 12px; }
+html.mobile-ui .reaction-board .react-row .t { font-size: 15px; }
 html.mobile-ui .menu-wrap { padding: calc(8px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left)); }
 html.mobile-ui .menu { padding: 14px 16px; max-height: 94vh; max-height: 100%; }
 /* Phones: the race card comes first — the first screen must offer
@@ -732,8 +804,7 @@ html.mobile-ui .controls-table th { padding: 6px; }
   html.mobile-ui .mobile-actions { gap: 6px; }
   html.mobile-ui .speed-card { top: calc(60px + env(safe-area-inset-top)); }
   html.mobile-ui .speed-card .speed { font-size: 30px; }
-  html.mobile-ui .session-bar { top: calc(62px + env(safe-area-inset-top)); padding: 3px 9px; }
-  html.mobile-ui .session-bar .clock { font-size: 17px; }
+  html.mobile-ui .race-panel { top: calc(62px + env(safe-area-inset-top)); padding: 3px 9px; }
   html.mobile-ui .safety-banner { top: 104px; font-size: 11px; padding: 4px 9px; }
   html.mobile-ui .pit-alert { top: 106px; }
   html.mobile-ui .menu-footer .hint { display: none; }
@@ -770,7 +841,8 @@ html.mobile-ui .controls-table th { padding: 6px; }
   .standings { width: 200px; }
   .speed-card { width: 156px; }
   .controls-card { display: none; }
-  .session-bar { top: 68px; }
+  .race-panel { width: 200px; }
+  .hud-top { left: 230px; }
   .players-panel { grid-template-columns: 138px 1fr; }
 }
 
@@ -844,11 +916,29 @@ html.mobile-ui .mobile-small.horn-hold { touch-action: none; }
 /* ---------- Car setup sliders ---------- */
 .setup-row input[type="range"] { flex: 1; min-width: 80px; accent-color: var(--accent); }
 .setup-end { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+.setup-row .row-label { width: 76px; display: flex; align-items: center; gap: 5px; position: relative; }
+.setup-row input[type="range"]:disabled { opacity: .45; cursor: not-allowed; }
+/* (i) tip: the explanation opens above on hover, keyboard focus or tap. */
+.info-tip {
+  width: 15px; height: 15px; padding: 0; flex: none; border-radius: 50%; cursor: help;
+  border: 1px solid rgba(46,230,255,.5); background: rgba(46,230,255,.1); color: var(--accent);
+  font: italic 700 10px/13px Georgia, serif; text-transform: none; letter-spacing: 0;
+}
+.info-tip:hover, .info-tip:focus-visible { background: rgba(46,230,255,.25); }
+.info-tip::after {
+  content: attr(data-tip); position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 30;
+  width: min(240px, 70vw); padding: 9px 11px; border-radius: 9px;
+  background: rgba(10,14,22,.97); border: 1px solid rgba(46,230,255,.35); box-shadow: 0 8px 24px rgba(0,0,0,.5);
+  color: var(--text, #e8eef8); font: 400 12px/1.45 'Inter', system-ui, sans-serif;
+  text-align: left; white-space: normal; pointer-events: none;
+  opacity: 0; transform: translateY(4px); transition: opacity .15s, transform .15s;
+}
+.info-tip:hover::after, .info-tip:focus::after { opacity: 1; transform: none; }
 
 /* ---------- Time trial delta ---------- */
-.session-bar .delta { font-family: 'Rajdhani'; font-size: 18px; font-weight: 700; margin-top: 2px; color: var(--muted); }
-.session-bar .delta.ahead { color: var(--green); }
-.session-bar .delta.behind { color: var(--red); }
+.race-panel .delta { font-family: 'Rajdhani'; font-size: 18px; font-weight: 700; margin-top: 2px; color: var(--muted); }
+.race-panel .delta.ahead { color: var(--green); }
+.race-panel .delta.behind { color: var(--red); }
 .stand-row .ping { color: var(--green); }
 .stand-row .ping.bad { color: var(--amber); }
 

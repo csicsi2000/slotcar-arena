@@ -50,15 +50,21 @@ test('host and guest connect via manual links, then race together', async ({ bro
       { timeout: 20_000 },
     ).toBe(1);
 
+    // ---- The guest readies up in the lobby; the host waits for it ----
+    await guest.page.evaluate(() => (window as any).__game.handleAction('lobby-ready'));
+    await expect.poll(
+      () => host.page.evaluate(() => (window as any).__game.lobbyReady.size as number),
+      { timeout: 10_000 },
+    ).toBe(1);
+
     // ---- Host starts a race; the guest's snapshot follows ----
     // Hosting drops the host straight into a live (practice) session behind
     // the network panel, so the race is started from the HUD's session controls.
     await hostModal.locator('[data-modal="close"]').click();
-    const hudRace = host.page.locator('.hud [data-hud="race"]');
-    const menuQuick = host.page.locator('[data-menu="quick"]');
-    await expect(hudRace.or(menuQuick)).toBeVisible();
-    if (await hudRace.isVisible()) await hudRace.click();
-    else await menuQuick.click();
+    // Whichever start button is on screen (the menu may sit over the HUD).
+    const start = host.page.locator('[data-menu="quick"]:visible, .hud [data-hud="race"]:visible').first();
+    await expect(start).toBeVisible();
+    await start.click();
 
     const session = (page: typeof host.page) => page.evaluate(() => {
       const s = (window as any).__game?.snapshot?.session;

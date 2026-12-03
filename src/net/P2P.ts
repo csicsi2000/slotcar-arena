@@ -25,6 +25,14 @@ export type NetMessage =
   | { type: 'profile'; name: string; colorIndex: number; design: number; setup?: CarSetup }
   /** Host → guest: your car (or -1 when spectating). */
   | { type: 'welcome'; carId: number; hostName: string; spectator?: boolean; rejoined?: boolean }
+  /** Host → guest: the host's magnet and gearing, and whether every car in
+   * the room runs it (`shared`) or each driver tunes their own. */
+  | { type: 'setup'; setup: CarSetup; shared?: boolean }
+  /** Guest → host: READY (or not) in the menu lobby for the next session. */
+  | { type: 'lobby-ready'; ready: boolean }
+  /** Host → guest: which cars are READY in the lobby; `nudge` when the host
+   * tried to start and is waiting on someone. */
+  | { type: 'lobby'; ready: number[]; nudge?: boolean }
   /** Round-trip timing: either side pings, the other echoes the stamp. */
   | { type: 'ping'; t: number }
   | { type: 'pong'; t: number }

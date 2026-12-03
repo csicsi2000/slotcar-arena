@@ -14,6 +14,22 @@ import { bindStatsTabs, resultTabs, statsTabsHtml } from './ResultsStats';
 /** Who this browser is in the session: alone, running the room, or a guest in it. */
 export type NetRole = 'solo' | 'host' | 'guest';
 
+
+/** What the magnet and gearing sliders do — shown in the menu's (i) tips. */
+const MAGNET_TIP = 'How hard the magnet under the car pulls it into the slot. '
+  + 'Strong: up to 14% more corner grip, so you can carry more speed through bends before sliding off — '
+  + 'but it drags on the rails: about 3% less top speed and 10% faster tyre wear. '
+  + 'Loose: the opposite — less grip, a touch more top speed, tyres last longer.';
+const GEAR_TIP = 'The gear ratio between motor and wheels. '
+  + 'Short: up to 13% harder acceleration out of corners, but about 5% lower top speed. '
+  + 'Long: slower to pick up speed, faster at the end of the straights. '
+  + 'Short suits twisty tracks, long suits tracks with long straights.';
+
+/** A small (i) button whose explanation opens on hover, focus or tap. */
+function infoTip(text: string): string {
+  return `<button type="button" class="info-tip" aria-label="${esc(text)}" data-tip="${esc(text)}">i</button>`;
+}
+
 export interface MenuData {
   maps: MapDefinition[];
   customMaps: MapDefinition[];
@@ -25,7 +41,9 @@ export interface MenuData {
   netStatus: string;
   role: NetRole;
   /** Human drivers on this grid: you first, then connected peers (host view) or the host (guest view). */
-  players: { name: string; carId: number; colorIndex: number; isLocal: boolean; isHost: boolean }[];
+  players: { name: string; carId: number; colorIndex: number; isLocal: boolean; isHost: boolean; ready?: boolean }[];
+  /** Online lobby: guests press READY in the menu before the host starts a session. */
+  lobby: { youReady: boolean; readyCount: number; guests: number } | null;
   isMultiplayer: boolean;
   aiCount: number;
   difficulty: string;
@@ -34,6 +52,12 @@ export interface MenuData {
   /** True while the current session is a test drive of an editor draft. */
   testingCustom: boolean;
   setup: CarSetup;
+  /** Guest in a room: the host's setup applies to every car, so it is shown read-only. */
+  setupLocked: boolean;
+  /** Online: every car runs the host's magnet and gearing (else each driver tunes their own). */
+  sharedSetup: boolean;
+  /** The circuit loaded now — for a guest, the host's pick. */
+  activeMap: MapDefinition;
   /** Race distance id (RACE_LENGTH_OPTIONS). */
   raceLength: string;
   splitScreen: boolean;
@@ -58,6 +82,8 @@ export interface HUDData {
   lap: number;
   totalLaps: number;
   bestLap: number;
+  /** The local car's previous lap (0 before the first one is complete). */
+  lastLap: number;
   position: number;
   carCount: number;
   lane: number;
@@ -207,21 +233,27 @@ export class UI {
     this.hud.className = 'hud';
     this.hud.style.display = 'none';
     this.hud.innerHTML = `
-      <div class="hud-top">
-        <div class="hud-chip">
-          <div class="small">Circuit</div>
-          <div class="big" id="hud-map">—</div>
+      <div class="race-panel" id="hud-race-panel">
+        <div class="rp-head">
+          <span class="label" id="hud-session">Practice</span>
+          <b class="clock" id="hud-clock">00:00.000</b>
         </div>
-        <div class="session-bar">
-          <div class="label" id="hud-session">Practice</div>
+        <div class="weekend-chips" id="hud-weekend" style="display:none">
+          <span data-stage="practice">Practice</span><span data-stage="qualifying">Qualifying</span><span data-stage="grid">Grid</span><span data-stage="race">Race</span>
+        </div>
+        <div class="rp-main">
           <div class="lap-big" id="hud-lap-big" style="display:none"></div>
-          <div class="clock" id="hud-clock">00:00.000</div>
-          <div class="sub" id="hud-sub">—</div>
-          <div class="delta" id="hud-delta" style="display:none"></div>
-          <div class="weekend-chips" id="hud-weekend" style="display:none">
-            <span data-stage="practice">Practice</span><span data-stage="qualifying">Qualifying</span><span data-stage="grid">Grid</span><span data-stage="race">Race</span>
-          </div>
+          <div class="rp-pos" id="hud-pos-big"></div>
         </div>
+        <div class="sub" id="hud-sub">—</div>
+        <div class="delta" id="hud-delta" style="display:none"></div>
+        <div class="rp-times">
+          <div class="rp-row rp-current"><span>This lap</span><b id="hud-cur-lap">--:--.---</b></div>
+          <div class="rp-row"><span>Last lap</span><b id="hud-last-lap">--:--.---</b></div>
+          <div class="rp-row rp-best"><span>Best lap</span><b id="hud-best">--:--.---</b></div>
+        </div>
+      </div>
+      <div class="hud-top">
         <div class="hud-top-right">
           <div class="hud-chip role-chip" id="hud-role-chip"><div class="small" id="hud-role-label">Network</div><div class="big" id="hud-net" style="font-size:14px">Offline</div></div>
           <button class="btn small host-only" data-hud="invite" title="Invite another driver — they can join while the race is running">Invite</button>
@@ -325,9 +357,6 @@ export class UI {
         <div class="speed" id="hud-speed">0</div>
         <div class="unit">KM/H</div>
         <div class="speed-bar"><div id="hud-speed-bar"></div></div>
-        <div class="row" id="hud-lap-row"><span>Lap</span><b id="hud-lap">0 / 3</b></div>
-        <div class="row row-best"><span>Best lap</span><b id="hud-best">--:--.---</b></div>
-        <div class="row"><span>Position</span><b id="hud-pos">P1</b></div>
         <div class="row"><span>Lane</span><b id="hud-lane">1</b></div>
         <div class="pit-status" id="hud-pit"></div>
         <div class="row"><span>Next change</span><b id="hud-next-change">—</b></div>
@@ -599,6 +628,7 @@ export class UI {
         <span class="dot" style="background:${hex(CAR_COLORS[p.colorIndex % CAR_COLORS.length])}"></span>
         <span class="nm">${esc(p.name)}${p.isLocal ? ' (you)' : ''}</span>
         ${p.isHost && data.role !== 'solo' ? '<span class="tag">host</span>' : ''}
+        ${!p.isHost && p.ready !== undefined ? `<span class="tag ${p.ready ? 'ready' : 'waiting'}">${p.ready ? '✓ ready' : 'not ready'}</span>` : ''}
       </div>`).join('');
     // Guests race the host's grid; their own AI setting is irrelevant.
     const aiRow = data.aiCount > 0 && data.role !== 'guest'
@@ -622,6 +652,7 @@ export class UI {
   private profileHtml(data: MenuData): string {
     const swatches = CAR_COLORS.map((c, i) => `
       <button class="swatch ${i === data.colorIndex ? 'active' : ''}" data-color="${i}" style="background:${hex(c)}" title="Paint ${i + 1}" aria-label="Paint ${i + 1}"></button>`).join('');
+    const locked = data.setupLocked ? 'disabled title="Set by the host"' : '';
     const designs = CAR_DESIGNS.map((name, i) => `
       <button class="design-chip ${i === data.design ? 'active' : ''}" data-design="${i}">${esc(name)}</button>`).join('');
     return `
@@ -635,11 +666,19 @@ export class UI {
         <label class="profile-row"><span class="row-label">Name</span><input id="menu-name" maxlength="18" value="${esc(data.playerName)}" /></label>
         <div class="profile-row"><span class="row-label">Paint</span><div class="swatches">${swatches}</div></div>
         <div class="profile-row"><span class="row-label">Body</span><div class="designs">${designs}</div></div>
-        <div class="profile-row setup-row"><span class="row-label" title="Strong magnet: more grip in corners, but more tyre wear and a little less top speed">Magnet</span>
-          <span class="setup-end">loose</span><input type="range" min="0" max="100" step="5" id="menu-magnet" value="${Math.round(data.setup.magnet * 100)}" /><span class="setup-end">strong</span></div>
-        <div class="profile-row setup-row"><span class="row-label" title="Short gears accelerate harder; long gears reach a higher top speed">Gearing</span>
-          <span class="setup-end">short</span><input type="range" min="0" max="100" step="5" id="menu-gear" value="${Math.round(data.setup.gear * 100)}" /><span class="setup-end">long</span></div>
-        <div class="profile-note">Saved in this browser — your setup is ready next time.</div>
+        <div class="profile-row setup-row"><span class="row-label">Magnet${infoTip(MAGNET_TIP)}</span>
+          <span class="setup-end">loose</span><input type="range" min="0" max="100" step="5" id="menu-magnet" value="${Math.round(data.setup.magnet * 100)}" ${locked} /><span class="setup-end">strong</span></div>
+        <div class="profile-row setup-row"><span class="row-label">Gearing${infoTip(GEAR_TIP)}</span>
+          <span class="setup-end">short</span><input type="range" min="0" max="100" step="5" id="menu-gear" value="${Math.round(data.setup.gear * 100)}" ${locked} /><span class="setup-end">long</span></div>
+        <div class="profile-note">${data.setupLocked
+          ? 'Magnet and gearing are set by the host — every car in the room runs the same setup.'
+          : data.role === 'host' && data.sharedSetup
+            ? 'Your magnet and gearing apply to every driver in the room, so the race stays fair.'
+            : data.role === 'host'
+              ? 'Every driver tunes their own magnet and gearing.'
+              : data.role === 'guest'
+                ? 'The host lets every driver tune their own car — this setup is yours.'
+                : 'Saved in this browser — your setup is ready next time.'}</div>
       </div>`;
   }
 
@@ -663,6 +702,8 @@ export class UI {
     const focusKey = focused ? focusSelector(focused) : null;
     this.menu?.remove();
     const maps = [...data.maps, ...data.customMaps];
+    // A guest may race on the host's own circuit: show it even if it is not in this library.
+    if (data.role === 'guest' && !maps.some((m) => m.id === data.activeMap.id)) maps.unshift(data.activeMap);
     const cards = maps.map((map) => {
       const isCustom = !map.id.startsWith('builtin_');
       const badges = `<span class="badge ${map.theme}">${map.theme}</span><span class="badge">${map.laneCount} lanes</span>${isCustom ? '<span class="badge custom">custom</span>' : ''}`;
@@ -685,8 +726,32 @@ export class UI {
       : 'Championship <small>A season, F1 points</small>';
     // Race card: the big "go" buttons first, then the other modes, then the
     // options every one of them uses.
+    const hostPick = data.activeMap;
+    // Online lobby: a guest's READY toggle, and the host's count of who is set.
+    const lobby = data.lobby;
+    const lobbyButton = guest && lobby
+      ? `<button class="btn ${lobby.youReady ? 'ready-on' : 'primary'} hero" data-menu="lobby-ready">${lobby.youReady
+        ? `Ready ✓<small>${lobby.readyCount}/${lobby.guests} ready · waiting for the host — tap to undo</small>`
+        : 'READY<small>Tell the host you are set for the next session</small>'}</button>`
+      : '';
+    const allReady = !!lobby && lobby.readyCount >= lobby.guests;
+    const lobbyStatus = !guest && lobby && lobby.guests > 0
+      ? `<div class="lobby-status ${allReady ? 'all' : ''}">${allReady
+        ? '✓ Every guest is READY — start when you like'
+        : `${lobby.readyCount}/${lobby.guests} guests READY — the start waits for them`}</div>`
+      : '';
     const playButtons = guest ? `
-          <button class="btn primary hero" data-menu="resume">Back to the race</button>` : `
+          <div class="host-pick">
+            <div class="host-pick-text">
+              <span class="option-label">Host's circuit</span>
+              <h3>${esc(hostPick.name)}</h3>
+              <div class="meta"><span class="badge ${hostPick.theme}">${hostPick.theme}</span><span class="badge">${hostPick.laneCount} lanes</span></div>
+            </div>
+            ${mapPreviewSvg(hostPick)}
+          </div>
+          ${lobbyButton}
+          <button class="btn hero" data-menu="resume">Back to the race</button>` : `
+          ${lobbyStatus}
           ${data.canResume ? '<button class="btn primary hero" data-menu="resume">Resume<small>Back to your session · Esc</small></button>' : ''}
           <button class="btn ${data.canResume ? '' : 'primary'} hero" data-menu="quick">Quick Race<small>Straight to the grid</small></button>
           <button class="btn red hero" data-menu="weekend" title="Practice → Qualifying → Race, chained automatically">Race Weekend<small>Practice · Qualifying · Race</small></button>`;
@@ -721,6 +786,11 @@ export class UI {
             <span class="option-label">Safety car</span>
             <button class="btn small toggle ${data.safetyCarEnabled ? 'on' : ''}" data-menu="toggle-safety" title="With the safety car off, a deslotted car is simply reslotted by the marshal">${data.safetyCarEnabled ? 'On' : 'Off'}</button>
           </div>
+          ${data.role === 'host' ? `
+          <div class="option">
+            <span class="option-label">Car setup</span>
+            <button class="btn small toggle ${data.sharedSetup ? 'on' : ''}" data-menu="toggle-shared-setup" title="Host's setup: every car runs your magnet and gearing. Own setups: each driver tunes their own car.">${data.sharedSetup ? "Host's for all" : 'Own setups'}</button>
+          </div>` : ''}
         </div>`;
     const netButtons = solo ? `
           <button class="btn small" data-menu="host">Host a room</button>
@@ -756,7 +826,7 @@ export class UI {
           <div><b>You are hosting this room</b><span>${data.players.length - 1} guest${data.players.length === 2 ? '' : 's'} connected · you control the circuit, the AI field and every session start</span></div>
         </div>` : guest ? `
         <div class="role-banner guest">
-          <div><b>Guest in ${esc(data.players.find((p) => p.isHost)?.name ?? 'the host')}'s room</b><span>The host starts the sessions — close this menu to drive, or press READY when the weekend asks for it</span></div>
+          <div><b>Guest in ${esc(data.players.find((p) => p.isHost)?.name ?? 'the host')}'s room</b><span>Press READY when your car is set — the host starts the session once everyone is ready</span></div>
         </div>` : ''}
         <div class="menu-body">
           <section class="menu-card race-card">
@@ -839,7 +909,6 @@ export class UI {
   updateHUD(data: HUDData): void {
     if (this.hud.style.display === 'none') return;
     const $ = (id: string) => this.hud.querySelector<HTMLElement>(`#${id}`)!;
-    $('hud-map').textContent = data.mapName;
     const gridStage = data.weekend.active && data.weekend.stage === 'grid';
     $('hud-session').textContent = gridStage ? 'GRID' : data.session.type.toUpperCase();
 
@@ -928,10 +997,7 @@ export class UI {
     // sits behind the line, so `lap` already counts the lap under way (0 on
     // the grid, 1 after the first crossing).
     const currentLap = data.totalLaps > 0 ? Math.min(Math.max(1, data.lap), data.totalLaps) : Math.max(1, data.lap);
-    $('hud-lap').textContent = `${currentLap} / ${data.totalLaps || '—'}`;
-    $('hud-lap-row').style.display = lapBanner ? 'none' : '';
-    $('hud-best').textContent = formatTime(data.bestLap);
-    $('hud-pos').textContent = `P${data.position} / ${data.carCount}`;
+    this.updateLapTimes(data);
     $('hud-lane').textContent = data.inPit ? (data.pitLine === 2 ? 'PIT 2' : 'PIT') : String(data.lane + 1);
     const tyreHealth = Math.round(Math.max(0, 1 - data.wear) * 100);
     const tyreColor = tyreHealth < 35 ? 'var(--red)' : tyreHealth < 65 ? 'var(--amber)' : 'var(--green)';
@@ -1045,6 +1111,39 @@ export class UI {
     this.stackCenterBanners();
   }
 
+  /** Race panel timing: the lap under way, the last and best laps, and the
+   * best (purple when it is the fastest of the session). */
+  private updateLapTimes(data: HUDData): void {
+    const $ = (id: string) => this.hud.querySelector<HTMLElement>(`#${id}`)!;
+    const running = data.session.phase === 'running';
+    // The current lap's clock restarts whenever the lap count ticks over.
+    const key = `${data.session.type}:${data.session.startTime ?? ''}:${data.lap}`;
+    if (key !== this.lapClockKey || data.session.clock < this.lapClockStart) {
+      this.lapClockKey = key;
+      this.lapClockStart = data.session.clock;
+    }
+    const finished = data.session.type === 'race' && data.totalLaps > 0 && data.lap > data.totalLaps;
+    $('hud-cur-lap').textContent = running && !data.spectating && !finished
+      ? formatTime(Math.max(0, data.session.clock - this.lapClockStart)) : '--:--.---';
+
+    const fastest = data.standings.filter((s) => s.bestLap > 0).sort((a, b) => a.bestLap - b.bestLap)[0];
+    const last = $('hud-last-lap');
+    last.textContent = formatTime(data.lastLap);
+    // F1 colours: purple for the session's fastest lap, green for a personal best.
+    const lastIsBest = data.lastLap > 0 && Math.abs(data.lastLap - data.bestLap) < 1e-6;
+    last.className = lastIsBest && fastest?.prefix === 'me' ? 'purple' : lastIsBest ? 'green' : '';
+    const best = $('hud-best');
+    best.textContent = formatTime(data.bestLap);
+    best.className = data.bestLap > 0 && fastest?.prefix === 'me' ? 'purple' : '';
+
+    const pos = $('hud-pos-big');
+    const html = data.spectating ? '' : `<small>POS</small><b>P${data.position}</b><span>/${data.carCount}</span>`;
+    if (pos.innerHTML !== html) pos.innerHTML = html;
+  }
+
+  private lapClockKey = '';
+  private lapClockStart = 0;
+
   /** Whether the big lap counter is on screen. */
   private lapBannerLive(data: HUDData): boolean {
     return (data.session.phase === 'running' || data.session.phase === 'finished')
@@ -1075,11 +1174,26 @@ export class UI {
   private updateReactions(data: HUDData): void {
     const el = this.hud.querySelector<HTMLElement>('#hud-reactions')!;
     const list = data.session.reactions ?? [];
+    // Phones have no room for the whole grid's times over the track: they
+    // get a one-line chip with the player's own time, and for less long.
+    const mobile = document.documentElement.classList.contains('mobile-ui');
+    const sorted = [...list].sort((a, b) => a.time - b.time);
+    const shown = mobile
+      ? sorted.filter((r) => data.standings.find((c) => c.id === r.carId)?.prefix === 'me')
+      : sorted;
     const show = data.session.type === 'race' && data.session.phase === 'running'
-      && data.session.clock < 8 && list.length > 0;
+      && data.session.clock < (mobile ? 3 : 5) && shown.length > 0;
     el.style.display = show ? '' : 'none';
     if (!show) return;
-    const rows = [...list].sort((a, b) => a.time - b.time).map((r) => {
+    if (mobile) {
+      const r = shown[0];
+      const rank = sorted.indexOf(r) + 1;
+      const html = `<h4>Reaction</h4><div class="react-row me"><span class="t">${r.jump ? '<em>JUMP</em> ' : ''}${r.time.toFixed(3)} s</span>`
+        + `<span class="nm">&nbsp;· ${rank}/${sorted.length}</span></div>`;
+      if (el.innerHTML !== html) el.innerHTML = html;
+      return;
+    }
+    const rows = sorted.map((r) => {
       const s = data.standings.find((c) => c.id === r.carId);
       if (!s) return '';
       const me = s.prefix === 'me';
@@ -1106,7 +1220,13 @@ export class UI {
     if (now - this.lastStack < 150) return;
     this.lastStack = now;
     const ids = ['hud-start-lights', 'hud-reactions', 'hud-jump-alert', 'hud-ready', 'hud-safety-banner', 'hud-pit-alert'];
-    const session = this.hud.querySelector<HTMLElement>('.session-bar');
+    if (document.documentElement.classList.contains('mobile-ui')) {
+      this.stackCenterBannersUp(ids);
+      return;
+    }
+    // Centre banners start under the top button row (the race panel now
+    // sits on the left, out of their way).
+    const session = this.hud.querySelector<HTMLElement>('.hud-top');
     if (!session) return;
     const origin = this.hud.getBoundingClientRect().top;
     let floor = session.getBoundingClientRect().bottom - origin;
@@ -1114,6 +1234,7 @@ export class UI {
       const el = this.hud.querySelector<HTMLElement>(`#${id}`);
       if (!el) continue;
       el.style.top = '';
+      el.style.bottom = '';
       if (el.style.display === 'none') continue;
       const rect = el.getBoundingClientRect();
       const top = rect.top - origin;
@@ -1124,6 +1245,33 @@ export class UI {
       } else {
         floor = top + rect.height;
       }
+    }
+  }
+
+  /**
+   * Phones: the race panel sits at the bottom centre and the banners stack
+   * upwards from it (the first id ends up highest), keeping the view ahead
+   * of the car clear.
+   */
+  private stackCenterBannersUp(ids: string[]): void {
+    const panel = this.hud.querySelector<HTMLElement>('#hud-race-panel');
+    if (!panel) return;
+    const hudRect = this.hud.getBoundingClientRect();
+    const gap = 6;
+    let ceiling = panel.getBoundingClientRect().top;
+    for (const id of [...ids].reverse()) {
+      const el = this.hud.querySelector<HTMLElement>(`#${id}`);
+      if (!el) continue;
+      el.style.top = '';
+      el.style.bottom = '';
+      if (el.style.display === 'none') continue;
+      const rect = el.getBoundingClientRect();
+      // Correct for transforms (the start lights are scaled): move the CSS
+      // bottom by however far the drawn box is from where it should be.
+      const cssBottom = parseFloat(getComputedStyle(el).bottom) || 0;
+      const bottom = cssBottom + (rect.bottom - (ceiling - gap));
+      el.style.bottom = `${Math.round(Math.min(bottom, hudRect.height - rect.height))}px`;
+      ceiling = ceiling - gap - rect.height;
     }
   }
 
