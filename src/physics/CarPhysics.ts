@@ -1,6 +1,6 @@
 import type { CarInput, CarState, GameEvent, Penalty, Vec2 } from '../core/types';
 import { BASE_GRIP, clamp, defaultDesign, lerp, smoothstep, wrapAngle } from '../core/types';
-import { branchProfile, branchSlope, type TrackModel } from '../track/TrackModel';
+import { branchProfile, branchSlope, PIT_BRANCH_LENGTH, type TrackModel } from '../track/TrackModel';
 
 export const PHYSICS = {
   maxSpeed: 66,
@@ -184,6 +184,35 @@ function laneOccupied(car: CarState, targetLane: number, ctx: PhysicsContext): b
   return false;
 }
 
+/** Seconds of clear road a car leaving the box needs behind the exit line. */
+const PIT_EXIT_GAP_TIME = 1.3;
+
+/**
+ * True when the road lane the pit exit merges into is free: nobody on (or
+ * switching into) that lane is alongside the exit branch, and nobody behind
+ * is closing fast enough to reach the merge before the exiting car is out.
+ */
+function pitExitClear(car: CarState, ctx: PhysicsContext): boolean {
+  const track = ctx.track;
+  const edge = track.roadEdgeLane;
+  const edgeLat = track.laneOffset(edge);
+  for (const other of ctx.cars) {
+    if (other.id === car.id || other.deslotted) continue;
+    const onEdge = Math.abs(other.lateral - edgeLat) < PHYSICS.carWidth
+      || (other.laneT > 0 && other.targetLane === edge);
+    if (!onEdge) continue;
+    // Positive: already past the exit line; negative: still approaching it.
+    const gap = track.signedDistance(track.pitExitS, other.s);
+    if (gap >= 0) {
+      if (gap < PIT_BRANCH_LENGTH + PHYSICS.carLength && other.speed < PHYSICS.pitSpeed) return false;
+      if (gap < PHYSICS.carLength + 2) return false;
+    } else if (-gap < PHYSICS.carLength + 2 + other.speed * PIT_EXIT_GAP_TIME) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function startLaneChange(
   car: CarState,
   targetLane: number,
@@ -314,6 +343,18 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
     }
   }
 
+  // Pit exit guard: a car leaving the box waits at the exit line until the
+  // road lane it merges into is free of traffic, instead of rolling on past
+  // the end of the box-lane groove and getting shoved off the track.
+  const exitClear = car.lane === pit && car.laneT <= 0 ? pitExitClear(car, ctx) : true;
+  if (car.lane === pit && car.laneT <= 0 && !exitClear && track.inPitZone(car.s)) {
+    const toExit = track.forwardDistance(car.s, track.pitExitS);
+    if (toExit < 30) {
+      car.speed = Math.min(car.speed, Math.sqrt(2 * 10 * Math.max(0, toExit - 0.3)));
+      if (toExit < 0.6) car.speed = 0;
+    }
+  }
+
   const oldS = car.s;
   car.prevS = oldS;
   const ds = car.speed * dt;
@@ -351,10 +392,10 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   }
 
   // At the end of the pit lane the car merges back into the road by itself
-  // along the painted exit branch. If another car is alongside, it queues at
-  // the pit speed limit and retries.
+  // along the painted exit branch — only once the exit guard above has seen
+  // the road lane clear (otherwise the car is held at the line).
   if (car.lane === pit && car.laneT <= 0 && !track.inPitZone(car.s)) {
-    const merged = startLaneChange(car, edge, ctx, track.pitExitS);
+    const merged = exitClear && startLaneChange(car, edge, ctx, track.pitExitS, true);
     if (!merged && track.forwardDistance(track.pitExitS, car.s) > 45) {
       // Safety net for a car that somehow stayed in the box lane for a lap.
       ctx.emit(`${car.name} forced out of the box lane`, 'warn');

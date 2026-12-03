@@ -145,6 +145,32 @@ describe('box / pit lane', () => {
     expect(merged).toBe(true);
   });
 
+  it('holds at the pit exit until the road lane is clear of traffic', () => {
+    const track = makeTrack();
+    const edge = track.roadEdgeLane;
+    const car = createCar(0, 'P1', 0, track, track.wrapS(track.pitExitS - 12), track.pitLane);
+    car.speed = 12;
+    car.serviced = true;
+    // A rival in the outer lane, closing on the exit at racing speed.
+    const rival = createCar(1, 'P2', 1, track, track.wrapS(track.pitExitS - 30), edge);
+    rival.speed = 22;
+    const ctx = makeCtx(track, [car, rival]);
+    let heldWhileRivalNear = true;
+    let merged = false;
+    for (let i = 0; i < 500 && !merged; i++) {
+      stepCar(rival, input({ throttle: 0.9 }), 0.02, ctx);
+      stepCar(car, input({ throttle: 0.6 }), 0.02, ctx);
+      const rivalGap = track.signedDistance(track.pitExitS, rival.s);
+      // Never past the exit line (or merging) while the rival is near the merge.
+      if (rivalGap < PHYSICS.carLength + 2 && (car.targetLane === edge || !track.inPitZone(car.s))) {
+        heldWhileRivalNear = false;
+      }
+      merged = car.lane === edge && !car.inPit;
+    }
+    expect(heldWhileRivalNear).toBe(true);
+    expect(merged).toBe(true);
+  });
+
   it('stops at the box to refuel and change tyres', () => {
     const track = makeTrack();
     const car = createCar(0, 'P1', 0, track, track.wrapS(track.pitBoxS - 20), track.pitLane);
