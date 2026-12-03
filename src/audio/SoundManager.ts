@@ -2,6 +2,20 @@
 import { clamp, skidIntensity } from '../core/types';
 import { PHYSICS } from '../physics/CarPhysics';
 
+/** The two notes of the horn (a major third: G4 + B4). */
+const HORN_LOW = 392;
+const HORN_HIGH = 494;
+
+/**
+ * How loud another car's horn is for this listener: full in your own car,
+ * fading with distance for rivals so a toot across the circuit is a whisper.
+ */
+export function hornLevel(own: boolean, distance: number): number {
+  if (own) return 1;
+  if (!Number.isFinite(distance)) return 0.25;
+  return clamp(1 / (1 + distance / 22), 0.08, 0.8);
+}
+
 export class SoundManager {
   enabled = true;
   private ctx?: AudioContext;
@@ -18,6 +32,7 @@ export class SoundManager {
   private sirenGain?: GainNode;
   private sirenOsc?: OscillatorNode;
   private noiseBuffer?: AudioBuffer;
+  private hornGain?: GainNode;
 
   /** Must be called from a user gesture. Safe to call repeatedly. */
   unlock(): void {
@@ -105,6 +120,24 @@ export class SoundManager {
       sirenOsc.start();
       this.sirenOsc = sirenOsc;
       this.sirenGain = sirenGain;
+
+      // Horn: two detuned square waves a major third apart through a
+      // resonant low-pass — the classic two-tone "beep-beep" of a car horn.
+      const hornFilter = ctx.createBiquadFilter();
+      hornFilter.type = 'lowpass';
+      hornFilter.frequency.value = 1800;
+      hornFilter.Q.value = 4;
+      const hornGain = ctx.createGain();
+      hornGain.gain.value = 0;
+      hornFilter.connect(hornGain).connect(master);
+      for (const freq of [HORN_LOW, HORN_HIGH]) {
+        const osc = ctx.createOscillator();
+        osc.type = 'square';
+        osc.frequency.value = freq;
+        osc.connect(hornFilter);
+        osc.start();
+      }
+      this.hornGain = hornGain;
     } catch (err) {
       console.warn('Audio unavailable', err);
     }
@@ -149,6 +182,14 @@ export class SoundManager {
       this.sirenOsc.frequency.setTargetAtTime(safetyActive ? 700 + Math.sin(t * 9) * 230 : 700, t, 0.02);
       this.sirenGain.gain.setTargetAtTime(safetyActive ? 0.10 : 0, t, 0.1);
     }
+  }
+
+  /** Horn loudness this frame, 0 (silent) … 1 (your own horn). */
+  horn(level: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.hornGain || ctx.state !== 'running') return;
+    // Fast attack and release: a horn is on or off, not a swell.
+    this.hornGain.gain.setTargetAtTime(clamp(level, 0, 1) * 0.11, ctx.currentTime, 0.012);
   }
 
   play(name: 'click' | 'countdown' | 'light' | 'go' | 'crash' | 'penalty' | 'lane' | 'finish'): void {

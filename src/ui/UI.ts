@@ -1,18 +1,26 @@
 import {
-  CAR_COLORS, formatTime,
+  CAR_COLORS, CAR_DESIGNS, formatTime,
   type CameraMode, type GameEvent, type MapDefinition, type ResultRow,
   type SessionState, type SafetyCarState, type Theme, type WeekendStage,
 } from '../core/types';
 import { MapEditor } from './MapEditor';
+import { CONTROLS } from './controls';
+
+/** Who this browser is in the session: alone, running the room, or a guest in it. */
+export type NetRole = 'solo' | 'host' | 'guest';
 
 export interface MenuData {
   maps: MapDefinition[];
   customMaps: MapDefinition[];
   activeMapId: string;
   playerName: string;
+  /** The saved car setup: paint and body style. */
+  colorIndex: number;
+  design: number;
   netStatus: string;
+  role: NetRole;
   /** Human drivers on this grid: you first, then connected peers (host view) or the host (guest view). */
-  players: { name: string; carId: number; isLocal: boolean }[];
+  players: { name: string; carId: number; colorIndex: number; isLocal: boolean; isHost: boolean }[];
   isMultiplayer: boolean;
   aiCount: number;
   difficulty: string;
@@ -45,6 +53,9 @@ export interface HUDData {
   pitTimer: number;
   localName: string;
   isHost: boolean;
+  role: NetRole;
+  /** True while the local driver sits a race out (missed the READY call). */
+  spectating: boolean;
   soundEnabled: boolean;
   netStatus: string;
   cameraMode: CameraMode;
@@ -124,6 +135,7 @@ export class UI {
   private netPeers = 0;
   throttleValue = 0;
   laneChangeHeld = false;
+  hornHeld = false;
   private throttleTrack: HTMLElement | null = null;
   private throttleFill: HTMLElement | null = null;
   private throttleKnob: HTMLElement | null = null;
@@ -158,14 +170,15 @@ export class UI {
           </div>
         </div>
         <div class="hud-top-right">
-          <div class="hud-chip"><div class="small">Network</div><div class="big" id="hud-net" style="font-size:14px">Offline</div></div>
+          <div class="hud-chip role-chip" id="hud-role-chip"><div class="small" id="hud-role-label">Network</div><div class="big" id="hud-net" style="font-size:14px">Offline</div></div>
+          <button class="btn small host-only" data-hud="invite" title="Invite another driver — they can join while the race is running">Invite</button>
           <button class="btn small" data-hud="camera">View: Follow</button>
           <button class="btn small" data-hud="edit-track" style="display:none">Back to editor</button>
-          <button class="btn small" data-hud="safety">Safety Car</button>
-          <button class="btn small" data-hud="practice">Practice</button>
-          <button class="btn small" data-hud="qualifying">Qualify</button>
-          <button class="btn small primary" data-hud="race">Race</button>
-          <button class="btn small" data-hud="skip">Skip</button>
+          <button class="btn small session-control" data-hud="safety">Safety Car</button>
+          <button class="btn small session-control" data-hud="practice">Practice</button>
+          <button class="btn small session-control" data-hud="qualifying">Qualify</button>
+          <button class="btn small primary session-control" data-hud="race">Race</button>
+          <button class="btn small session-control" data-hud="skip">Skip</button>
           <button class="btn small" data-hud="laptimes">Lap Times</button>
           <button class="btn small" data-hud="controls">Controls</button>
           <button class="btn small" data-hud="sound">Sound</button>
@@ -175,11 +188,7 @@ export class UI {
       <div class="driver-controls">
         <div class="controls-card" id="hud-controls-card">
           <button class="btn small ghost" data-hud="controls">Controls ?</button>
-          <div class="ctrl-line"><span>Throttle</span><b id="ctrl-throttle">Lever / W / RT</b></div>
-          <div class="ctrl-line"><span>Lane change / box</span><b id="ctrl-lane">Space / F / A</b></div>
-          <div class="ctrl-line"><span>Brake</span><b>S / LT</b></div>
-          <div class="ctrl-line"><span>Enter box</span><b>Hold lane change at pit line</b></div>
-          <div class="ctrl-line"><span>Camera view</span><b>C / Y — Follow · Cockpit · Overview</b></div>
+          ${CONTROLS.filter((c) => c.card).map((c) => `<div class="ctrl-line"><span>${esc(c.action.replace(/ \(.*\)$/, ''))}</span><b>${esc(c.card!)}</b></div>`).join('')}
           <div class="ctrl-pad" id="ctrl-pad">⌨ Keyboard + mouse</div>
         </div>
         <div class="throttle" id="throttle">
@@ -189,7 +198,10 @@ export class UI {
           </div>
           <div class="throttle-caption">THROTTLE · drag / RT</div>
         </div>
-        <button class="lane-button lane-hold" id="hud-lane-button" data-hud="lanechange">LANE<br />CHANGE<small>hold · Space/F/A</small></button>
+        <div class="hold-buttons">
+          <button class="lane-button lane-hold" id="hud-lane-button" data-hud="lanechange">LANE<br />CHANGE<small>hold · Space/F/A</small></button>
+          <button class="horn-button horn-hold" data-hud="horn">HORN<small>hold · H</small></button>
+        </div>
       </div>
       <div class="mobile-controls" id="mobile-controls">
         <div class="mobile-pedal" id="mobile-pedal" aria-label="Throttle — press and slide up">
@@ -206,6 +218,7 @@ export class UI {
           </div>
           <button class="mobile-lane lane-hold" id="mobile-lane" data-hud="lanechange">LANE<br />CHANGE<small>hold</small></button>
           <div class="mobile-small-row">
+            <button class="mobile-small horn-hold" data-hud="horn">HORN</button>
             <button class="mobile-small" data-hud="menu">MENU</button>
           </div>
         </div>
@@ -276,7 +289,7 @@ export class UI {
         const action = btn.dataset.hud!;
         if (action === 'camera') this.emit('camera');
         else if (action === 'menu') this.emit('open-menu');
-        else if (action === 'lanechange') return; // handled by hold pointers
+        else if (action === 'lanechange' || action === 'horn') return; // handled by hold pointers
         else this.emit(action);
       };
     });
@@ -386,6 +399,30 @@ export class UI {
       btn.addEventListener('lostpointercapture', up);
     });
 
+    // Horn buttons (desktop + touch): held, like the lane change.
+    this.hud.querySelectorAll<HTMLElement>('.horn-hold').forEach((btn) => {
+      let pointer: number | null = null;
+      const down = (e: PointerEvent) => {
+        if (pointer !== null) return;
+        e.preventDefault();
+        e.stopPropagation();
+        try { btn.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+        pointer = e.pointerId;
+        this.hornHeld = true;
+        btn.classList.add('active');
+      };
+      const up = (e: PointerEvent) => {
+        if (pointer !== e.pointerId) return;
+        pointer = null;
+        this.hornHeld = false;
+        btn.classList.remove('active');
+      };
+      btn.addEventListener('pointerdown', down);
+      btn.addEventListener('pointerup', up);
+      btn.addEventListener('pointercancel', up);
+      btn.addEventListener('lostpointercapture', up);
+    });
+
     // Larger touch throttle: press anywhere on the pedal and slide for analog power.
     const pedal = this.hud.querySelector<HTMLElement>('#mobile-pedal');
     this.mobileFill = this.hud.querySelector<HTMLElement>('#mobile-pedal-fill');
@@ -426,7 +463,8 @@ export class UI {
     this.pedalPointer = null;
     this.throttleValue = 0;
     this.laneChangeHeld = false;
-    this.hud.querySelectorAll<HTMLElement>('.lane-hold').forEach((btn) => btn.classList.remove('active'));
+    this.hornHeld = false;
+    this.hud.querySelectorAll<HTMLElement>('.lane-hold, .horn-hold').forEach((btn) => btn.classList.remove('active'));
     this.paintThrottle();
   }
 
@@ -440,7 +478,8 @@ export class UI {
   }
 
   /** Reflect keyboard/gamepad input on the on-screen controls. */
-  setDriverFeedback(throttle: number, laneHeld: boolean, brake: boolean): void {
+  setDriverFeedback(throttle: number, laneHeld: boolean, brake: boolean, horn = false): void {
+    this.hud.querySelectorAll<HTMLElement>('.horn-hold').forEach((btn) => btn.classList.toggle('active', horn));
     const next = Math.max(0, Math.min(1, throttle));
     if (Math.abs(next - this.appliedThrottle) > 0.005) {
       this.appliedThrottle = next;
@@ -465,21 +504,22 @@ export class UI {
 
   /** Inner HTML of the session players panel: big count, status pill, driver list. */
   private playersPanelHtml(data: MenuData): string {
-    const statusClass = data.netStatus === 'Hosting' ? 'host'
-      : data.netStatus === 'Connected' ? 'online' : 'offline';
+    const statusClass = data.role === 'host' ? 'host' : data.role === 'guest' ? 'online' : 'offline';
     const rows = data.players.map((p) => `
       <div class="player-row ${p.isLocal ? 'me' : ''}">
-        <span class="dot" style="background:${hex(CAR_COLORS[p.carId % CAR_COLORS.length])}"></span>
+        <span class="dot" style="background:${hex(CAR_COLORS[p.colorIndex % CAR_COLORS.length])}"></span>
         <span class="nm">${esc(p.name)}${p.isLocal ? ' (you)' : ''}</span>
-        ${p.isLocal && data.netStatus === 'Hosting' ? '<span class="tag">host</span>' : ''}
+        ${p.isHost && data.role !== 'solo' ? '<span class="tag">host</span>' : ''}
       </div>`).join('');
     // Guests race the host's grid; their own AI setting is irrelevant.
-    const aiRow = data.aiCount > 0 && data.netStatus !== 'Connected'
+    const aiRow = data.aiCount > 0 && data.role !== 'guest'
       ? `<div class="player-row ai"><span class="dot ai"></span><span class="nm">${data.aiCount} AI driver${data.aiCount === 1 ? '' : 's'}</span><span class="tag">${esc(data.difficulty)}</span></div>`
       : '';
-    const hint = data.netStatus === 'Hosting' && data.players.length < 2
-      ? '<div class="players-hint">No rivals connected yet — open “Host Multiplayer” to create an invite link and send it to a friend.</div>'
-      : '';
+    const hint = data.role === 'host' && data.players.length < 2
+      ? '<div class="players-hint">No rivals connected yet — press “Invite players” to create a link. Friends can join at any time, even mid-race.</div>'
+      : data.role === 'guest'
+        ? '<div class="players-hint">You are a guest: the host picks the circuit, the AI field and when each session starts.</div>'
+        : '';
     return `
       <div class="players-count">
         <div class="players-num">${data.players.length}</div>
@@ -487,6 +527,21 @@ export class UI {
         <div class="players-status ${statusClass}">${esc(data.netStatus)}</div>
       </div>
       <div class="players-list">${rows}${aiRow}${hint}</div>`;
+  }
+
+  /** Paint swatches + body-style picker for the racer profile. */
+  private profileHtml(data: MenuData): string {
+    const swatches = CAR_COLORS.map((c, i) => `
+      <button class="swatch ${i === data.colorIndex ? 'active' : ''}" data-color="${i}" style="background:${hex(c)}" title="Paint ${i + 1}" aria-label="Paint ${i + 1}"></button>`).join('');
+    const designs = CAR_DESIGNS.map((name, i) => `
+      <button class="design-chip ${i === data.design ? 'active' : ''}" data-design="${i}">${esc(name)}</button>`).join('');
+    return `
+      <div class="profile-panel">
+        <label class="name-field">Racer name <input id="menu-name" maxlength="18" value="${esc(data.playerName)}" /></label>
+        <div class="profile-row"><span class="muted">Paint</span><div class="swatches">${swatches}</div></div>
+        <div class="profile-row"><span class="muted">Car</span><div class="designs">${designs}</div></div>
+        <div class="profile-note">Saved in this browser — your setup is ready next time.</div>
+      </div>`;
   }
 
   /** Live-refresh of the players panel while the menu stays open (peer join/leave). */
@@ -527,15 +582,26 @@ export class UI {
             <div class="brand-mark">SC</div>
             <div><h1>SlotCar Arena</h1><p>Real slot-car racing. No server. No downloads. Just you and the track.</p></div>
           </div>
-          <label class="name-field">Racer name <input id="menu-name" maxlength="18" value="${esc(data.playerName)}" /></label>
+          ${this.profileHtml(data)}
         </div>
+        ${data.role === 'host' ? `
+        <div class="role-banner host">
+          <div><b>You are hosting this room</b><span>${data.players.length - 1} guest${data.players.length === 2 ? '' : 's'} connected · you control the circuit, the AI field and every session start</span></div>
+          <button class="btn small" data-menu="host-panel">Invite players</button>
+        </div>` : data.role === 'guest' ? `
+        <div class="role-banner guest">
+          <div><b>Guest in ${esc(data.players.find((p) => p.isHost)?.name ?? 'the host')}'s room</b><span>The host starts the sessions — close this menu to drive, or press READY when the weekend asks for it</span></div>
+        </div>` : ''}
         <div class="menu-actions">
+          ${data.role === 'guest' ? `
+          <button class="btn primary" data-menu="resume">Back to the race</button>` : `
           <button class="btn primary" data-menu="quick">Quick Race</button>
-          <button class="btn red" data-menu="weekend" title="Practice → Qualifying → Race, chained automatically">Race Weekend</button>
+          <button class="btn red" data-menu="weekend" title="Practice → Qualifying → Race, chained automatically">Race Weekend</button>`}
+          ${data.role === 'solo' ? `
           <button class="btn" data-menu="host">Host Multiplayer</button>
-          <button class="btn" data-menu="join">Join Multiplayer</button>
+          <button class="btn" data-menu="join">Join Multiplayer</button>` : ''}
           ${data.testingCustom ? '<button class="btn" data-menu="edit-track">Back to Track Editor</button>' : ''}
-          <button class="btn" data-menu="editor">Track Editor</button>
+          ${data.role === 'guest' ? '' : '<button class="btn" data-menu="editor">Track Editor</button>'}
           <button class="btn ghost" data-menu="library">Track Library</button>
           <button class="btn ghost" data-menu="controls">Controls</button>
           ${data.isMultiplayer ? '<button class="btn danger" data-menu="leave-net">Leave Session</button>' : ''}
@@ -543,6 +609,7 @@ export class UI {
         <div class="menu-section-title">Session players</div>
         <div class="players-panel" id="menu-players">${this.playersPanelHtml(data)}</div>
         <div class="ai-row">
+          ${data.role === 'guest' ? '' : `
           <span class="muted">AI opponents</span>
           <button class="btn small" data-menu="ai-minus">−</button>
           <b>${data.aiCount}</b>
@@ -552,14 +619,14 @@ export class UI {
             <option value="easy" ${data.difficulty === 'easy' ? 'selected' : ''}>Easy</option>
             <option value="medium" ${data.difficulty === 'medium' ? 'selected' : ''}>Medium</option>
             <option value="hard" ${data.difficulty === 'hard' ? 'selected' : ''}>Hard</option>
-          </select>
+          </select>`}
           <button class="btn small" data-menu="sound">${data.soundEnabled ? 'Sound: On' : 'Sound: Off'}</button>
-          <button class="btn small" data-menu="toggle-safety" title="With the safety car off, a deslotted car is simply reslotted by the marshal">${data.safetyCarEnabled ? 'Safety car: On' : 'Safety car: Off'}</button>
+          ${data.role === 'guest' ? '' : `<button class="btn small" data-menu="toggle-safety" title="With the safety car off, a deslotted car is simply reslotted by the marshal">${data.safetyCarEnabled ? 'Safety car: On' : 'Safety car: Off'}</button>`}
         </div>
-        <div class="menu-section-title">Select circuit</div>
-        <div class="map-grid">${cards}</div>
+        <div class="menu-section-title">${data.role === 'guest' ? 'Circuit (chosen by the host)' : 'Select circuit'}</div>
+        <div class="map-grid ${data.role === 'guest' ? 'guest-locked' : ''}">${cards}</div>
         <div class="menu-footer">
-          <div class="hint"><b>Throttle:</b> drag the lever up / hold W / right trigger · <b>Lane change:</b> hold Space, F, LANE CHANGE button or controller A/RB at the lane-change points (works for the box/pit lane too) · <b>Box lane:</b> P or B · <b>Brake:</b> S or left trigger · <b>Camera view:</b> C / Y / VIEW button cycles Follow → Cockpit (driver's helmet) → Overview · <b>Zoom:</b> wheel, pinch or + / − buttons (cockpit has no zoom) · <b>If you come off:</b> the marshal puts you back on after a moment · <b>On touch screens:</b> use the big pedal and LANE CHANGE button; two-finger drag pans and pinch or ZOOM +/− zooms (also in follow view); keep the phone in landscape</div>
+          <div class="hint">${CONTROLS.filter((c) => c.card).map((c) => `<b>${esc(c.action.replace(/ \(.*\)$/, ''))}:</b> ${esc(c.card!)}`).join(' · ')} · On touch screens use the big pedal and the LANE CHANGE button — the full list is under <b>Controls</b>.</div>
         </div>
       </div>`;
     this.root.appendChild(menu);
@@ -574,9 +641,16 @@ export class UI {
     (menu.querySelector('#menu-name') as HTMLInputElement).onchange = (e) => {
       this.emit('set-name', (e.target as HTMLInputElement).value);
     };
-    (menu.querySelector('#menu-difficulty') as HTMLSelectElement).onchange = (e) => {
-      this.emit('set-difficulty', (e.target as HTMLSelectElement).value);
-    };
+    menu.querySelectorAll<HTMLButtonElement>('[data-color]').forEach((btn) => {
+      btn.onclick = () => this.emit('set-color', Number(btn.dataset.color));
+    });
+    menu.querySelectorAll<HTMLButtonElement>('[data-design]').forEach((btn) => {
+      btn.onclick = () => this.emit('set-design', Number(btn.dataset.design));
+    });
+    const difficulty = menu.querySelector<HTMLSelectElement>('#menu-difficulty');
+    if (difficulty) {
+      difficulty.onchange = () => this.emit('set-difficulty', difficulty.value);
+    }
   }
 
   hideMenu(): void {
@@ -637,13 +711,22 @@ export class UI {
     this.updateWeekendChips(data.weekend);
     this.updateReadyBar(data.weekend.ready);
     // The weekend drives its own sessions; manual start buttons step aside.
+    // Guests never see session controls at all — only the host runs them.
     const manual = !data.weekend.active;
+    const controlsSessions = data.role !== 'guest';
     this.hud.querySelectorAll<HTMLButtonElement>('[data-hud="practice"], [data-hud="qualifying"], [data-hud="race"]').forEach((btn) => {
-      btn.style.display = manual ? '' : 'none';
+      btn.style.display = manual && controlsSessions ? '' : 'none';
     });
     this.hud.querySelectorAll<HTMLButtonElement>('[data-hud="skip"]').forEach((btn) => {
-      btn.style.display = manual || data.isHost ? '' : 'none';
+      btn.style.display = controlsSessions ? '' : 'none';
     });
+    this.hud.querySelectorAll<HTMLButtonElement>('.host-only').forEach((btn) => {
+      btn.style.display = data.role === 'host' ? '' : 'none';
+    });
+    this.hud.classList.toggle('role-host', data.role === 'host');
+    this.hud.classList.toggle('role-guest', data.role === 'guest');
+    const roleLabel = $('hud-role-label');
+    roleLabel.textContent = data.role === 'host' ? 'Hosting' : data.role === 'guest' ? 'Guest' : 'Network';
     // While the grid-stage results modal is open, keep its READY state live.
     if (data.weekend.ready) this.syncWeekendModal(data.weekend.ready);
 
@@ -716,7 +799,9 @@ export class UI {
     } else corner.textContent = '';
 
     const deslot = $('hud-deslot');
-    deslot.textContent = data.deslotted
+    deslot.textContent = data.spectating
+      ? 'SITTING OUT — you were not READY when the grid timer ran out. You are back for the next session.'
+      : data.deslotted
       ? 'DESLOTTED — hold on, the marshal is coming…'
       : data.penalties > 0 ? `Penalties +${data.penalties.toFixed(0)}s` : '';
 
@@ -747,7 +832,7 @@ export class UI {
     if (soundBtn) soundBtn.textContent = data.soundEnabled ? 'Sound: On' : 'Sound: Off';
 
     this.hud.querySelectorAll<HTMLButtonElement>('[data-hud="safety"]').forEach((btn) => {
-      btn.style.display = data.safety.enabled ? '' : 'none';
+      btn.style.display = data.safety.enabled && data.role !== 'guest' ? '' : 'none';
     });
 
     $('hud-standings').innerHTML = data.standings.map((s) => `
@@ -922,22 +1007,16 @@ export class UI {
   showControls(gamepadConnected = false): void {
     const modal = this.openModal(`
       <div class="modal-head"><h2>Controls</h2><button class="btn ghost small" data-modal="close">Close</button></div>
-      <p class="hint">Throttle is analog: the further you drag the lever or pull the right trigger, the faster the car accelerates. Slot cars have no brake, so lift off to slow down.</p>
+      <p class="hint">Throttle is analog: the further you drag the lever or pull the right trigger, the faster the car accelerates. Like a real slot car you mostly slow down by lifting off; the brake is optional.</p>
       <table class="controls-table">
         <thead><tr><th>Action</th><th>Keyboard / mouse</th><th>Controller</th></tr></thead>
         <tbody>
-          <tr><td>Throttle (analog)</td><td>Throttle lever, hold left mouse, W / ↑</td><td>Right trigger (RT / R2)</td></tr>
-          <tr><td>Brake (optional)</td><td>Right mouse, S / ↓</td><td>Left trigger (LT / L2)</td></tr>
-          <tr><td>Lane change / enter box (hold)</td><td>Space, F, or the LANE CHANGE button</td><td>A / Cross, or RB / R1</td></tr>
-          <tr><td>Enter box lane</td><td>Hold lane change at the painted pit-entry line — any lane works</td><td>A / Cross or RB / R1 at the pit line</td></tr>
-          <tr><td>Camera view (cycle)</td><td>C or the VIEW button — Follow → Cockpit (driver's helmet) → Overview</td><td>Y / Triangle</td></tr>
-          <tr><td>Zoom / pan camera</td><td>Mouse wheel, + / − keys, pinch or ZOOM buttons; middle-mouse drag to pan</td><td>—</td></tr>
-          <tr><td>Menu</td><td>Esc</td><td>Start</td></tr>
-          <tr><td>Touch screens</td><td>Big pedal and LANE CHANGE button (also the box) · CAMERA</td><td>Two-finger drag = pan overview, pinch = zoom in overview or follow view</td></tr>
+          ${CONTROLS.map((c) => `<tr><td>${esc(c.action)}</td><td>${esc(c.keyboard)}</td><td>${esc(c.controller)}</td></tr>`).join('')}
+          <tr><td>Touch screens</td><td>Big pedal, LANE CHANGE (also the box), HORN, VIEW and ZOOM buttons</td><td>Two fingers pan, pinch zooms</td></tr>
         </tbody>
       </table>
       <p class="hint">Hold the lane-change button: the car switches at the next lane-change point, where a slot branch line crosses between the lanes — a single branch switches one way, a crossed pair switches both ways. The box lane is just another lane: hold the same button at the painted pit-entry line and the branch takes you into the box — from any lane, even beside another car. It merges back automatically at the end. Cars in the same lane cannot pass each other.</p>
-      <p class="hint">Watch the FUEL and TYRES cards on the left — when either runs low a large BOX, BOX! warning appears in the middle of the screen. On a phone or tablet, keep the device in landscape — the portrait view is locked. Press the on-screen pedal and slide up for analog throttle and hold LANE CHANGE at the markers (including the pit-entry line). If you come off, the marshal puts you back on after a moment — just wait. Two fingers pan and pinch to zoom, or tap the on-screen ZOOM + / − buttons. Press C twice for the cockpit view: the camera sits in the driver's helmet, and when you take a corner a bit too fast the whole world swings around you as the tail steps out — lift off before the marshal has to come.</p>
+      <p class="hint">Watch the FUEL and TYRES cards in the bottom-right corner — when either runs low a large BOX, BOX! warning appears in the middle of the screen. If you come off, the marshal puts you back on after a moment — just wait. On a phone or tablet keep the device in landscape. In the cockpit view the camera is fixed inside your driver's helmet: the car stays still in the picture and the world moves around it.</p>
       <div class="modal-actions"><button class="btn primary" data-modal="close">Got it</button></div>
       <div class="hint" style="margin-top:10px">${gamepadConnected ? '🎮 Controller detected.' : 'No controller detected — connect a gamepad and press a button to enable it.'}</div>`);
     modal.querySelectorAll<HTMLButtonElement>('[data-modal]').forEach((b) => { b.onclick = () => this.closeModal(); });
@@ -985,7 +1064,7 @@ export class UI {
     this.netLog = '';
     const modal = this.openModal(`
       <div class="modal-head"><h2>${role === 'host' ? 'Host a race' : 'Join a race'}</h2><button class="btn ghost small" data-modal="close">Close</button></div>
-      <p class="hint" style="margin-bottom:8px">Direct peer-to-peer — share one link and paste one reply back; the game handles the rest. Nothing is stored on a server.</p>
+      <p class="hint" style="margin-bottom:8px">Direct peer-to-peer — share one link and paste one reply back; the game handles the rest. Nothing is stored on a server.${role === 'host' ? ' Friends can join at any time — even in the middle of a race, they start from the pit lane. The race keeps running while this panel is open.' : ''}</p>
       <label class="hint" style="display:flex;gap:8px;align-items:center;margin-bottom:16px">
         <input type="checkbox" id="net-stun" ${useStun ? 'checked' : ''} /> Use STUN (needed across different networks — turn off for a local network)
       </label>

@@ -31,34 +31,77 @@ function segmentHit(a: Vec2, b: Vec2, c: Vec2, d: Vec2): { t: number; u: number 
 export function findCrossings(track: TrackModel): Crossing[] {
   const samples = track.samples;
   const n = samples.length;
-  // Coarse bounding-box rejection keeps this cheap enough to run on every
-  // editor redraw (a few hundred samples → ~10^5 cheap pair tests).
+  // A uniform spatial grid keeps this linear in the number of samples instead
+  // of comparing every pair. Built-in circuits are sampled into ~6k tiny
+  // segments, so the old O(n²) scan did ~36M pair tests on every map build —
+  // three times per circuit (TrackModel, planBridges, withAutoBridges).
+  // Inserting each segment into the 4 m cells its bounding box overlaps means
+  // two intersecting segments always share a cell, while neighbours along the
+  // same straight are cheaply filtered by the arc-separation test below.
+  const bounds = track.bounds();
+  const CELL = 4;
+  const cols = Math.max(1, Math.floor((bounds.maxX - bounds.minX) / CELL) + 1);
+  const rows = Math.max(1, Math.floor((bounds.maxZ - bounds.minZ) / CELL) + 1);
+  const grid = new Map<number, number[]>();
+  const cellKey = (cx: number, cz: number) => cz * cols + cx;
+  const cellIndex = (v: number, min: number, max: number) =>
+    Math.max(0, Math.min(max, Math.floor((v - min) / CELL)));
+
+  const cellsOf = (a: Vec2, b: Vec2): number[] => {
+    const x0 = cellIndex(Math.min(a.x, b.x), bounds.minX, cols - 1);
+    const x1 = cellIndex(Math.max(a.x, b.x), bounds.minX, cols - 1);
+    const z0 = cellIndex(Math.min(a.z, b.z), bounds.minZ, rows - 1);
+    const z1 = cellIndex(Math.max(a.z, b.z), bounds.minZ, rows - 1);
+    const keys: number[] = [];
+    for (let cz = z0; cz <= z1; cz++) {
+      for (let cx = x0; cx <= x1; cx++) keys.push(cellKey(cx, cz));
+    }
+    return keys;
+  };
+
+  for (let i = 0; i < n; i++) {
+    const keys = cellsOf(samples[i].pos, samples[(i + 1) % n].pos);
+    for (const key of keys) {
+      const bucket = grid.get(key);
+      if (bucket) bucket.push(i);
+      else grid.set(key, [i]);
+    }
+  }
+
   const result: Crossing[] = [];
+  const seen = new Int32Array(n).fill(-1);
   for (let i = 0; i < n; i++) {
     const a = samples[i];
     const b = samples[(i + 1) % n];
     const minX = Math.min(a.pos.x, b.pos.x), maxX = Math.max(a.pos.x, b.pos.x);
     const minZ = Math.min(a.pos.z, b.pos.z), maxZ = Math.max(a.pos.z, b.pos.z);
-    for (let j = i + 2; j < n; j++) {
-      const c = samples[j];
-      const d = samples[(j + 1) % n];
-      if (Math.max(c.pos.x, d.pos.x) < minX || Math.min(c.pos.x, d.pos.x) > maxX) continue;
-      if (Math.max(c.pos.z, d.pos.z) < minZ || Math.min(c.pos.z, d.pos.z) > maxZ) continue;
-      const separation = Math.min(track.forwardDistance(a.s, c.s), track.forwardDistance(c.s, a.s));
-      if (separation < MIN_SEPARATION) continue;
-      const hit = segmentHit(a.pos, b.pos, c.pos, d.pos);
-      if (!hit) continue;
-      const sA = track.wrapS(a.s + track.forwardDistance(a.s, b.s) * hit.t);
-      const sB = track.wrapS(c.s + track.forwardDistance(c.s, d.s) * hit.u);
-      const dot = Math.abs(a.tangent.x * c.tangent.x + a.tangent.z * c.tangent.z);
-      const pos = { x: a.pos.x + (b.pos.x - a.pos.x) * hit.t, z: a.pos.z + (b.pos.z - a.pos.z) * hit.t };
-      // Only the *same* pair of passes dedupes (a near-tangent double hit).
-      // Distinct pairs that cross at the same spot — a triple overlap, where
-      // three passes meet — must all be kept so every pass can be given its
-      // own bridge level.
-      if (result.some((r) => Math.abs(track.signedDistance(r.sA, sA)) < 3
-        && Math.abs(track.signedDistance(r.sB, sB)) < 3)) continue;
-      result.push({ sA, sB, pos, angle: Math.acos(Math.min(1, dot)) });
+    for (const key of cellsOf(a.pos, b.pos)) {
+      const bucket = grid.get(key);
+      if (!bucket) continue;
+      for (const j of bucket) {
+        if (j <= i + 1) continue;
+        if (seen[j] === i) continue;
+        seen[j] = i;
+        const c = samples[j];
+        const d = samples[(j + 1) % n];
+        if (Math.max(c.pos.x, d.pos.x) < minX || Math.min(c.pos.x, d.pos.x) > maxX) continue;
+        if (Math.max(c.pos.z, d.pos.z) < minZ || Math.min(c.pos.z, d.pos.z) > maxZ) continue;
+        const separation = Math.min(track.forwardDistance(a.s, c.s), track.forwardDistance(c.s, a.s));
+        if (separation < MIN_SEPARATION) continue;
+        const hit = segmentHit(a.pos, b.pos, c.pos, d.pos);
+        if (!hit) continue;
+        const sA = track.wrapS(a.s + track.forwardDistance(a.s, b.s) * hit.t);
+        const sB = track.wrapS(c.s + track.forwardDistance(c.s, d.s) * hit.u);
+        const dot = Math.abs(a.tangent.x * c.tangent.x + a.tangent.z * c.tangent.z);
+        const pos = { x: a.pos.x + (b.pos.x - a.pos.x) * hit.t, z: a.pos.z + (b.pos.z - a.pos.z) * hit.t };
+        // Only the *same* pair of passes dedupes (a near-tangent double hit).
+        // Distinct pairs that cross at the same spot — a triple overlap, where
+        // three passes meet — must all be kept so every pass can be given its
+        // own bridge level.
+        if (result.some((r) => Math.abs(track.signedDistance(r.sA, sA)) < 3
+          && Math.abs(track.signedDistance(r.sB, sB)) < 3)) continue;
+        result.push({ sA, sB, pos, angle: Math.acos(Math.min(1, dot)) });
+      }
     }
   }
   return result.sort((p, q) => p.sA - q.sA);
@@ -119,7 +162,7 @@ function pickPasses(c: Crossing, track: TrackModel, busy: (s: number) => boolean
  * a flat crossing and is reported as a conflict.
  */
 export function planBridges(track: TrackModel, modes: CrossingMode[], height = 5): BridgePlan {
-  const crossings = findCrossings(track);
+  const crossings = track.crossings;
   const L = track.length;
   const raised: (number | null)[] = crossings.map(() => null);
   const conflicts: number[] = [];
@@ -212,7 +255,7 @@ export function planBridges(track: TrackModel, modes: CrossingMode[], height = 5
 
 /** Return a copy of the map with bridges generated from its crossing modes. */
 export function withAutoBridges(map: MapDefinition, track: TrackModel, height = 5): MapDefinition {
-  const count = findCrossings(track).length;
+  const count = track.crossings.length;
   const modes = Array.from({ length: count }, (_, i) => map.crossings?.[i] ?? 'bridge');
   return { ...map, crossings: modes, elevations: planBridges(track, modes, height).elevations };
 }

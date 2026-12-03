@@ -54,6 +54,24 @@ describe('TrackModel', () => {
     }
   });
 
+  it('glides cars across the start line instead of hopping over it', () => {
+    // The lap's last stretch is the closing segment between the final sample
+    // and sample 0. Bracketing it with the second-to-last sample clamped the
+    // interpolation to the final sample's position, freezing a car there for
+    // that whole stretch and snapping it forward at the wrap — a visible hop
+    // on every start-line crossing.
+    const track = makeTrack();
+    const L = track.length;
+    const step = 0.02;
+    let prev = track.pointAt(L - 2, 0);
+    for (let u = L - 2 + step; u <= L + 2; u += step) {
+      const pos = track.pointAt(track.wrapS(u), 0);
+      const moved = Math.hypot(pos.x - prev.x, pos.z - prev.z);
+      expect(moved).toBeLessThan(step * 1.5);
+      prev = pos;
+    }
+  });
+
   it('keeps every built-in circuit free of sample-to-sample curvature wiggle', () => {
     // Spline wiggle between unevenly spaced control points used to survive
     // sampling and turned into fake grip demand at speed, deslotting cars on
@@ -86,12 +104,17 @@ describe('TrackModel', () => {
     expect(flat.slopeAt(0)).toBe(0);
     expect(flat.slopeAt(flat.length * 0.5)).toBe(0);
 
-    // Lombardy Speedway's bridge: a climb, a plateau, then the descent.
-    const bridge = new TrackModel(BUILTIN_MAPS.find((m) => m.id === 'builtin_monza_day')!);
+    // A climb, a plateau, then the descent — built on the test oval.
+    const hilly = testMap();
+    hilly.elevations = [
+      { at: 0, height: 0 }, { at: 0.30, height: 0 }, { at: 0.40, height: 5.2 },
+      { at: 0.60, height: 5.2 }, { at: 0.70, height: 0 },
+    ];
+    const bridge = makeTrack(hilly);
     const at = (frac: number) => frac * bridge.length;
     expect(bridge.slopeAt(at(0.345))).toBeGreaterThan(0.02);
     expect(bridge.slopeAt(at(0.45))).toBeCloseTo(0, 2);
-    expect(bridge.slopeAt(at(0.555))).toBeLessThan(-0.02);
+    expect(bridge.slopeAt(at(0.65))).toBeLessThan(-0.02);
     expect(bridge.slopeAt(at(0.1))).toBeCloseTo(0, 2);
   });
 });

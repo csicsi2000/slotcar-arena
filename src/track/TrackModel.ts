@@ -322,14 +322,20 @@ export class TrackModel {
 
   private indexAtS(s: number): number {
     const target = this.wrapS(s);
+    const n = this.samples.length;
     let lo = 0;
-    let hi = this.samples.length - 1;
+    let hi = n - 1;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
       if (this.samples[mid].s <= target) lo = mid + 1;
       else hi = mid;
     }
-    return Math.max(0, lo - 1);
+    // A target at or past the last sample's arc length lies in the closing
+    // segment, which wraps around to sample 0. Bracketing it with the
+    // second-to-last sample instead clamps t to 1: the car freezes at the
+    // last sample for that whole stretch and then snaps forward at the wrap
+    // — a visible hop every time it crosses the start line.
+    return target >= this.samples[n - 1].s ? n - 1 : Math.max(0, lo - 1);
   }
 
   sampleAt(s: number): TrackSample {

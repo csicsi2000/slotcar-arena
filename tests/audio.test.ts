@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { skidIntensity } from '../src/core/types';
+import { hornLevel } from '../src/audio/SoundManager';
 
 describe('tyre-squeal feedback', () => {
   it('stays quiet well below the grip limit and at walking speed', () => {
@@ -19,5 +20,14 @@ describe('tyre-squeal feedback', () => {
     // the slide, not arrive with it.
     expect(skidIntensity(0, 0.5, 40)).toBeGreaterThan(0);
     expect(skidIntensity(0, 0.5, 40)).toBeLessThan(skidIntensity(0, 0.7, 40));
+  });
+});
+
+describe('horn', () => {
+  it('is loudest in your own car and fades with distance for rivals', () => {
+    expect(hornLevel(true, 0)).toBe(1);
+    expect(hornLevel(false, 5)).toBeGreaterThan(hornLevel(false, 60));
+    expect(hornLevel(false, 5)).toBeLessThan(1);
+    expect(hornLevel(false, 1e6)).toBeGreaterThan(0);
   });
 });

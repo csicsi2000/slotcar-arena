@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { branchProfile } from '../src/track/TrackModel';
 import { makeCenterStrip } from '../src/render/TrackRenderer';
-import { NUMBER_DECALS, extrudeProfile } from '../src/render/CarRenderer';
+import { DATA_BODIES, NUMBER_DECALS, extrudeProfile } from '../src/render/CarRenderer';
 import { makeTrack } from './helpers';
 
 /**
@@ -127,6 +127,20 @@ const BODY_BOXES: Record<number, [number, number, number][]> = {
     [[2.4, 0.015, 0.22], [0.05, 0.69, 0]],  // racing stripe
   ],
 };
+
+// The data-driven styles are checked against the exact geometry the
+// renderer builds (mirrored parts and boxes included).
+for (const [styleStr, body] of Object.entries(DATA_BODIES)) {
+  const style = Number(styleStr);
+  BODY_PROFILES[style] = body.parts.flatMap((p) => {
+    const part = { pts: p.pts, width: p.width, bevel: p.bevel, z: p.z };
+    return p.mirror ? [part, { ...part, z: -(p.z ?? 0) }] : [part];
+  });
+  BODY_BOXES[style] = body.boxes.flatMap((b) => {
+    const box: [number, number, number][] = [b.size, b.pos];
+    return b.mirror ? [box, [b.size, [b.pos[0], b.pos[1], -b.pos[2]]] as [number, number, number][]] : [box];
+  });
+}
 
 /** Highest point of a polygon's outline at the given x (-Infinity if the
  * outline does not span x at all). */

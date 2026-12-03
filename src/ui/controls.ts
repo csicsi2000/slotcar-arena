@@ -1,0 +1,34 @@
+/**
+ * The one list of driving controls. The HUD card, the Controls dialog and
+ * the README all describe these bindings, so they live here once instead of
+ * being retyped (and drifting apart) in three places.
+ */
+export interface ControlBinding {
+  action: string;
+  keyboard: string;
+  controller: string;
+  /** Short form for the always-visible HUD card; omitted = not on the card. */
+  card?: string;
+}
+
+export const CONTROLS: ControlBinding[] = [
+  { action: 'Throttle (analog)', keyboard: 'Throttle lever, hold left mouse, W / ↑', controller: 'Right trigger (RT / R2)', card: 'Lever / W / RT' },
+  { action: 'Brake (optional)', keyboard: 'Right mouse, S / ↓', controller: 'Left trigger (LT / L2)', card: 'S / LT' },
+  { action: 'Lane change / enter box (hold)', keyboard: 'Space, F or the LANE CHANGE button — at the pit-entry line it takes you into the box', controller: 'A / Cross or RB / R1', card: 'Space / F / A' },
+  { action: 'Horn (hold)', keyboard: 'H or the HORN button', controller: 'X / Square', card: 'H / X' },
+  { action: 'Ready up (race weekend)', keyboard: 'R or the READY button', controller: '—' },
+  { action: 'Camera view (cycle)', keyboard: 'C or the VIEW button — Follow → Cockpit → Overview', controller: 'Y / Triangle', card: 'C / Y' },
+  { action: 'Zoom / pan camera', keyboard: 'Mouse wheel, + / −, pinch or ZOOM buttons; middle-mouse drag pans', controller: '—' },
+  { action: 'Menu', keyboard: 'Esc', controller: 'Start' },
+];
+
+/** Standard-gamepad button indices used by the game. */
+export const PAD = {
+  A: 0,
+  X: 2,
+  Y: 3,
+  RB: 5,
+  LT: 6,
+  RT: 7,
+  START: 9,
+} as const;

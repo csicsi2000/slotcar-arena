@@ -21,6 +21,9 @@ export class AIDriver {
   private thinkTimer = 0;
   private mistakeTimer = 0;
   private targetSpeed = 0;
+  /** Seconds left on the current horn blast, and until the next is allowed. */
+  private hornTimer = 0;
+  private hornCooldown = 3 + Math.random() * 4;
 
   constructor(carId: number, difficulty: Difficulty) {
     this.carId = carId;
@@ -44,6 +47,8 @@ export class AIDriver {
     this.thinkTimer -= dt;
     this.wishTimer -= dt;
     this.mistakeTimer -= dt;
+    this.hornTimer -= dt;
+    this.hornCooldown -= dt;
 
       if (this.thinkTimer <= 0) {
       this.thinkTimer = this.cfg.reaction;
@@ -70,6 +75,11 @@ export class AIDriver {
           blocked = true;
           if (Math.random() < 0.75 + this.cfg.aggression * 0.25) {
             this.wishTimer = Math.max(this.wishTimer, 1.8);
+          }
+          // Stuck right behind someone: an impatient toot, now and then.
+          if (gap < 7 && this.hornCooldown <= 0 && Math.random() < 0.15 + this.cfg.aggression * 0.35) {
+            this.hornTimer = 0.25 + Math.random() * 0.3;
+            this.hornCooldown = 6 + Math.random() * 6;
           }
           break;
         }
@@ -100,6 +110,7 @@ export class AIDriver {
       this.wishTimer = 1.4;
     }
     input.laneChangeHeld = this.wishTimer > 0;
+    input.horn = this.hornTimer > 0;
 
     // Pit strategy: box for fuel or tyres when the car cannot reach the end of
     // the race without service. The box can be taken from any lane now, so

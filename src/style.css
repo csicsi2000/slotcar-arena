@@ -261,11 +261,13 @@ textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12px; resi
 .pit-alert-text > span { display: block; font-size: 12px; opacity: .95; }
 @keyframes pit-alert-flash { 50% { opacity: .55; } }
 /* Jump-start verdict for the local driver: same centre-stage dressing as the
-   pit call, red, and parked just below the start-light panel. */
+   pit call, red, and parked just below the start-light panel. Unlike the pit
+   call it stays solid — it is a verdict, not an alarm to flash for attention. */
 .jump-alert {
   top: calc(19% + 78px);
   background: linear-gradient(100deg, rgba(178,22,53,.97), rgba(255,59,92,.97));
   box-shadow: 0 10px 45px rgba(255,46,76,.5);
+  animation: none;
 }
 .standings {
   /* Sits above the fuel/tyre cards (~86px tall) in the bottom-right corner. */
@@ -634,3 +636,55 @@ html.mobile-ui .controls-table th { padding: 6px; }
   .session-bar { top: 68px; }
   .players-panel { grid-template-columns: 138px 1fr; }
 }
+
+/* ---------- Horn ---------- */
+.hold-buttons { display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+#ui-root .horn-button { pointer-events: auto; }
+.horn-button {
+  touch-action: none; width: 92px; height: 36px; border-radius: 18px;
+  border: 1px solid rgba(46,230,255,.45); background: rgba(10,22,30,.9); color: var(--accent);
+  font-family: 'Rajdhani'; font-size: 13px; font-weight: 700; letter-spacing: .12em; cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0,0,0,.45); transition: .1s;
+}
+.horn-button small { margin-left: 6px; font-size: 9px; letter-spacing: .08em; color: rgba(46,230,255,.6); }
+.horn-button.active, .mobile-small.horn-hold.active { background: var(--accent); color: #04121a; transform: scale(.96); }
+html.mobile-ui .mobile-small.horn-hold { touch-action: none; }
+
+/* ---------- Racer profile (menu) ---------- */
+.profile-panel {
+  display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; min-width: 320px;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 14px;
+}
+.profile-row { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+.profile-row > .muted { width: 34px; flex: none; }
+.swatches, .designs { display: flex; flex-wrap: wrap; gap: 6px; }
+.swatch {
+  width: 22px; height: 22px; border-radius: 7px; border: 2px solid rgba(255,255,255,.15);
+  cursor: pointer; padding: 0; transition: transform .1s;
+}
+.swatch:hover { transform: scale(1.1); }
+.swatch.active { border-color: #fff; box-shadow: 0 0 0 2px var(--accent); }
+.design-chip {
+  font: inherit; font-size: 11px; padding: 3px 8px; border-radius: 999px; cursor: pointer;
+  background: rgba(255,255,255,.04); color: var(--muted); border: 1px solid var(--line);
+}
+.design-chip:hover { color: var(--text); }
+.design-chip.active { color: #04121a; background: var(--accent); border-color: var(--accent); font-weight: 700; }
+.profile-note { font-size: 10px; color: var(--muted); letter-spacing: .03em; }
+
+/* ---------- Host / guest roles ---------- */
+.role-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  margin: 14px 0 4px; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--line);
+}
+.role-banner b { display: block; font-size: 14px; letter-spacing: .03em; }
+.role-banner span { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+.role-banner.host { background: linear-gradient(100deg, rgba(123,107,255,.18), rgba(46,230,255,.08)); border-color: rgba(123,107,255,.5); }
+.role-banner.host b { color: #b9b0ff; }
+.role-banner.guest { background: rgba(78,227,106,.08); border-color: rgba(78,227,106,.4); }
+.role-banner.guest b { color: var(--green); }
+.guest-locked { opacity: .55; pointer-events: none; }
+.hud.role-host .role-chip { border-color: rgba(123,107,255,.65); box-shadow: 0 0 18px rgba(123,107,255,.25); }
+.hud.role-host .role-chip .small { color: #b9b0ff; }
+.hud.role-guest .role-chip { border-color: rgba(78,227,106,.5); }
+.hud.role-guest .role-chip .small { color: var(--green); }

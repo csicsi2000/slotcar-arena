@@ -25,24 +25,32 @@ Then open the URL Vite prints (usually `http://localhost:5173`). Build with `npm
 | --- | --- | --- |
 | Throttle (analog) | Drag the **throttle lever** up, hold **left mouse**, or hold **W / ↑** | **Right trigger (RT / R2)** — fully analog |
 | Brake (optional) | Right mouse or **S / ↓** | **Left trigger (LT / L2)** |
-| Lane change / enter box (hold) | **Space**, **F**, or the **LANE CHANGE** button | **A / Cross** or **RB / R1** |
-| Enter the box (pit) lane | Hold lane change at the painted pit-entry line — any lane works, no separate pit button | Same lane-change button at the pit line |
+| Lane change / enter box (hold) | **Space**, **F**, or the **LANE CHANGE** button — held at the painted pit-entry line it takes you into the box from any lane | **A / Cross** or **RB / R1** |
+| Horn (hold) | **H** or the **HORN** button | **X / Square** |
 | Ready up (race weekend) | **R** or the **READY** button | — |
 | Camera view (cycle) | **C** or the **VIEW** button — Follow → **Cockpit** → Overview | **Y / Triangle** |
 | Zoom / pan | Mouse wheel, pinch, on-screen **ZOOM + / −** (also zooms the follow view; the cockpit has no zoom), middle-mouse drag to pan | — |
 | Menu | **Esc** | **Start** |
 
-There is always a compact **Controls** card on screen while driving, and a full **Controls** dialog in the menu and HUD.
+There is always a compact **Controls** card on screen while driving, and a full **Controls** dialog in the menu and HUD. Both are generated from one table in `src/ui/controls.ts`, so they never disagree.
+
+Everyone can **honk**: hold **H** (or the HORN button / controller **X**). Your own horn is loud; rivals' horns fade with distance, and impatient AI drivers stuck right behind someone give the odd toot too.
+
+### Your racer
+
+The menu's racer card holds your **name**, your **paint** (eight colours) and your **car** — Formula, GT coupé, Le Mans prototype, Muscle car, Rally hatch, Can-Am roadster or Vintage cigar. The setup is saved in your browser's local storage and loaded next time; in multiplayer the host and every rival see your choice, and changing it from the menu updates your car on everyone's screen.
 
 ### Mobile / tablets
 
 Touch devices automatically get a **landscape touch layout**: a large analog throttle pedal (press and slide up), a big hold-to-change **LANE CHANGE** button (also used to enter the box), a **FOLLOW VIEW** toggle and **MENU**. In portrait, a rotation prompt locks the game until the device is turned sideways — there is simply not enough room otherwise. Use two fingers on the track view to pan and pinch to zoom — this works in the follow view too — or tap the on-screen **ZOOM + / −** buttons. You can preview the touch layout on a desktop by opening the game with `?mobile=1` (the rotation lock only applies to real touch devices).
 
-Every built-in circuit has **two parallel lanes** and several lane-change points. Cyan chevrons allow switching either way; amber chevrons are one-way. Silver slot rails, dashed lane dividers, bright chevrons, glowing edge posts and a "next change" HUD readout make upcoming switches easy to see — even in the zoomed follow view. A car cannot switch into a lane already occupied at that point, and **cars in the same lane can never pass each other** — the trailing car is held back and matches the leader's speed.
+Every built-in circuit has **two parallel lanes** and **nine lane-change points**, spread evenly round the lap. Cyan chevrons allow switching either way; amber chevrons are one-way. Silver slot rails, dashed lane dividers, bright chevrons, glowing edge posts and a "next change" HUD readout make upcoming switches easy to see — even in the zoomed follow view. A car cannot switch into a lane already occupied at that point, and **cars in the same lane can never pass each other** — the trailing car is held back and matches the leader's speed.
+
+The built-in circuits are assembled the way a real slot-car set is: each corner is one **constant-radius piece** between straights, a closed polygon filleted into clean curves, so a bend never sharpens halfway round and throws you off. Monza, Spa, Monaco, Suzuka, Interlagos, Silverstone and the Hungaroring use their real layouts; Suzuka and the fictional Neon City are true figure-eights that **cross on real bridges**, **Canyon Knot** is a trefoil that runs over and under itself on three bridges, while Alpine Pass climbs a ridge viaduct and Sunset Speedway is a long paperclip with a dogleg. The same automatic bridge planner serves the track editor, so custom tracks get proper overpasses too.
 
 The **box lane** is modelled as a real extra lane: hold lane change at the painted pit-entry line to enter it smoothly **from any road lane** — even with a car alongside you, and never blocked by traffic (a busy pit simply queues, since the box is speed-capped and cars in the same lane cannot pass each other). It refuels/changes tyres; at the end it **merges back into the outer lane automatically**, queueing if that lane is occupied. Big **FUEL** and **TYRES** cards with icons sit in the bottom-right corner, and a flashing **BOX, BOX!** warning appears in the middle of the display when you need to stop.
 
-The camera starts in **follow view** behind your car; press **C** / **Y** or the view button to switch to the tabletop overview, and again for the **cockpit view** — the camera rides just in front of your driver's helmet, so you see the nose of your car and the road rushing at you, pitch with the bridge gradients, and swing with the drift. Press **C** once more to return to the follow view.
+The camera starts in **follow view** behind your car; press **C** / **Y** or the view button to switch to the tabletop overview, and again for the **cockpit view** — the camera sits inside your driver's helmet and is bolted to the car: the car stays perfectly still in the picture however fast you go, and the world pitches with the bridge gradients, banks with the car's weight transfer and swings with the drift around it. Press **C** once more to return to the follow view.
 
 ### Physics
 
@@ -58,7 +66,7 @@ Run `npm test` (Vitest) for the track, physics, pit-lane, contact and race-direc
 
 Play single sessions, or run a full **Race Weekend** F1-style:
 
-- **Race Weekend** (menu button) chains the three sessions automatically. It opens with **Practice**, where every driver gets a **READY** button (or presses **R**) — the moment all human drivers are ready, the weekend moves to **Qualifying** (practice time running out does the same). Qualifying sets the **starting grid**, parks the field on its grid boxes and opens a second READY gate; when everyone readies up (or the countdown timer expires), the race begins.
+- **Race Weekend** (menu button) chains the three sessions automatically. It opens with **Practice**, where every driver gets a **READY** button (or presses **R**) — the moment all human drivers are ready, the weekend moves to **Qualifying** (practice time running out does the same). Qualifying sets the **starting grid**, parks the field on its grid boxes and opens a second READY gate; when everyone readies up, the race begins. If the grid timer runs out first, **only the drivers who pressed READY take the start** — anyone who did not sits that race out and is back for the next session. If nobody is ready at all, the grid simply keeps waiting.
 - **Practice** – free running with a time limit.
 - **Qualifying** – hot laps set the starting grid, ordered by best lap.
 - **Race** – an 8-lap race from that grid with live positions, per-driver lap times (the **Lap Times** panel) and a final classification including penalties. Started directly (Quick Race or the Race button) it uses the last known grid.
@@ -77,7 +85,13 @@ Only the host can start or skip sessions and deploy the safety car manually.
 2. The friend opens the link and the game joins by itself: the reply link is generated and copied for them, so they just send it back. (They can also paste the link into **Join Multiplayer** instead of opening it — pasting alone is enough, no buttons to press.)
 3. The host pastes the reply into **Paste their reply** and the player connects automatically.
 
-Repeat steps 1–3 for each additional driver. The host simulates the race (including AI cars) and broadcasts state; guests send only their inputs. There is no authoritative server anywhere. The old raw `SCA1:...` codes still work in the paste boxes.
+Repeat steps 1–3 for each additional driver — **at any time**: the host's **Invite** button (HUD) or **Invite players** (menu) opens the room panel while the race keeps running, and a driver who joins mid-session rolls out of the pit lane instead of being dropped into traffic. In a room nothing pauses: the host opening a menu just lets their car coast.
+
+The host gets a distinct **host view** — a purple *Hosting* badge, the Invite button, all the session controls and a "you are hosting this room" banner in the menu. Guests get a green *Guest* badge, no session controls, and a menu that shows whose room they are in.
+
+The host simulates the race (including AI cars) and broadcasts state; guests send only their inputs. There is no authoritative server anywhere. The old raw `SCA1:...` codes still work in the paste boxes.
+
+**Coming next:** short room codes through a tiny free signalling service, plus a TURN relay for strict NATs. The client side is already in `src/net/signalling.ts` (the room protocol, room codes and TURN hand-off, all unit-tested) but stays switched off until a service URL is configured with `VITE_SIGNAL_URL`; until then the link flow above is the only path.
 
 **STUN:** the network dialog has a *Use STUN* checkbox. Keep it on for players on different networks — it only asks public STUN servers for your IP/port, it does not host the game. If both players are on the same LAN (or two tabs on the same machine) and the connection stalls, turn it off and create a fresh invite.
 
@@ -135,7 +149,7 @@ Tracks are saved to `localStorage` and appear in **Track Library** and on the ma
 
 ## Sounds
 
-All audio is synthesised with the Web Audio API — engine note that follows speed and throttle, tyre squeal while sliding, lane-change clicks, collision bangs, countdown beeps, safety-car siren and a finish jingle. No sound files are downloaded. Use the **Sound** button to mute/unmute.
+All audio is synthesised with the Web Audio API — engine note that follows speed and throttle, tyre squeal while sliding, a two-tone horn, lane-change clicks, collision bangs, countdown beeps, safety-car siren and a finish jingle. No sound files are downloaded. Use the **Sound** button to mute/unmute.
 
 ---
 
@@ -161,6 +175,6 @@ src/
   physics/  car dynamics, grip/deslot, lane changes, collisions, recovery
   game/     race director, AI drivers
   render/   Three.js scene, track mesh, cars, safety car, lighting, cameras
-  net/      manual-signalling WebRTC transport
+  net/      WebRTC transport (manual links today), prepared room signalling
   ui/       menu, HUD, throttle lever, lap times, modals, map editor
 ```

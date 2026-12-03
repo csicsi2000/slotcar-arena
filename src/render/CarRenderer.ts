@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CAR_COLORS, driftAngle } from '../core/types';
+import { CAR_COLORS, driftAngle, sanitizeDesign } from '../core/types';
 import type { CarVisual, Vec2 } from '../core/types';
 import { PHYSICS } from '../physics/CarPhysics';
 import type { TrackModel } from '../track/TrackModel';
@@ -13,11 +13,15 @@ interface CarObject {
   sparks: THREE.Mesh[];
   label: THREE.Sprite;
   labelKey: string;
+  /** colour|style the body was built for — rebuilt when the driver changes it. */
+  buildKey: string;
   disposables: { dispose(): void }[];
 }
 
 /** Visual scale for all cars. Slot cars read far better when they are chunky. */
 const CAR_SCALE = 1.45;
+/** Cars hover this far over the road surface so tyres never z-fight it. */
+const RIDE_HEIGHT = 0.08;
 
 function numberTexture(n: number, accentHex: number): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -127,16 +131,118 @@ export const NUMBER_DECALS: Record<number, {
   1: { top: { x: -0.20, y: 1.135, tilt: 0, size: 0.68 }, side: { x: -0.08, y: 0.51, z: 0.70, size: 0.42 } },
   2: { top: { x: 0.85, y: 0.65, tilt: 0.113, size: 0.54 }, side: { x: 0.05, y: 0.42, z: 0.72, size: 0.42 } },
   3: { top: { x: -0.18, y: 1.17, tilt: 0, size: 0.68 }, side: { x: 0.05, y: 0.48, z: 0.71, size: 0.42 } },
+  4: { top: { x: -0.5, y: 1.23, tilt: 0, size: 0.6 }, side: { x: -0.05, y: 0.52, z: 0.72, size: 0.38 } },
+  5: { top: { x: 0.7, y: 0.66, tilt: 0.05, size: 0.5 }, side: { x: -0.1, y: 0.42, z: 0.73, size: 0.38 } },
+  6: { top: { x: 0.8, y: 0.68, tilt: 0.0666, size: 0.44 }, side: null },
 };
+
+/** Material slots a data-driven body part can be painted with. */
+export type BodyMaterial = 'body' | 'dark' | 'glass' | 'accent' | 'carbon' | 'chrome' | 'head';
+
+/** One extruded side-profile panel of a body: outline in the car's x/y
+ * plane (x forward, y up), extruded `width` across and centred on z. */
+export interface BodyPart {
+  pts: [number, number][];
+  width: number;
+  bevel: number;
+  /** Lateral offset; the part is mirrored to -z when `mirror` is set. */
+  z?: number;
+  mirror?: boolean;
+  mat: BodyMaterial;
+}
+
+/** A detail box: [size], [position] (mirrored to -z when `mirror` is set). */
+export interface BodyBox {
+  size: [number, number, number];
+  pos: [number, number, number];
+  mat: BodyMaterial;
+  mirror?: boolean;
+}
+
+/**
+ * The newer body styles are pure data, so the decal tests can check the
+ * very geometry the renderer builds. Styles 0–3 are the original hand-built
+ * bodies inside build().
+ */
+export const DATA_BODIES: Record<number, { parts: BodyPart[]; boxes: BodyBox[] }> = {
+  // Style 4: Rally hatch — short boxy hatchback, roof scoop, light pod, mud flaps.
+  4: {
+    parts: [
+      { pts: [[-1.2, 0.26], [1.3, 0.26], [1.36, 0.5], [1.12, 0.66], [0.5, 0.7], [-1.18, 0.74], [-1.24, 0.6]], width: 1.34, bevel: 0.07, mat: 'body' },
+      { pts: [[-1.1, 0.72], [0.5, 0.68], [0.12, 1.12], [-1.02, 1.14]], width: 1.1, bevel: 0.05, mat: 'glass' },
+      { pts: [[-1.0, 1.1], [0.14, 1.1], [0.08, 1.17], [-0.96, 1.17]], width: 1.0, bevel: 0.03, mat: 'body' },
+    ],
+    boxes: [
+      { size: [0.24, 0.07, 0.3], pos: [-0.02, 1.235, 0], mat: 'carbon' },     // roof scoop
+      { size: [0.3, 0.05, 1.0], pos: [-1.08, 1.2, 0], mat: 'dark' },          // roof spoiler
+      { size: [0.08, 0.1, 0.5], pos: [1.38, 0.5, 0], mat: 'head' },           // rally light bar in the grille
+      { size: [0.04, 0.22, 0.3], pos: [-1.24, 0.36, 0.6], mat: 'carbon', mirror: true }, // mud flaps
+      { size: [2.2, 0.06, 0.06], pos: [0.05, 0.3, 0.69], mat: 'accent', mirror: true },  // sill stripe
+    ],
+  },
+  // Style 5: Can-Am roadster — wide open-top body, wrap windscreen, roll hoop.
+  5: {
+    parts: [
+      { pts: [[-1.36, 0.24], [1.4, 0.24], [1.46, 0.4], [1.1, 0.56], [0.3, 0.6], [-1.2, 0.64], [-1.38, 0.56]], width: 1.4, bevel: 0.06, mat: 'body' },
+      { pts: [[0.18, 0.6], [0.34, 0.6], [0.16, 0.86], [0.08, 0.86]], width: 0.9, bevel: 0.02, mat: 'glass' },
+      { pts: [[-1.25, 0.62], [-0.55, 0.62], [-0.7, 0.78], [-1.2, 0.76]], width: 0.7, bevel: 0.04, mat: 'dark' },
+    ],
+    boxes: [
+      { size: [0.05, 0.36, 0.05], pos: [-0.45, 0.8, 0.22], mat: 'chrome', mirror: true }, // roll hoop legs
+      { size: [0.05, 0.05, 0.5], pos: [-0.45, 0.98, 0], mat: 'chrome' },                  // roll hoop bar
+      { size: [0.2, 0.12, 1.36], pos: [-1.3, 0.74, 0], mat: 'carbon' },                   // rear lip spoiler
+    ],
+  },
+  // Style 6: Vintage cigar — slim 1960s open-wheeler, no wings, headrest fairing.
+  6: {
+    parts: [
+      { pts: [[-1.3, 0.3], [1.2, 0.3], [1.5, 0.42], [1.2, 0.56], [0.3, 0.62], [-0.4, 0.64], [-0.9, 0.6], [-1.3, 0.46]], width: 0.62, bevel: 0.08, mat: 'body' },
+      { pts: [[-0.75, 0.6], [-0.35, 0.62], [-0.6, 0.86], [-0.8, 0.8]], width: 0.2, bevel: 0.03, mat: 'dark' },
+      { pts: [[0.08, 0.62], [0.2, 0.62], [0.06, 0.8], [0.0, 0.8]], width: 0.44, bevel: 0.02, mat: 'glass' },
+    ],
+    boxes: [
+      { size: [0.05, 0.03, 1.38], pos: [0.92, 0.36, 0], mat: 'carbon' },  // front wishbone
+      { size: [0.05, 0.03, 1.38], pos: [-0.92, 0.36, 0], mat: 'carbon' }, // rear wishbone
+      { size: [1.6, 0.05, 0.02], pos: [0.1, 0.45, 0.34], mat: 'accent', mirror: true }, // flank pinstripes
+    ],
+  },
+};
+
+/** Per-style rig: helmet height, track width of the wheels, and whether the
+ * shared hood stripe fits the bodywork. */
+const STYLE_RIG: Record<number, { helmetY: number; wheelZ: number; stripeY: number | null }> = {
+  0: { helmetY: 0.74, wheelZ: 0.74, stripeY: 0.59 },
+  1: { helmetY: 0.82, wheelZ: 0.66, stripeY: 0.69 },
+  2: { helmetY: 0.82, wheelZ: 0.66, stripeY: 0.69 },
+  3: { helmetY: 0.82, wheelZ: 0.66, stripeY: 0.69 },
+  4: { helmetY: 0.84, wheelZ: 0.66, stripeY: null },
+  5: { helmetY: 0.8, wheelZ: 0.68, stripeY: null },
+  6: { helmetY: 0.74, wheelZ: 0.74, stripeY: null },
+};
+
+/** Visual body style for a car: its chosen design, or the classic one. */
+export function styleOf(visual: { colorIndex: number; design?: number }): number {
+  return sanitizeDesign(visual.design, visual.colorIndex);
+}
+
+/**
+ * The driver's eye in world units relative to the car's origin (x forward,
+ * y up), for the cockpit camera: just in front of the helmet centre, at
+ * visor height, so the camera is literally inside the driver's head.
+ */
+export function cockpitEye(style: number): { x: number; y: number } {
+  const rig = STYLE_RIG[style] ?? STYLE_RIG[0];
+  return { x: (-0.18 + 0.14) * CAR_SCALE, y: (rig.helmetY + 0.1) * CAR_SCALE + RIDE_HEIGHT };
+}
 
 /** Instantiates and positions detailed 3D slot cars with sculpted bodies and details. */
 export class CarRenderer {
   readonly group = new THREE.Group();
   private cars = new Map<number, CarObject>();
 
-  private build(colorIndex: number): CarObject {
+  private build(colorIndex: number, style: number): CarObject {
     const color = CAR_COLORS[colorIndex % CAR_COLORS.length];
-    const style = colorIndex % 4;
+    const rig = STYLE_RIG[style] ?? STYLE_RIG[0];
     const group = new THREE.Group();
     // Vehicle orientation order: yaw about the world up axis, then pitch
     // about the car's own lateral axis, then roll about its forward axis
@@ -223,7 +329,22 @@ export class CarRenderer {
     addMesh(exhaustGeo, [-1.36, 0.32, 0.24], chromeMat);
     addMesh(exhaustGeo.clone(), [-1.36, 0.32, -0.24], chromeMat);
 
-    if (style === 0) {
+    const data = DATA_BODIES[style];
+    if (data) {
+      const mats: Record<BodyMaterial, THREE.Material> = {
+        body: bodyMat, dark: bodyDarkMat, glass: glassMat, accent: accentMat,
+        carbon: carbonMat, chrome: chromeMat, head: headMat,
+      };
+      for (const part of data.parts) {
+        const geo = extrudeProfile(part.pts, part.width, part.bevel);
+        addMesh(geo, [0, 0, part.z ?? 0], mats[part.mat]);
+        if (part.mirror) addMesh(geo.clone(), [0, 0, -(part.z ?? 0)], mats[part.mat]);
+      }
+      for (const box of data.boxes) {
+        addBox(box.size, box.pos, mats[box.mat]);
+        if (box.mirror) addBox(box.size, [box.pos[0], box.pos[1], -box.pos[2]], mats[box.mat]);
+      }
+    } else if (style === 0) {
       // Style 0: Formula Open-Wheeler — sleek tapered nose, sidepods, airbox & halo
       const monocoque = extrudeProfile([
         [-1.3, 0.24], [1.46, 0.24], [1.54, 0.35], [0.85, 0.56],
@@ -359,7 +480,7 @@ export class CarRenderer {
 
     // Front splitter & racing stripe across the hood/roof.
     addBox([0.34, 0.05, 1.44], [1.34, 0.22, 0], carbonMat);
-    addBox([2.4, 0.015, 0.22], [0.05, style === 0 ? 0.59 : 0.69, 0], accentMat);
+    if (rig.stripeY !== null) addBox([2.4, 0.015, 0.22], [0.05, rig.stripeY, 0], accentMat);
 
     // Side mirrors
     for (const side of [-1, 1]) {
@@ -369,7 +490,7 @@ export class CarRenderer {
     // Driver helmet + visor inside open cockpit (style 0) or visible through glass.
     const helmetGeo = new THREE.SphereGeometry(0.22, 14, 12);
     const helmetMat = new THREE.MeshStandardMaterial({ color: 0xf4f7fc, roughness: 0.2, metalness: 0.3 });
-    const helmet = addMesh(helmetGeo, [-0.18, style === 0 ? 0.74 : 0.82, 0], helmetMat);
+    const helmet = addMesh(helmetGeo, [-0.18, rig.helmetY, 0], helmetMat);
     disposables.push(helmetMat);
     const visorGeo = new THREE.BoxGeometry(0.18, 0.1, 0.32);
     addMesh(visorGeo, [-0.05, helmet.position.y + 0.02, 0], carbonMat);
@@ -417,7 +538,7 @@ export class CarRenderer {
     disposables.push(tyreGeo, wallGeo, rimOuterGeo, hubGeo, spokeGeo, discGeo, caliperGeo);
 
     const wheels: THREE.Mesh[] = [];
-    const wheelZ = style === 0 ? 0.74 : 0.66;
+    const wheelZ = rig.wheelZ;
     for (const x of [0.92, -0.92]) {
       for (const z of [wheelZ, -wheelZ]) {
         const wheelGroup = new THREE.Mesh(tyreGeo, tyreMat);
@@ -498,7 +619,10 @@ export class CarRenderer {
     disposables.push(labelMat);
 
     group.scale.setScalar(CAR_SCALE);
-    return { group, ring, alert, wheels, brakeGlows, sparks, label, labelKey: '', disposables };
+    return {
+      group, ring, alert, wheels, brakeGlows, sparks, label, labelKey: '',
+      buildKey: `${colorIndex}|${style}`, disposables,
+    };
   }
 
   /** A detailed yellow safety car with lightbar and roof beacons. */
@@ -574,8 +698,17 @@ export class CarRenderer {
 
     for (const visual of visuals) {
       let obj = this.cars.get(visual.id);
+      const style = styleOf(visual);
+      if (obj && obj.buildKey !== `${visual.colorIndex}|${style}`) {
+        // The driver picked another paint or body between sessions.
+        obj.label.material.map?.dispose();
+        obj.group.removeFromParent();
+        obj.disposables.forEach((d) => d.dispose());
+        this.cars.delete(visual.id);
+        obj = undefined;
+      }
       if (!obj) {
-        obj = this.build(visual.colorIndex);
+        obj = this.build(visual.colorIndex, style);
         this.cars.set(visual.id, obj);
         this.group.add(obj.group);
       }
@@ -586,7 +719,7 @@ export class CarRenderer {
       // On a lane-change branch the car yaws to follow the moulded slot.
       const angle = visual.deslotted ? visual.worldAngle : track.headingAt(visual.s) + (visual.yawOffset ?? 0);
       const y = visual.deslotted ? (visual.worldY ?? 0) : (sample?.y ?? 0);
-      obj.group.position.set(pos.x, y + 0.08, pos.z);
+      obj.group.position.set(pos.x, y + RIDE_HEIGHT, pos.z);
 
       // Oversteer slip: the tail steps out, so the nose points INTO the
       // corner (heading +sign(k)·angle from the tangent — rotation.y is the

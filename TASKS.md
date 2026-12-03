@@ -15,12 +15,14 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Fix the curvature jitter on the default circuits that deslotted cars on flat track; smoothing now works in metres, not samples.
 - [x] Make deslotting more forgiving: brief grip spikes are forgiven, slide recovers faster, and contact penalties cool off instead of sticking for the rest of the race.
 - [x] Make the car slide the correct way in corners — tail out, nose into the turn — with the slip angle growing with speed like a real slot car.
+- [x] Fix the jitter that occurs at the start of the race track: the closing segment of the lap now interpolates into sample 0 instead of freezing the car and snapping it over the line.
 
 ## Lane switching
 
 - [x] Make the lane-switching graphics less barebone: more natural and smoother.
 - [x] When a car uses a lane switcher, make it visibly follow the switch itself, not drift off at a separate, longer random angle.
 - [x] Polish the lane-switching lines so they are not just slapped-on lines — use real Carrera Digital tracks as a visual reference.
+- [x] Add a few more lane-switching places to every track: nine per circuit, aimed at even shares of the lap instead of bunching on the first straights.
 
 ## Pit lane & safety car
 
@@ -34,36 +36,50 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 ## Tracks
 
 - [x] Create more interesting circuits instead of just ovals — use real F1 tracks as references.
+- [x] Rebuild every built-in circuit from constant-radius corner pieces and real straights, so bends hold one clean curve instead of sharpening mid-turn; add real bridges/crossovers (Suzuka and Neon City are figure-eights).
 - [x] Have the track editor automatically generate bridges where track parts overlap; allow setting each crossing as a bridge or a flat crossing.
 - [x] Fix track generation so props do not clip into each other.
 - [x] Stack multi-level bridges when three or more passes overlap (0 / 5 / 10 m), with a fixpoint so every pass clears the one below it.
 - [x] Validate custom tracks live in the editor: overlapping sections, impossible corners, tiny laps and crossed pit/safety lanes block saving and racing.
 - [x] Make "Race this track" a round trip: a Back-to-editor button on the HUD and menu reopens the draft exactly as raced.
+- [x] Extend the track list with more complex circuits: Silverstone, the Hungaroring and Canyon Knot (a trefoil with three bridges).
 
 ## Sound
 
 - [x] Improve the engine sound with a richer, layered motor note.
 - [x] Start the tyre-squeal / drift sound sooner, as the car approaches its grip limit, so players get feedback before deslotting.
 - [x] Make the screech louder and kick in from half the grip budget so "almost too fast" is always audible.
+- [x] Add honking to the game: hold H / HORN / controller X; everyone hears it (rivals fade with distance), and stuck AI drivers toot too.
 
 ## Visuals
 
 - [x] Proper tyre-smoke effect on screeching and sliding: puffs spawn at the rear wheels in world space, driven by the same strain curve as the squeal, growing into a plume as the car reaches its limit.
 - [x] Angle cars to the track elevation: the body pitches nose-up on climbs and nose-down on descents (and banks through slides) instead of sitting horizontal on slopes.
 - [x] Proper Carrera Digital 124-style slide: the tail hangs out as soon as a corner eats into the grip budget, growing with speed, so a merely-too-fast corner already looks like drifting.
+- [x] Add more car designs so players have more options when customising their car: Rally hatch, Can-Am roadster and Vintage cigar join the four originals, and the body is chosen independently of the paint.
 
 ## HUD & camera
 
 - [x] Make fuel and tyres prominent HUD elements with icons, plus a clear on-screen "pit now" alert when they run out.
 - [x] Default the camera to follow view.
 - [x] Move the fuel and tyre cards to the bottom-right corner and make them bigger.
-- [x] Add a cockpit view: the camera rides in front of the driver's helmet, looks down the road, pitches with the gradients and swings with the drift.
+- [x] Add a cockpit view: the camera is welded in front of the driver's helmet, looks down the road, pitches with the gradients, banks with the car's roll and swings with the drift.
+- [x] Fix the cockpit camera so it stays fixed to the driver's head and does not move around at speed: the eye sits in each body's helmet and copies the car's exact pose with no smoothing.
+
+## Controls & input
+
+- [x] Clean up the controls and remove whatever is no longer needed: one controls table feeds the HUD card, the dialog and the menu hint; the stale P/B pit keys and the dead lane/pit/chat/command network messages are gone.
 
 ## Multiplayer
 
 - [x] Show each player's name on their car so players can tell who they are racing against.
 - [x] Simplify joining: the host shares one link, opening or pasting it joins automatically and the guest's reply link is generated and copied for them.
 - [x] Make remote cars glide for guests instead of glitching: render from a buffered, delayed-clock interpolation of the host's 33 ms snapshots rather than chasing each arrival.
+- [x] Let players configure their name and car, persisted in browser local storage so the same setup can be loaded next time.
+- [x] Allow players to join a session mid-race (after the room is already running), not just from the lobby: the room never pauses, the host can invite from the HUD, and late joiners start from the pit lane.
+- [x] Give the host a distinct UI when they are hosting a room (host controls/status vs. guest view).
+- [ ] Replace full-SDP invite links with a free signalling service and short room codes, so guests join with one link/tap and no reply copy-paste (Cloudflare Workers + Durable Objects free plan). *Client side prepared in `src/net/signalling.ts` (protocol, room codes, RoomSignaller driving P2P); still needs the Worker and the UI switch behind `VITE_SIGNAL_URL`.*
+- [ ] Add a free TURN fallback so players behind symmetric NAT can connect (Cloudflare Realtime TURN, short-lived credentials issued by the Worker). *Prepared: the room protocol carries `ice` servers and P2P.setIceServers applies them; needs the Worker to mint the credentials.*
 
 ## F1 race weekend
 
@@ -75,3 +91,4 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Punish a jump start by grid demotion instead of a time penalty: the offender is restaged at the very back of the grid and its throttle is dead until lights out.
 - [x] Tell a false starter why they were demoted: a centre-screen verdict ("JUMP START!") stays up through the light sequence, plus the immediate penalty chime.
 - [x] Base the starting grid on the qualifying classification — pole ahead, staggered rows, everyone else at the back.
+- [x] Fix ready-up / ready timer so the race never starts with drivers who have not pressed ready when the time limit expires: they sit the race out and return next session; with nobody ready the grid keeps waiting.

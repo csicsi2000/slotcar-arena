@@ -80,11 +80,13 @@ export interface CarInput {
   /** Internal/AI pit request. Human players enter the box with laneChangeHeld
    * at the painted pit-entry line — there is no separate pit control. */
   pitToggle: boolean;
+  /** Hold to sound the horn. Purely cosmetic — every client hears it. */
+  horn: boolean;
 }
 
 export function emptyInput(): CarInput {
   return {
-    throttle: 0, brake: false, laneChangeHeld: false, pitToggle: false,
+    throttle: 0, brake: false, laneChangeHeld: false, pitToggle: false, horn: false,
   };
 }
 
@@ -98,6 +100,10 @@ export interface CarState {
   id: number;
   name: string;
   colorIndex: number;
+  /** Body style (index into CAR_DESIGNS), chosen independently of the paint. */
+  design: number;
+  /** True while the driver holds the horn. */
+  horn: boolean;
   /** True for AI drivers: they never ready up and never jump the start. */
   robot: boolean;
   /** Set once this car false-starts at the lights: it is demoted to the back
@@ -171,6 +177,11 @@ export interface CarVisual {
   id: number;
   name: string;
   colorIndex: number;
+  /** Body style (index into CAR_DESIGNS). Older peers omit it: the renderer
+   * then falls back to the classic colour-derived style. */
+  design?: number;
+  /** True while this car's horn is sounding. */
+  horn?: boolean;
   s: number;
   lateral: number;
   speed: number;
@@ -303,6 +314,31 @@ export const BASE_GRIP = 5.3;
 export const CAR_COLORS = [
   0xff3b5c, 0x3ba7ff, 0xffd23b, 0x4ee36a, 0xb46bff, 0xff8a3b, 0x00d8c8, 0xff5fb0,
 ];
+
+/** Selectable body styles, in the order CarRenderer builds them. */
+export const CAR_DESIGNS = [
+  'Formula', 'GT coupé', 'Le Mans prototype', 'Muscle car',
+  'Rally hatch', 'Can-Am roadster', 'Vintage cigar',
+] as const;
+
+/** The design a car gets when nobody chose one (AI, older peers). */
+export function defaultDesign(colorIndex: number): number {
+  return ((colorIndex % 4) + 4) % 4;
+}
+
+/** Clamp an untrusted design index (from storage or the network). */
+export function sanitizeDesign(design: unknown, colorIndex = 0): number {
+  return typeof design === 'number' && Number.isInteger(design) && design >= 0 && design < CAR_DESIGNS.length
+    ? design
+    : defaultDesign(colorIndex);
+}
+
+/** Clamp an untrusted paint index (from storage or the network). */
+export function sanitizeColor(color: unknown, fallback = 0): number {
+  return typeof color === 'number' && Number.isInteger(color) && color >= 0 && color < CAR_COLORS.length
+    ? color
+    : fallback;
+}
 
 export function formatTime(seconds: number): string {
   if (!isFinite(seconds) || seconds <= 0) return '--:--.---';

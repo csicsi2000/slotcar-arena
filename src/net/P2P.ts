@@ -1,20 +1,27 @@
 import type { MapDefinition, RaceSnapshot } from '../core/types';
 import { uid } from '../core/types';
+import type { Handshake } from './signalling';
 
 export type P2PRole = 'host' | 'guest';
 
+/**
+ * Everything that crosses the data channel. Guests send their profile once
+ * (hello), then inputs and READY toggles; the host owns the simulation and
+ * answers with the map, the car assignment and 30 Hz snapshots.
+ */
 export type NetMessage =
-  | { type: 'hello'; name: string }
+  /** Guest → host on connect: who is driving, in which paint and body. */
+  | { type: 'hello'; name: string; colorIndex?: number; design?: number }
+  /** Guest → host: the driver changed their name / paint / body in the menu. */
+  | { type: 'profile'; name: string; colorIndex: number; design: number }
   | { type: 'welcome'; carId: number; hostName: string }
   | { type: 'map'; map: MapDefinition }
-  | { type: 'input'; seq: number; throttle: number; brake: boolean; laneChangeHeld: boolean }
-  | { type: 'lane'; seq: number; delta: number }
-  | { type: 'pit'; seq: number }
+  | {
+    type: 'input'; seq: number; throttle: number; brake: boolean; laneChangeHeld: boolean;
+    horn?: boolean;
+  }
   | { type: 'ready'; ready: boolean }
-  | { type: 'state'; snapshot: RaceSnapshot }
-  | { type: 'command'; cmd: 'practice' | 'qualifying' | 'race' | 'safety' | 'skip' }
-  | { type: 'chat'; text: string }
-  | { type: 'leave' };
+  | { type: 'state'; snapshot: RaceSnapshot };
 
 export interface P2PHandlers {
   onMessage(peerId: number, msg: NetMessage): void;
@@ -118,13 +125,19 @@ function decodeDescription(text: string): { desc: RTCSessionDescriptionInit; inv
 }
 
 /**
- * Manual-signalling WebRTC transport. The host creates one invite per guest;
- * no signalling, relay or game server is ever contacted (STUN is only used
- * for NAT address discovery and the game still works on a LAN without it).
+ * WebRTC transport. The host creates one invite per guest. Today the codes
+ * travel by hand (manual signalling, see the network modal) and no
+ * signalling, relay or game server is ever contacted (STUN is only used for
+ * NAT address discovery and the game still works on a LAN without it). The
+ * class implements `Handshake`, so the prepared RoomSignaller in
+ * signalling.ts can drive the very same handshake through a room service.
  */
-export class P2P {
+export class P2P implements Handshake {
   /** STUN is only used for NAT address discovery; turn it off for local networks. */
   static useStun = true;
+  /** Extra ICE servers — TURN relays with short-lived credentials, handed
+   * out by a signalling service. Empty in the manual link flow. */
+  private extraIce: RTCIceServer[] = [];
   role: P2PRole = 'host';
   readonly peers = new Map<number, Peer>();
   private pending: Peer[] = [];
@@ -137,8 +150,17 @@ export class P2P {
     this.handlers = handlers;
   }
 
+  setIceServers(servers: RTCIceServer[]): void {
+    this.extraIce = [...servers];
+  }
+
+  /** ICE configuration for the next peer connection. */
+  iceServers(): RTCIceServer[] {
+    return [...(P2P.useStun ? ICE_SERVERS : []), ...this.extraIce];
+  }
+
   private createPeer(): Peer {
-    const pc = new RTCPeerConnection({ iceServers: P2P.useStun ? ICE_SERVERS : [] });
+    const pc = new RTCPeerConnection({ iceServers: this.iceServers() });
     const peer: Peer = { id: 0, pc };
     pc.onconnectionstatechange = () => {
       // Closing a connection ourselves also fires this event; don't report a

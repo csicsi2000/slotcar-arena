@@ -2,6 +2,10 @@ import * as THREE from 'three';
 import type { CameraMode, CarVisual } from '../core/types';
 import { clamp, driftAngle, lerp } from '../core/types';
 import type { TrackModel } from '../track/TrackModel';
+import { PHYSICS } from '../physics/CarPhysics';
+import { cockpitEye, styleOf } from './CarRenderer';
+
+const UP = new THREE.Vector3(0, 1, 0);
 
 /** Tabletop overview plus a genuinely close follow camera that tracks your car. */
 export class CameraController {
@@ -94,70 +98,79 @@ export class CameraController {
 
   update(dt: number, focus?: CarVisual): void {
     if (!this.track) return;
-    let desired: THREE.Vector3;
-    let lookAt: THREE.Vector3;
 
     if (this.mode === 'driver' && focus) {
-      // Cockpit view: the camera sits just in front of the driver's helmet,
-      // looks down the road and swings with the drift exactly like the car
-      // body does, so a slide reads as the world rotating around you.
+      // The eye is bolted inside the driver's helmet: same position, same
+      // yaw / gradient pitch / weight-transfer roll as the car body that
+      // CarRenderer draws (identical inputs, identical YZX order), and no
+      // smoothing of any kind. The car's nose therefore never moves in the
+      // picture — only the world does — however fast the car is going.
       const sample = focus.deslotted ? null : this.track.sampleAt(focus.s);
       const pos = focus.deslotted ? focus.world : this.track.pointAt(focus.s, focus.lateral);
       const slip = !focus.deslotted && sample
-        ? driftAngle(sample.curvature, focus.slide, focus.gripLoad, focus.speed)
+        ? driftAngle(sample.curvature, focus.slide, focus.gripLoad, focus.speed, PHYSICS.maxSpeed)
         : 0;
-      const angle = (focus.deslotted ? focus.worldAngle : this.track.headingAt(focus.s))
-        + (focus.yawOffset ?? 0) + slip;
-      const fx = Math.cos(angle);
-      const fz = Math.sin(angle);
+      const heading = focus.deslotted
+        ? focus.worldAngle
+        : this.track.headingAt(focus.s) + (focus.yawOffset ?? 0);
       const ground = focus.deslotted ? (focus.worldY ?? 0) : (sample?.y ?? 0);
-      // Helmet top of the chunky visual car, a touch forward so the helmet
-      // itself never blocks the view — the nose and front wing stay visible.
-      const eye = 1.38;
-      const ahead = 0.55;
-      desired = new THREE.Vector3(pos.x + fx * ahead, ground + eye, pos.z + fz * ahead);
-      // Look straight down the road, pitching with the gradient like the
-      // car's body does on climbs and descents.
-      const slope = focus.deslotted ? 0 : this.track.slopeAt(focus.s);
-      const lead = 16;
-      lookAt = new THREE.Vector3(
-        pos.x + fx * (ahead + lead),
-        ground + eye + Math.tan(slope) * lead,
-        pos.z + fz * (ahead + lead),
+      const carQuaternion = new THREE.Quaternion().setFromEuler(new THREE.Euler(
+        focus.deslotted ? 0 : slip * 0.22,
+        -heading - slip,
+        focus.deslotted ? 0 : this.track.slopeAt(focus.s),
+        'YZX',
+      ));
+      const helmet = cockpitEye(styleOf(focus));
+      const eye = new THREE.Vector3(helmet.x, helmet.y, 0).applyQuaternion(carQuaternion);
+      const desired = new THREE.Vector3(pos.x + eye.x, ground + eye.y, pos.z + eye.z);
+      // The car nose points along local +X while the camera looks down local
+      // -Z: turn the camera basis a quarter turn, then reuse the car's pose.
+      const cameraQuaternion = carQuaternion.multiply(
+        new THREE.Quaternion().setFromAxisAngle(UP, -Math.PI / 2),
       );
-    } else if (this.mode === 'follow' && focus) {
-      const sample = focus.deslotted ? null : this.track.sampleAt(focus.s);
-      const pos = focus.deslotted
-        ? focus.world
-        : this.track.pointAt(focus.s, focus.lateral);
-      const angle = focus.deslotted ? focus.worldAngle : this.track.headingAt(focus.s);
-      const fx = Math.cos(angle);
-      const fz = Math.sin(angle);
-      const ground = focus.deslotted ? (focus.worldY ?? 0) : (sample?.y ?? 0);
-      const behind = 9.5 * this.followZoom;
-      const height = 4.8 * this.followZoom;
-      desired = new THREE.Vector3(pos.x - fx * behind, ground + height, pos.z - fz * behind);
-      // Scale the look-ahead too, so the car keeps the same place on screen
-      // while zooming instead of sliding off the bottom when close in.
-      const lead = 7 * this.followZoom;
-      lookAt = new THREE.Vector3(pos.x + fx * lead, ground + 1.1, pos.z + fz * lead);
+      this.camera.position.copy(desired);
+      this.camera.quaternion.copy(cameraQuaternion);
+      // Keep the smoothed look point near the car for the next mode switch.
+      this.look.copy(desired);
     } else {
-      const dist = this.radius * 2.05 * this.zoom;
-      desired = new THREE.Vector3(
-        this.center.x + this.pan.x,
-        dist * 0.96,
-        this.center.z + this.pan.y + dist * 0.62,
-      );
-      lookAt = new THREE.Vector3(this.center.x + this.pan.x, 0, this.center.z + this.pan.y);
-    }
+      let desired: THREE.Vector3;
+      let lookAt: THREE.Vector3;
 
-    // The cockpit is welded to the car; everything else eases in.
-    const t = 1 - Math.exp(-(this.mode === 'driver' ? 30 : 7) * dt);
-    this.camera.position.lerp(desired, t);
-    this.look.x = lerp(this.look.x, lookAt.x, t);
-    this.look.y = lerp(this.look.y, lookAt.y, t);
-    this.look.z = lerp(this.look.z, lookAt.z, t);
-    this.camera.lookAt(this.look);
+      if (this.mode === 'follow' && focus) {
+        const sample = focus.deslotted ? null : this.track.sampleAt(focus.s);
+        const pos = focus.deslotted
+          ? focus.world
+          : this.track.pointAt(focus.s, focus.lateral);
+        const angle = focus.deslotted ? focus.worldAngle : this.track.headingAt(focus.s);
+        const fx = Math.cos(angle);
+        const fz = Math.sin(angle);
+        const ground = focus.deslotted ? (focus.worldY ?? 0) : (sample?.y ?? 0);
+        const behind = 9.5 * this.followZoom;
+        const height = 4.8 * this.followZoom;
+        desired = new THREE.Vector3(pos.x - fx * behind, ground + height, pos.z - fz * behind);
+        // Scale the look-ahead too, so the car keeps the same place on screen
+        // while zooming instead of sliding off the bottom when close in.
+        const lead = 7 * this.followZoom;
+        lookAt = new THREE.Vector3(pos.x + fx * lead, ground + 1.1, pos.z + fz * lead);
+      } else {
+        const dist = this.radius * 2.05 * this.zoom;
+        desired = new THREE.Vector3(
+          this.center.x + this.pan.x,
+          dist * 0.96,
+          this.center.z + this.pan.y + dist * 0.62,
+        );
+        lookAt = new THREE.Vector3(this.center.x + this.pan.x, 0, this.center.z + this.pan.y);
+      }
+
+      // Follow and overview ease in gently.
+      const t = 1 - Math.exp(-7 * dt);
+      this.camera.position.lerp(desired, t);
+      this.look.x = lerp(this.look.x, lookAt.x, t);
+      this.look.y = lerp(this.look.y, lookAt.y, t);
+      this.look.z = lerp(this.look.z, lookAt.z, t);
+      this.camera.up.copy(UP);
+      this.camera.lookAt(this.look);
+    }
 
     // A narrower field of view in follow mode makes the car and the road ahead
     // much easier to read, especially on a phone in landscape. The cockpit

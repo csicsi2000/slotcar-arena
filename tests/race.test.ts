@@ -262,3 +262,33 @@ describe('RaceManager', () => {
     expect(a.position).toBeLessThan(b.position);
   });
 });
+
+describe('joining a running session', () => {
+  it('starts a late joiner from the pit box instead of the grid', () => {
+    const track = makeTrack();
+    const race = new RaceManager(track);
+    race.addCar(0, 'Host', 0);
+    race.startSession('race');
+    while (race.session.phase === 'countdown') race.update(0.05, new Map());
+    race.update(0.5, new Map());
+    const late = race.addCar(1, 'Late', 1, false, 4);
+    expect(late.inPit).toBe(true);
+    expect(late.lane).toBe(track.pitLane);
+    expect(late.design).toBe(4);
+    expect(Math.abs(track.signedDistance(late.s, track.pitBoxS))).toBeLessThan(1e-6);
+    // It drives straight out of the box: no service stop for a fresh car.
+    const input = new Map([[1, { ...emptyInput(), throttle: 0.6 }]]);
+    for (let i = 0; i < 200; i++) race.update(0.05, input);
+    expect(race.getCar(1)!.inPit).toBe(false);
+    expect(race.getCar(1)!.pitTimer).toBe(0);
+  });
+
+  it('lines a between-sessions joiner up on the next grid box', () => {
+    const track = makeTrack();
+    const race = new RaceManager(track);
+    race.addCar(0, 'Host', 0);
+    const second = race.addCar(1, 'Guest', 1);
+    expect(second.inPit).toBe(false);
+    expect(track.forwardDistance(second.s, race.getCar(0)!.s)).toBeCloseTo(7.5, 3);
+  });
+});

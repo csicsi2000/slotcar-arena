@@ -190,8 +190,10 @@ describe('race weekend flow', () => {
     expect(track.forwardDistance(race.getCar(1)!.s, race.getCar(0)!.s)).toBeCloseTo(7.5, 4);
   });
 
-  it('auto-starts the race from the grid stage so one absent driver cannot stall it', () => {
-    const { race } = weekendWithTwoHumansAndOneAI();
+  /** Weekend driven into its grid stage with both humans having set a lap. */
+  function toGrid() {
+    const setup = weekendWithTwoHumansAndOneAI();
+    const { race } = setup;
     race.setReady(0, true);
     race.setReady(1, true);
     race.update(3.3, noInput);
@@ -200,15 +202,47 @@ describe('race weekend flow', () => {
     race.session.clock = race.session.timeLimit;
     race.update(0.01, noInput);
     expect(race.weekendStage).toBe('grid');
+    return setup;
+  }
 
-    let steps = 0;
-    while (race.weekendStage === 'grid' && steps < 2000) {
-      race.update(0.05, noInput);
-      steps++;
-    }
-    expect(steps).toBeLessThan(2000);
+  function runGridClock(race: RaceManager, seconds: number) {
+    for (let t = 0; t < seconds && race.weekendStage === 'grid'; t += 0.05) race.update(0.05, noInput);
+  }
+
+  it('starts the race on the grid timer with only the drivers who pressed READY', () => {
+    const { race } = toGrid();
+    race.setReady(0, true); // P2 (car 1) never readies up
+    runGridClock(race, 40);
     expect(race.weekendStage).toBe('race');
     expect(race.session.type).toBe('race');
+    // The absent driver does not take the start: their car is off the grid.
+    expect(race.getCar(1)).toBeUndefined();
+    expect(race.benchedCarIds).toEqual([1]);
+    expect(race.cars.map((c) => c.id).sort()).toEqual([0, 2]);
+    expect(race.events.some((e) => e.text.includes('sitting this race out'))).toBe(true);
+  });
+
+  it('never starts the race when nobody is ready — the grid just waits', () => {
+    const { race } = toGrid();
+    runGridClock(race, 120);
+    expect(race.weekendStage).toBe('grid');
+    // A driver finally readies up: the next expiry (or full READY) starts it.
+    race.setReady(1, true);
+    runGridClock(race, 40);
+    expect(race.weekendStage).toBe('race');
+    expect(race.getCar(0)).toBeUndefined();
+    expect(race.getCar(1)).toBeDefined();
+  });
+
+  it('brings a benched driver back for the next session', () => {
+    const { race } = toGrid();
+    race.setReady(0, true);
+    runGridClock(race, 40);
+    expect(race.getCar(1)).toBeUndefined();
+    race.cancelWeekend();
+    race.startSession('practice');
+    expect(race.getCar(1)).toBeDefined();
+    expect(race.benchedCarIds).toEqual([]);
   });
 
   it('lets the host skip through the weekend stages', () => {

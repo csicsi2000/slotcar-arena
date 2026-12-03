@@ -1,5 +1,5 @@
 import type { CarInput, CarState, GameEvent, Penalty, Vec2 } from '../core/types';
-import { BASE_GRIP, clamp, lerp, smoothstep, wrapAngle } from '../core/types';
+import { BASE_GRIP, clamp, defaultDesign, lerp, smoothstep, wrapAngle } from '../core/types';
 import { branchProfile, branchSlope, type TrackModel } from '../track/TrackModel';
 
 export const PHYSICS = {
@@ -83,11 +83,14 @@ export function createCar(
   s: number,
   lane: number,
   robot = false,
+  design = defaultDesign(colorIndex),
 ): CarState {
   const lateral = track.laneOffset(lane);
   const pos = track.pointAt(s, lateral);
   return {
     id, name, colorIndex,
+    design,
+    horn: false,
     robot,
     jumpStart: false,
     s: track.wrapS(s),

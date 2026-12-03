@@ -14,7 +14,9 @@ import { SnapshotBuffer } from '../net/SnapshotBuffer';
 import { OwnCarPredictor } from '../net/OwnCarPredictor';
 import { UI, type MenuData } from '../ui/UI';
 import { AIDriver } from '../game/AIDriver';
-import { SoundManager } from '../audio/SoundManager';
+import { hornLevel, SoundManager } from '../audio/SoundManager';
+import { cleanName, loadProfile, sanitizeProfile, saveProfile, type PlayerProfile } from './Profile';
+import { PAD } from '../ui/controls';
 
 const AI_BASE = 100;
 
@@ -32,7 +34,8 @@ export class Game {
   private race: RaceManager | null = null;
   private p2p: P2P | null = null;
   private role: Role = 'solo';
-  private playerName = 'Player 1';
+  /** Name, paint and body, remembered in local storage between visits. */
+  private profile: PlayerProfile = loadProfile();
   private localId = 0;
   private snapshot: RaceSnapshot | null = null;
   /** Guest-side buffer: turns the host's periodic snapshots into smooth motion. */
@@ -43,7 +46,7 @@ export class Game {
 
   private keys = new Set<string>();
   /** Polled once per frame: right trigger = throttle, A/RB = lane change. */
-  private gamepad = { throttle: 0, brake: false, lane: false, connected: false };
+  private gamepad = { throttle: 0, brake: false, lane: false, horn: false, connected: false };
   private gamepadPrev = new Set<number>();
   private pointerDown = false;
   private rightDown = false;
@@ -65,7 +68,8 @@ export class Game {
   private nextCarId = 1;
 
   private peerCars = new Map<number, number>();
-  private peerNames = new Map<number, string>();
+  /** Each connected guest's racer profile (name, paint, body), by peer id. */
+  private peerProfiles = new Map<number, PlayerProfile>();
   /** The host's racer name, learned from the welcome message on guests. */
   private hostName = '';
   /** Guests: the welcome message has assigned our car id. Until then
@@ -85,7 +89,6 @@ export class Game {
 
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
     this.canvas = canvas;
-    this.playerName = localStorage.getItem('slotcar.name') || 'Player 1';
     this.renderer = new GameRenderer(canvas);
     this.ui = new UI(uiRoot, (action, payload) => this.handleAction(action, payload));
     this.track = new TrackModel(this.map);
@@ -107,9 +110,13 @@ export class Game {
   private createAuthority(): void {
     this.race = new RaceManager(this.track);
     this.race.setSafetyCarEnabled(this.safetyCarEnabled);
-    this.race.addCar(0, this.playerName, 0);
+    this.race.addCar(0, this.profile.name, this.profile.colorIndex, false, this.profile.design);
     for (const [peerId, carId] of this.peerCars) {
-      this.race.addCar(carId, this.peerNames.get(peerId) ?? `Player ${carId}`, carId % CAR_COLORS.length);
+      const peer = this.peerProfiles.get(peerId);
+      this.race.addCar(
+        carId, peer?.name ?? `Player ${carId}`, peer?.colorIndex ?? carId % CAR_COLORS.length,
+        false, peer?.design,
+      );
     }
     this.nextCarId = Math.max(0, ...this.peerCars.values()) + 1;
 
@@ -139,12 +146,19 @@ export class Game {
     if (this.role !== 'guest' && this.p2p) this.p2p.send(null, { type: 'map', map });
   }
 
+  private peerNameList(): string[] {
+    return [...this.peerProfiles.values()].map((p) => p.name);
+  }
+
   private menuData(): MenuData {
     return {
       maps: BUILTIN_MAPS,
       customMaps: this.store.list(),
       activeMapId: this.map.id,
-      playerName: this.playerName,
+      playerName: this.profile.name,
+      colorIndex: this.profile.colorIndex,
+      design: this.profile.design,
+      role: this.role,
       netStatus: this.role === 'host' ? 'Hosting' : this.role === 'guest' ? 'Connected' : 'Offline',
       players: this.playersInfo(),
       isMultiplayer: this.role !== 'solo',
@@ -158,13 +172,29 @@ export class Game {
 
   /** Human drivers for the menu's session players panel. */
   private playersInfo(): MenuData['players'] {
-    const players = [{ name: this.playerName, carId: this.localId, isLocal: true }];
+    const players: MenuData['players'] = [{
+      name: this.profile.name, carId: this.localId, colorIndex: this.profile.colorIndex,
+      isLocal: true, isHost: this.role === 'host',
+    }];
     if (this.role === 'guest') {
-      // The guest only knows the host; the rest of the grid arrives via snapshots.
-      players.push({ name: this.hostName || 'Host', carId: 0, isLocal: false });
+      // The guest knows the host by name; the rest of the grid arrives via
+      // snapshots, which also carry everyone's paint.
+      const host = this.snapshot?.cars.find((c) => c.id === 0);
+      players.push({
+        name: this.hostName || 'Host', carId: 0, colorIndex: host?.colorIndex ?? 0,
+        isLocal: false, isHost: true,
+      });
+      for (const car of this.snapshot?.cars ?? []) {
+        if (car.id === 0 || car.id === this.localId || car.id >= AI_BASE) continue;
+        players.push({ name: car.name, carId: car.id, colorIndex: car.colorIndex, isLocal: false, isHost: false });
+      }
     } else {
       for (const [peerId, carId] of this.peerCars) {
-        players.push({ name: this.peerNames.get(peerId) ?? `Player ${carId}`, carId, isLocal: false });
+        const peer = this.peerProfiles.get(peerId);
+        players.push({
+          name: peer?.name ?? `Player ${carId}`, carId,
+          colorIndex: peer?.colorIndex ?? carId % CAR_COLORS.length, isLocal: false, isHost: false,
+        });
       }
     }
     return players;
@@ -183,9 +213,14 @@ export class Game {
     // freeze, exactly like the menu does.
     const active = !this.menuOpen && !this.ui.hasOverlay && !this.ui.editorOpen && !this.ui.isRotationLocked;
     this.pollGamepad(active);
+    // A multiplayer room is a shared, live world: the host opening the menu
+    // or the invite panel must not freeze everyone else's race (and a guest
+    // can only join a running room if it keeps running). Only a solo game
+    // pauses behind an overlay; in a room the local driver just lets go.
+    const simulate = active || (this.role === 'host' && !this.ui.editorOpen);
 
-    if (active && this.role !== 'guest' && this.race) {
-      const inputs = this.collectInputs(dt);
+    if (simulate && this.role !== 'guest' && this.race) {
+      const inputs = this.collectInputs(dt, active);
       this.race.update(dt, inputs);
       for (const input of inputs.values()) input.pitToggle = false;
       this.localInputOneShot.pitToggle = false;
@@ -199,11 +234,13 @@ export class Game {
       this.playSessionSounds(this.snapshot);
     }
 
-    if (active && this.role === 'guest' && this.p2p && now - this.lastInputSend > 33) {
-      const input = this.localInput();
+    // Guests always stream their input — a released, all-zero input while a
+    // menu is open — so the host never keeps a stale throttle held down.
+    if (this.role === 'guest' && this.p2p && now - this.lastInputSend > 33) {
+      const input = active ? this.localInput() : emptyInput();
       this.p2p.sendToHost({
         type: 'input', seq: ++this.seq, throttle: input.throttle,
-        brake: input.brake, laneChangeHeld: input.laneChangeHeld,
+        brake: input.brake, laneChangeHeld: input.laneChangeHeld, horn: input.horn,
       });
       this.lastInputSend = now;
     }
@@ -227,6 +264,7 @@ export class Game {
       this.snapshot?.safety.active ?? false,
       driven?.gripLoad ?? 0,
     );
+    this.updateHorns(active, driven);
 
     if (this.snapshot) {
       if (this.role === 'guest') this.playSessionSounds(this.snapshot);
@@ -263,6 +301,21 @@ export class Game {
 
   private localInputOneShot: CarInput = emptyInput();
 
+  /** Every car's horn, heard from the local car: your own at full volume,
+   * rivals fading with distance. */
+  private updateHorns(active: boolean, listener: CarVisual | undefined): void {
+    if (!active || !this.snapshot) { this.sound.horn(0); return; }
+    const here = listener ? this.track.pointAt(listener.s, listener.lateral) : null;
+    let level = active && this.localInput().horn ? 1 : 0;
+    for (const car of this.snapshot.cars) {
+      if (!car.horn || car.id === this.localId) continue;
+      const at = car.deslotted ? car.world : this.track.pointAt(car.s, car.lateral);
+      const distance = here ? Math.hypot(at.x - here.x, at.z - here.z) : Infinity;
+      level = Math.max(level, hornLevel(false, distance));
+    }
+    this.sound.horn(level);
+  }
+
   /** Standard gamepad: RT/LT analog pedals, A or RB lane change (also the box), Y camera. */
   private pollGamepad(active: boolean): void {
     const pads = typeof navigator !== 'undefined' && navigator.getGamepads
@@ -272,6 +325,7 @@ export class Game {
       this.gamepad.throttle = 0;
       this.gamepad.brake = false;
       this.gamepad.lane = false;
+      this.gamepad.horn = false;
       this.gamepad.connected = false;
       this.gamepadPrev.clear();
       return;
@@ -280,14 +334,15 @@ export class Game {
     const value = (i: number) => button(i)?.value ?? 0;
     const pressed = (i: number) => !!button(i)?.pressed;
     this.gamepad = {
-      throttle: clamp(Math.max(value(7), -pad.axes[1] > 0.15 ? -pad.axes[1] : 0), 0, 1),
-      brake: value(6) > 0.15,
-      lane: pressed(0) || pressed(5),
+      throttle: clamp(Math.max(value(PAD.RT), -pad.axes[1] > 0.15 ? -pad.axes[1] : 0), 0, 1),
+      brake: value(PAD.LT) > 0.15,
+      lane: pressed(PAD.A) || pressed(PAD.RB),
+      horn: pressed(PAD.X),
       connected: true,
     };
     if (active) {
-      if (pressed(3) && !this.gamepadPrev.has(3)) this.toggleCamera();
-      if (pressed(9) && !this.gamepadPrev.has(9)) this.openMenu();
+      if (pressed(PAD.Y) && !this.gamepadPrev.has(PAD.Y)) this.toggleCamera();
+      if (pressed(PAD.START) && !this.gamepadPrev.has(PAD.START)) this.openMenu();
     }
     this.gamepadPrev = new Set<number>();
     for (let i = 0; i < pad.buttons.length; i++) if (pressed(i)) this.gamepadPrev.add(i);
@@ -302,13 +357,15 @@ export class Game {
     input.brake = this.rightDown || this.keys.has('s') || this.keys.has('arrowdown') || this.gamepad.brake;
     input.laneChangeHeld = this.ui.laneChangeHeld || this.keys.has(' ')
       || this.keys.has('f') || this.gamepad.lane;
-    this.ui.setDriverFeedback(input.throttle, input.laneChangeHeld, input.brake);
+    input.horn = this.ui.hornHeld || this.keys.has('h') || this.gamepad.horn;
+    this.ui.setDriverFeedback(input.throttle, input.laneChangeHeld, input.brake, input.horn);
     return input;
   }
 
-  private collectInputs(dt: number): Map<number, CarInput> {
+  private collectInputs(dt: number, localActive = true): Map<number, CarInput> {
     const inputs = new Map<number, CarInput>();
-    inputs.set(0, this.localInput());
+    // The host's own car coasts while its driver is in a menu.
+    inputs.set(0, localActive ? this.localInput() : emptyInput());
     for (const [id, input] of this.remoteInputs) inputs.set(id, input);
     if (this.race) {
       for (const [id, driver] of this.aiDrivers) {
@@ -442,8 +499,12 @@ export class Game {
       fuel: local?.fuel ?? 1,
       pitRequest: local?.pitRequest ?? false,
       pitTimer: local?.pitTimer ?? 0,
-      localName: this.playerName,
+      localName: this.profile.name,
       isHost: this.role === 'host',
+      role: this.role,
+      // No car of ours in a running race: we were benched at the grid.
+      spectating: !local && (this.role !== 'guest' || this.carIdAssigned)
+        && snap.session.type === 'race' && snap.session.phase !== 'idle' && snap.cars.length > 0,
       soundEnabled: this.sound.enabled,
       netStatus: this.role === 'host'
         ? `Host · ${this.peerCars.size} rival(s)`
@@ -597,7 +658,7 @@ export class Game {
     this.p2p?.close();
     this.role = role;
     this.peerCars.clear();
-    this.peerNames.clear();
+    this.peerProfiles.clear();
     this.hostName = '';
     this.carIdAssigned = false;
     this.remoteInputs.clear();
@@ -612,24 +673,28 @@ export class Game {
     this.menuOpen = false;
     this.ui.hideMenu();
     this.loadMap(this.map);
-    this.ui.showNetwork(role, [...this.peerNames.values()], P2P.useStun, prefillInvite);
+    this.ui.showNetwork(role, this.peerNameList(), P2P.useStun, prefillInvite);
   }
 
   private onPeerConnected(peerId: number): void {
     if (peerId > 0 && this.p2p) {
       this.p2p.send(peerId, { type: 'map', map: this.map });
-      this.ui.setNetPeers([...this.peerNames.values()]);
+      this.ui.setNetPeers(this.peerNameList());
       this.ui.toast(`Player ${peerId} connected`, 'good');
     } else if (peerId === -1 && this.p2p) {
-      this.p2p.sendToHost({ type: 'hello', name: this.playerName });
+      this.p2p.sendToHost({
+        type: 'hello', name: this.profile.name,
+        colorIndex: this.profile.colorIndex, design: this.profile.design,
+      });
       this.ui.setNetLog('Connected to host — waiting for your car assignment.');
     }
   }
 
   private onPeerDisconnected(peerId: number): void {
     const carId = this.peerCars.get(peerId);
+    const name = this.peerProfiles.get(peerId)?.name ?? `Player ${peerId}`;
     this.peerCars.delete(peerId);
-    this.peerNames.delete(peerId);
+    this.peerProfiles.delete(peerId);
     if (carId !== undefined) {
       this.remoteInputs.delete(carId);
       // Their car stays on the grid but no longer counts as a waiting human,
@@ -637,8 +702,8 @@ export class Game {
       const car = this.race?.getCar(carId);
       if (car) car.robot = true;
     }
-    this.ui.setNetPeers([...this.peerNames.values()]);
-    this.ui.toast(`Player ${peerId} left`, 'warn');
+    this.ui.setNetPeers(this.peerNameList());
+    this.ui.toast(`${name} left`, 'warn');
     this.ui.updateMenuPlayers(this.menuData());
   }
 
@@ -647,13 +712,43 @@ export class Game {
       case 'hello': {
         if (this.role !== 'host' || !this.p2p || this.peerCars.has(peerId)) return;
         const carId = this.nextCarId++;
+        // Older clients send only a name; their paint follows the car number.
+        const profile = sanitizeProfile({
+          name: msg.name,
+          colorIndex: msg.colorIndex ?? carId % CAR_COLORS.length,
+          design: msg.design,
+        });
         this.peerCars.set(peerId, carId);
-        this.peerNames.set(peerId, msg.name);
-        this.race?.addCar(carId, msg.name, carId % CAR_COLORS.length);
-        this.p2p.send(peerId, { type: 'welcome', carId, hostName: this.playerName });
+        this.peerProfiles.set(peerId, profile);
+        // A guest can arrive at any time: between sessions they take the next
+        // grid slot, mid-session they roll out of their pit box.
+        const live = this.race?.session.phase === 'running';
+        this.race?.addCar(carId, profile.name, profile.colorIndex, false, profile.design);
+        // Map first, then the welcome: loading the map resets the guest's
+        // view, and the car id must survive that.
         this.p2p.send(peerId, { type: 'map', map: this.map });
-        this.ui.setNetPeers([...this.peerNames.values()]);
-        this.ui.toast(`${msg.name} joined as car ${carId + 1}`, 'good');
+        this.p2p.send(peerId, { type: 'welcome', carId, hostName: this.profile.name });
+        this.ui.setNetPeers(this.peerNameList());
+        this.ui.toast(
+          live ? `${profile.name} joined mid-session — out of the pit lane` : `${profile.name} joined as car ${carId + 1}`,
+          'good',
+        );
+        this.ui.updateMenuPlayers(this.menuData());
+        break;
+      }
+      case 'profile': {
+        // A guest changed name / paint / body in their menu.
+        const carId = this.peerCars.get(peerId);
+        if (carId === undefined) return;
+        const profile = sanitizeProfile(msg);
+        this.peerProfiles.set(peerId, profile);
+        const car = this.race?.getCar(carId);
+        if (car) {
+          car.name = profile.name;
+          car.colorIndex = profile.colorIndex;
+          car.design = profile.design;
+        }
+        this.ui.setNetPeers(this.peerNameList());
         this.ui.updateMenuPlayers(this.menuData());
         break;
       }
@@ -689,14 +784,7 @@ export class Game {
         input.throttle = msg.throttle;
         input.brake = msg.brake;
         input.laneChangeHeld = msg.laneChangeHeld;
-        break;
-      }
-      case 'lane':
-        break;
-      case 'pit': {
-        const carId = this.peerCars.get(peerId);
-        if (carId === undefined) return;
-        this.remoteInput(carId).pitToggle = true;
+        input.horn = !!msg.horn;
         break;
       }
       case 'ready': {
@@ -707,11 +795,6 @@ export class Game {
         this.closeOverlayForLaunch();
         break;
       }
-      case 'chat':
-        this.ui.toast(msg.text);
-        break;
-      case 'command':
-        break;
     }
   }
 
@@ -723,7 +806,7 @@ export class Game {
     this.carIdAssigned = false;
     this.testMap = null;
     this.peerCars.clear();
-    this.peerNames.clear();
+    this.peerProfiles.clear();
     this.hostName = '';
     this.remoteInputs.clear();
     this.loadMap(this.map);
@@ -732,6 +815,24 @@ export class Game {
   }
 
   // ---------- UI actions ----------
+
+  /** Change and persist the racer profile, and put it on the car at once:
+   * the host/solo car directly, a guest's car via the host. */
+  private updateProfile(change: Partial<PlayerProfile>): void {
+    this.profile = sanitizeProfile({ ...this.profile, ...change });
+    saveProfile(this.profile);
+    if (this.role === 'guest') {
+      this.p2p?.sendToHost({ type: 'profile', ...this.profile });
+    } else {
+      const car = this.race?.getCar(this.localId);
+      if (car) {
+        car.name = this.profile.name;
+        car.colorIndex = this.profile.colorIndex;
+        car.design = this.profile.design;
+      }
+    }
+    this.refreshMenu();
+  }
 
   private openMenu(): void {
     this.menuOpen = true;
@@ -885,13 +986,27 @@ export class Game {
         this.leaveNetwork();
         return;
       case 'set-name':
-        this.playerName = String(payload || 'Player').slice(0, 18);
-        localStorage.setItem('slotcar.name', this.playerName);
-        if (this.race) {
-          const car = this.race.getCar(0);
-          if (car) car.name = this.playerName;
-        }
-        this.refreshMenu();
+        this.updateProfile({ name: cleanName(payload) });
+        return;
+      case 'set-color':
+        this.updateProfile({ colorIndex: Number(payload) });
+        return;
+      case 'set-design':
+        this.updateProfile({ design: Number(payload) });
+        return;
+      case 'resume':
+        // A guest closes the menu and drives on; the host runs the sessions.
+        this.menuOpen = false;
+        this.ui.hideMenu();
+        return;
+      case 'invite':
+      case 'host-panel':
+        // The host's room panel: invite more drivers at any time — the race
+        // keeps running behind it, and a late joiner starts from the pits.
+        if (this.role !== 'host') return;
+        this.menuOpen = false;
+        this.ui.hideMenu();
+        this.ui.showNetwork('host', this.peerNameList(), P2P.useStun);
         return;
       case 'select-map': {
         const id = String(payload);
@@ -977,9 +1092,6 @@ export class Game {
         const code = await this.p2p?.answerInvite(String(payload)) ?? '';
         return code ? codeToLink(code) : '';
       }
-      case 'chat':
-        this.p2p?.send(null, { type: 'chat', text: String(payload) });
-        return;
       default:
         console.warn('Unknown UI action', action);
     }

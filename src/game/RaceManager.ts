@@ -71,6 +71,9 @@ export class RaceManager {
   /** Car ids in the order they are currently staged on the grid, pole first.
    * Recorded by resetCarsToGrid so a false-start demotion can reorder it. */
   private stagedOrder: number[] = [];
+  /** Human drivers who did not ready up before the grid timer ran out: they
+   * sit this race out (no car on track) and return for the next session. */
+  private benched: CarState[] = [];
   /** Per-AI launch delay after lights out, so robots react like humans. */
   private robotLaunch = new Map<number, number>();
   /** Simulation time when the last human left the race (finished or
@@ -118,20 +121,63 @@ export class RaceManager {
     }
   }
 
-  addCar(id: number, name: string, colorIndex: number, robot = false): CarState {
-    const s = this.track.wrapS(this.track.length - 22 - this.cars.length * 7);
-    const car = createCar(id, name, colorIndex, this.track, s, id % this.track.map.laneCount, robot);
+  addCar(
+    id: number, name: string, colorIndex: number, robot = false, design?: number,
+  ): CarState {
+    // A driver joining a session that is already under way (a guest who
+    // opened the invite mid-race) must not be dropped onto the grid in the
+    // middle of traffic: they start from their box and merge out of the pit
+    // lane like after a stop. Between sessions the grid slot is fine.
+    const live = this.session.phase === 'running';
+    // Otherwise take the next free grid box (same spacing as the start
+    // grid), so a guest joining while the field is staged lines up behind it.
+    const slot = this.cars.length;
+    const s = live
+      ? this.track.pitBoxS
+      : this.track.wrapS(this.track.length - 7 - slot * 7.5);
+    const lane = live ? this.track.pitLane : slot % this.track.map.laneCount;
+    const car = createCar(id, name, colorIndex, this.track, s, lane, robot, design);
+    if (live) {
+      // Fresh car, nothing to service: it rolls straight out of the box. Its
+      // first start-line crossing opens lap 1, like a grid start, so a late
+      // joiner is simply classified laps behind.
+      car.serviced = true;
+      if (this.session.type === 'race') this.emit(`${name} joins the race from the pit lane`, 'info');
+      else this.emit(`${name} joins the session from the pit lane`, 'info');
+    }
     this.cars.push(car);
     if (!this.grid.includes(id)) this.grid.push(id);
     return car;
+  }
+
+  /** Take a car out of the session altogether (a guest who left). */
+  removeCar(id: number): void {
+    const index = this.cars.findIndex((c) => c.id === id);
+    if (index >= 0) this.cars.splice(index, 1);
+    this.benched = this.benched.filter((c) => c.id !== id);
+    this.readyCarIds = this.readyCarIds.filter((c) => c !== id);
+    this.grid = this.grid.filter((c) => c !== id);
+  }
+
+  /** Drivers sitting out the current session (missed the READY call). */
+  get benchedCarIds(): number[] {
+    return this.benched.map((c) => c.id);
   }
 
   getCar(id: number): CarState | undefined {
     return this.cars.find((c) => c.id === id);
   }
 
-  startSession(type: SessionType): void {
+  startSession(type: SessionType, sitOut: number[] = []): void {
     const cfg = SESSION_CONFIG[type];
+    // Everyone who sat out the previous session is back for this one, unless
+    // they are being benched again right now.
+    for (const car of this.benched) if (!this.getCar(car.id)) this.cars.push(car);
+    this.benched = [];
+    for (const id of sitOut) {
+      const index = this.cars.findIndex((c) => c.id === id);
+      if (index >= 0) this.benched.push(...this.cars.splice(index, 1));
+    }
     // A race start is the full F1 procedure: five red lights at one-second
     // intervals, then lights out after a random hold. Practice and qualifying
     // keep the short plain countdown.
@@ -161,7 +207,10 @@ export class RaceManager {
     // The race grid comes from qualifying; everyone else (late joiners, cars
     // missing from a stale grid) still gets a slot at the back.
     const order = type === 'race' && this.grid.length
-      ? [...this.grid, ...this.cars.filter((c) => !this.grid.includes(c.id)).map((c) => c.id)]
+      ? [
+        ...this.grid.filter((id) => this.getCar(id)),
+        ...this.cars.filter((c) => !this.grid.includes(c.id)).map((c) => c.id),
+      ]
       : this.cars.map((c) => c.id);
     this.resetCarsToGrid(order);
 
@@ -292,6 +341,28 @@ export class RaceManager {
       this.weekendStage = 'race';
       this.emit('All drivers ready — forming the grid for the RACE', 'good');
       this.startSession('race');
+    }
+  }
+
+  /** The grid timer ran out. Only drivers who pressed READY take the start:
+   * anyone who did not is benched for this race (their car leaves the grid)
+   * and is back for the next session. If nobody at all is ready, the timer
+   * simply starts again — a race with no willing driver never starts. */
+  private gridTimeUp(): void {
+    const humans = this.cars.filter((c) => !c.robot);
+    const ready = humans.filter((c) => this.readyCarIds.includes(c.id));
+    if (humans.length > 0 && ready.length === 0) {
+      this.gridAutoAt = this.time + GRID_AUTO_DELAY;
+      this.emit('Nobody is ready — the grid waits for a driver to press READY', 'warn');
+      return;
+    }
+    const sitOut = humans.filter((c) => !this.readyCarIds.includes(c.id));
+    this.readyCarIds = [];
+    this.weekendStage = 'race';
+    this.emit('Grid time is up — lights on!', 'info');
+    this.startSession('race', sitOut.map((c) => c.id));
+    for (const car of sitOut) {
+      this.emit(`${car.name} did not ready up — sitting this race out`, 'warn');
     }
   }
 
@@ -465,6 +536,8 @@ export class RaceManager {
     for (const car of this.cars) {
       const wasDeslotted = car.deslotted;
       let input = inputs.get(car.id) ?? emptyInput();
+      // The horn is cosmetic and works at any time — even on a dead throttle.
+      car.horn = !!input.horn;
       // Robots wait for lights out like every professional; so does a driver
       // who has already been demoted for jumping the start — the throttle is
       // dead until the lights go out, so flooring it again changes nothing.
@@ -514,8 +587,7 @@ export class RaceManager {
     // The grid stage starts the race by itself after its grace period, so one
     // absent driver can never stall the weekend.
     if (this.weekendActive && this.weekendStage === 'grid' && this.time >= this.gridAutoAt) {
-      this.emit('Grid time is up — lights on!', 'info');
-      this.advanceWeekend();
+      this.gridTimeUp();
     }
 
     if (running) {
@@ -666,6 +738,8 @@ export class RaceManager {
       id: car.id,
       name: car.name,
       colorIndex: car.colorIndex,
+      design: car.design,
+      horn: car.horn,
       s: car.s,
       lateral: car.lateral,
       speed: car.speed,
