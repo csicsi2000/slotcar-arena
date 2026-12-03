@@ -7,6 +7,8 @@ import { MapEditor } from './MapEditor';
 import { CONTROLS } from './controls';
 import { RACE_LENGTH_OPTIONS, type CarSetup } from '../core/types';
 import { PlayerTwoHud, ReplayBar, type ModalApi } from './Panels';
+import { PitQteDial } from './PitQteDial';
+import { bindStatsTabs, resultTabs, statsTabsHtml } from './ResultsStats';
 
 /** Who this browser is in the session: alone, running the room, or a guest in it. */
 export type NetRole = 'solo' | 'host' | 'guest';
@@ -65,6 +67,10 @@ export interface HUDData {
   fuel: number;
   pitRequest: boolean;
   pitTimer: number;
+  /** Which box line the car is on (1 or 2), 0 outside the box lane. */
+  pitLine: number;
+  /** In the box lane before the branch onto the second box line. */
+  pitLineHint: boolean;
   localName: string;
   isHost: boolean;
   role: NetRole;
@@ -160,6 +166,8 @@ export class UI {
   private netLog = '';
   private netPeers = 0;
   throttleValue = 0;
+  /** 'press' = full power while touched; 'slide' = analog by height. */
+  private throttleMode: 'press' | 'slide' = 'press';
   laneChangeHeld = false;
   hornHeld = false;
   private throttleTrack: HTMLElement | null = null;
@@ -173,6 +181,8 @@ export class UI {
   private rotationLocked = false;
   readonly replayBar: ReplayBar;
   readonly p2Hud: PlayerTwoHud;
+  /** Pit-crew quick-time dials, one per local driver. */
+  readonly pitQteDials: PitQteDial[];
 
   constructor(root: HTMLElement, emit: (action: string, payload?: any) => any) {
     this.root = root;
@@ -334,6 +344,7 @@ export class UI {
     root.append(this.hud, this.toastHost, this.modalHost, rotate);
     this.replayBar = new ReplayBar(root, emit);
     this.p2Hud = new PlayerTwoHud(root);
+    this.pitQteDials = [new PitQteDial(this.hud), new PitQteDial(root, 'p2')];
     this.bindDriverControls();
     this.setupMobileMode();
     this.setupOrientation();
@@ -379,7 +390,8 @@ export class UI {
 
     const setFromPointer = (clientY: number) => {
       const rect = track.getBoundingClientRect();
-      this.throttleValue = Math.max(0, Math.min(1, (rect.bottom - clientY) / rect.height));
+      this.throttleValue = this.throttleMode === 'press'
+        ? 1 : Math.max(0, Math.min(1, (rect.bottom - clientY) / rect.height));
       this.paintThrottle();
     };
     track.addEventListener('pointerdown', (e) => {
@@ -461,7 +473,8 @@ export class UI {
     if (!pedal) return;
     const setPedal = (clientY: number) => {
       const rect = pedal.getBoundingClientRect();
-      this.throttleValue = Math.max(0, Math.min(1, (rect.bottom - clientY) / rect.height));
+      this.throttleValue = this.throttleMode === 'press'
+        ? 1 : Math.max(0, Math.min(1, (rect.bottom - clientY) / rect.height));
       this.paintThrottle();
     };
     pedal.addEventListener('pointerdown', (e) => {
@@ -486,6 +499,15 @@ export class UI {
     pedal.addEventListener('pointerup', pedalRelease);
     pedal.addEventListener('pointercancel', pedalRelease);
     pedal.addEventListener('lostpointercapture', pedalRelease);
+  }
+
+  /** Switch the on-screen throttle between press (on/off) and slide (analog). */
+  setThrottleMode(mode: 'press' | 'slide'): void {
+    this.throttleMode = mode;
+    const pedal = this.hud.querySelector<HTMLElement>('#mobile-pedal');
+    pedal?.setAttribute('aria-label', mode === 'press' ? 'Throttle — hold for full power' : 'Throttle — press and slide up');
+    const caption = this.hud.querySelector<HTMLElement>('.throttle-caption');
+    if (caption) caption.textContent = mode === 'press' ? 'THROTTLE · hold / RT' : 'THROTTLE · drag / RT';
   }
 
   /** Drop any half-finished pointer gesture (e.g. when a menu hides the HUD). */
@@ -826,7 +848,7 @@ export class UI {
     $('hud-lap').textContent = `${currentLap} / ${data.totalLaps || '—'}`;
     $('hud-best').textContent = formatTime(data.bestLap);
     $('hud-pos').textContent = `P${data.position} / ${data.carCount}`;
-    $('hud-lane').textContent = data.inPit ? 'PIT' : String(data.lane + 1);
+    $('hud-lane').textContent = data.inPit ? (data.pitLine === 2 ? 'PIT 2' : 'PIT') : String(data.lane + 1);
     const tyreHealth = Math.round(Math.max(0, 1 - data.wear) * 100);
     const tyreColor = tyreHealth < 35 ? 'var(--red)' : tyreHealth < 65 ? 'var(--amber)' : 'var(--green)';
     const tyresEl = $('hud-tyres');
@@ -873,7 +895,8 @@ export class UI {
 
     const pit = $('hud-pit');
     pit.textContent = data.pitTimer > 0
-      ? `PIT STOP — ${data.pitTimer.toFixed(1)}s`
+      ? `PIT STOP — ${data.pitTimer.toFixed(1)}s · stop the dial in the green`
+      : data.pitLineHint ? 'BOX LANE — press lane change for box line 2'
       : data.pitRequest ? 'BOX THIS LAP — hold lane change at the pit line'
         : data.inPit ? 'BOX LANE — speed limited'
           : needsPit ? 'BOX, BOX — hold lane change at the pit line' : '';
@@ -932,6 +955,41 @@ export class UI {
       </div>`).join('');
 
     this.syncToasts(data.events);
+    this.stackCenterBanners();
+  }
+
+  private lastStack = 0;
+  /**
+   * The centre column (session clock, start lights, jump verdict, READY
+   * gate, safety car, pit call) has fixed CSS heights, but the clock grows
+   * with weekend chips or a time-trial delta, and several banners can be up
+   * at once. Push each visible one below the one above it so they never
+   * cover each other — on a phone there is no slack between them.
+   */
+  private stackCenterBanners(): void {
+    const now = performance.now();
+    if (now - this.lastStack < 150) return;
+    this.lastStack = now;
+    const ids = ['hud-start-lights', 'hud-jump-alert', 'hud-ready', 'hud-safety-banner', 'hud-pit-alert'];
+    const session = this.hud.querySelector<HTMLElement>('.session-bar');
+    if (!session) return;
+    const origin = this.hud.getBoundingClientRect().top;
+    let floor = session.getBoundingClientRect().bottom - origin;
+    for (const id of ids) {
+      const el = this.hud.querySelector<HTMLElement>(`#${id}`);
+      if (!el) continue;
+      el.style.top = '';
+      if (el.style.display === 'none') continue;
+      const rect = el.getBoundingClientRect();
+      const top = rect.top - origin;
+      const gap = 6;
+      if (top < floor + gap) {
+        el.style.top = `${Math.round(parseFloat(getComputedStyle(el).top) + floor + gap - top)}px`;
+        floor += gap + rect.height;
+      } else {
+        floor = top + rect.height;
+      }
+    }
   }
 
   /** Weekend progress chips: the live stage glows, finished stages tick off. */
@@ -1041,23 +1099,11 @@ export class UI {
     weekend?: WeekendReadyInfo,
     extra: ResultsExtra = {},
   ): void {
-    const body = rows.map((r) => `
-      <tr class="${r.carId === localId ? 'me' : ''}">
-        <td>P${r.position}</td>
-        <td><span class="dot" style="display:inline-block;width:9px;height:9px;border-radius:3px;background:${hex(CAR_COLORS[r.colorIndex % CAR_COLORS.length])};margin-right:7px"></span>${esc(r.name)}</td>
-        <td>${r.laps}</td>
-        <td>${formatTime(r.bestLap)}</td>
-        <td>${formatTime(r.totalTime)}</td>
-        <td>${r.penaltyTime > 0 ? `+${r.penaltyTime.toFixed(0)}s` : '—'}</td>
-      </tr>`).join('');
     const next = type === 'practice' ? 'qualifying' : type === 'qualifying' ? 'race' : null;
     const title = weekend ? 'Qualifying — the starting grid' : `${type} results`;
     const modal = this.openModal(`
       <div class="modal-head"><h2>${esc(title)}</h2><button class="btn ghost small" data-modal="close">Close</button></div>
-      <table class="results-table">
-        <thead><tr><th>Pos</th><th>Driver</th><th>Laps</th><th>Best lap</th><th>Total</th><th>Penalty</th></tr></thead>
-        <tbody>${body}</tbody>
-      </table>
+      ${statsTabsHtml(resultTabs(rows, type, localId))}
       ${extra.html ?? ''}
       <div class="modal-actions">
         ${weekend ? this.weekendActions(weekend)
@@ -1080,6 +1126,7 @@ export class UI {
     modal.querySelectorAll<HTMLButtonElement>('[data-extra]').forEach((btn) => {
       btn.onclick = () => this.emit(btn.dataset.extra!);
     });
+    bindStatsTabs(modal);
   }
 
   showLapTimes(cars: import('../core/types').CarVisual[], localId: number): void {
@@ -1103,11 +1150,11 @@ export class UI {
     // On a touch screen the on-screen controls are what the player has, so
     // they lead the table instead of trailing the keyboard bindings.
     const touchFirst = document.documentElement.classList.contains('mobile-ui');
-    const touchRow = '<tr><td>Touch screens</td><td>Slide up the THROTTLE pedal; hold LANE CHANGE (also the box) and HORN; VIEW and ZOOM buttons</td><td>Two fingers pan, pinch zooms</td></tr>';
+    const touchRow = '<tr><td>Touch screens</td><td>Hold the THROTTLE pedal for full power (or slide it for analog power — Settings); hold LANE CHANGE (also the box) and HORN; VIEW and ZOOM buttons</td><td>Two fingers pan, pinch zooms</td></tr>';
     const modal = this.openModal(`
       <div class="modal-head"><h2>Controls</h2><button class="btn ghost small" data-modal="close">Close</button></div>
       ${keysNote ? `<p class="hint"><b>Your keys:</b> ${esc(keysNote)} — change them under Settings.</p>` : ''}
-      <p class="hint">Throttle is analog: the further you drag the lever or pull the right trigger, the faster the car accelerates. Like a real slot car you mostly slow down by lifting off; the brake is optional.</p>
+      <p class="hint">The on-screen throttle gives full power while held; switch it to Slide under Settings for analog control by finger height. The gamepad trigger is always analog. Like a real slot car you mostly slow down by lifting off; the brake is optional.</p>
       <table class="controls-table">
         <thead><tr><th>Action</th><th>Keyboard / mouse</th><th>Controller</th></tr></thead>
         <tbody>
@@ -1116,7 +1163,7 @@ export class UI {
           ${touchFirst ? '' : touchRow}
         </tbody>
       </table>
-      <p class="hint">Hold the lane-change button: the car switches at the next lane-change point, where a slot branch line crosses between the lanes — a single branch switches one way, a crossed pair switches both ways. The box lane is just another lane: hold the same button at the painted pit-entry line and the branch takes you into the box — from any lane, even beside another car. It merges back automatically at the end. Cars in the same lane cannot pass each other.</p>
+      <p class="hint">Hold the lane-change button: the car switches at the next lane-change point, where a slot branch line crosses between the lanes — a single branch switches one way, a crossed pair switches both ways. The box lane is just another lane: hold the same button at the painted pit-entry line and the branch takes you into the box — from any lane, even beside another car. It merges back automatically at the end. Press lane change again before the branch just after the box entry to take the second box line. While stopped in the box, stop the pit-crew dial's pointer in the green (lane change or tap) to shorten the stop. Cars in the same lane cannot pass each other.</p>
       <p class="hint">Watch the FUEL and TYRES cards (bottom right; top left on a phone) — when either runs low a large BOX, BOX! warning appears in the middle of the screen. If you come off, the marshal puts you back on after a moment — just wait. On a phone or tablet keep the device in landscape. In the cockpit view the camera is fixed inside your driver's helmet: the car stays still in the picture and the world moves around it.</p>
       <div class="modal-actions"><button class="btn primary" data-modal="close">Got it</button></div>
       <div class="hint" style="margin-top:10px">${gamepadConnected ? '🎮 Controller detected.' : 'No controller detected — connect a gamepad and press a button to enable it.'}</div>`);

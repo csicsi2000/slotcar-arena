@@ -34,6 +34,8 @@ export type NetMessage =
   | {
     type: 'input'; seq: number; throttle: number; brake: boolean; laneChangeHeld: boolean;
     horn?: boolean;
+    /** Latest pit-crew quick-time grade: [sequence number, grade]. */
+    qte?: [number, number];
   }
   | { type: 'ready'; ready: boolean }
   | { type: 'state'; snapshot: RaceSnapshot };

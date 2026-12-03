@@ -3,6 +3,7 @@ import {
 } from '../core/types';
 import { gripAvailable, gripDemand, PHYSICS } from '../physics/CarPhysics';
 import type { TrackModel } from '../track/TrackModel';
+import { PIT_QTE_ROUNDS } from './PitQte';
 
 /** How each difficulty drives. Every number is measured against the real
  * physics, so a change in CarPhysics moves all three levels together. */
@@ -23,22 +24,27 @@ export interface AIProfile {
   aggression: number;
   /** Lights-out reaction window, in seconds. */
   launch: [number, number];
-  /** Spread of per-driver talent around the profile (± fraction of pace). */
+  /** Spread of per-driver talent around the profile (fraction of pace).
+   * Mostly downward: a gifted driver gains only a little over the profile,
+   * since Hard already plans corners near the deslot edge. */
   talentSpread: number;
+  /** How far a driver's form wanders below its best over a race (fraction
+   * of pace), so the same two cars trade speed lap by lap. */
+  formSwing: number;
 }
 
 export const AI_PROFILES: Record<Difficulty, AIProfile> = {
   easy: {
     gripUse: 0.78, topSpeed: 0.82, reaction: 0.34, brakes: false,
-    mistakeRate: 0.05, aggression: 0.15, launch: [0.35, 0.85], talentSpread: 0.04,
+    mistakeRate: 0.05, aggression: 0.15, launch: [0.35, 0.85], talentSpread: 0.08, formSwing: 0.06,
   },
   medium: {
     gripUse: 0.98, topSpeed: 0.93, reaction: 0.2, brakes: true,
-    mistakeRate: 0.018, aggression: 0.5, launch: [0.2, 0.5], talentSpread: 0.03,
+    mistakeRate: 0.018, aggression: 0.5, launch: [0.2, 0.5], talentSpread: 0.07, formSwing: 0.05,
   },
   hard: {
     gripUse: 1.32, topSpeed: 1, reaction: 0.08, brakes: true,
-    mistakeRate: 0.003, aggression: 0.9, launch: [0.12, 0.26], talentSpread: 0.012,
+    mistakeRate: 0.003, aggression: 0.9, launch: [0.12, 0.26], talentSpread: 0.06, formSwing: 0.035,
   },
 };
 
@@ -91,8 +97,17 @@ export class AIDriver {
   readonly carId: number;
   readonly difficulty: Difficulty;
   readonly profile: AIProfile;
-  /** This driver's personal pace around the profile (≈1). */
+  /** This driver's personal cornering pace around the profile (≈1). */
   private talent: number;
+  /** Straight-line pace (≤1): some drivers are quick in corners, others on
+   * the straights, so a pass is always on somewhere. */
+  private straightPace: number;
+  /** Multiplies the profile's reaction time. */
+  private reactionScale: number;
+  /** Current form (≤1) and where it is drifting to. */
+  private form = 1;
+  private formTarget = 1;
+  private formTimer = 0;
   private mistakeTimer = 0;
   private mistakeKind: 'lift' | 'overcook' = 'lift';
   /** A wanted lane change: the target lane and why. */
@@ -103,12 +118,32 @@ export class AIDriver {
   /** Seconds left on the current horn blast, and until the next is allowed. */
   private hornTimer = 0;
   private hornCooldown = 3 + Math.random() * 4;
+  /** Pit-crew quick-time events: seconds to the next hit, hits this stop. */
+  private qteTimer = 0.7;
+  private qteRounds = 0;
 
   constructor(carId: number, difficulty: Difficulty) {
     this.carId = carId;
     this.difficulty = difficulty;
     this.profile = AI_PROFILES[difficulty];
-    this.talent = 1 + (Math.random() * 2 - 1) * this.profile.talentSpread;
+    const spread = this.profile.talentSpread;
+    this.talent = 1 + spread * (Math.random() * 1.3 - 1);
+    this.straightPace = 1 - Math.random() * spread * 0.7;
+    this.reactionScale = 0.9 + Math.random() * 0.6;
+    this.form = 1 - Math.random() * this.profile.formSwing;
+    this.formTarget = this.form;
+  }
+
+  /** Form drifts slowly between a driver's best and a bad spell. */
+  private updateForm(dt: number): void {
+    this.formTimer -= dt;
+    if (this.formTimer <= 0) {
+      this.formTimer = 4 + Math.random() * 8;
+      // Skewed toward good form; now and then a real slump.
+      const r = Math.random();
+      this.formTarget = 1 - r * r * this.profile.formSwing;
+    }
+    this.form += (this.formTarget - this.form) * Math.min(1, dt * 0.4);
   }
 
   /** Lights-out reaction delay for this driver, in seconds. */
@@ -135,6 +170,7 @@ export class AIDriver {
     this.hornTimer -= dt;
     this.hornCooldown -= dt;
     this.thinkTimer -= dt;
+    this.updateForm(dt);
 
     if (this.mistakeTimer <= 0 && Math.random() < p.mistakeRate * dt) {
       // Most errors are a lift; now and then a driver dives in too hot.
@@ -193,6 +229,23 @@ export class AIDriver {
     input.laneChangeHeld = this.holdLaneChange(car, track);
     input.horn = this.hornTimer > 0;
 
+    // ---- In the box: the shorter queue, then the crew's quick-time hits ----
+    if (car.lane === track.pitLane && car.laneT <= 0 && !car.serviced && car.pitTimer <= 0
+        && track.forwardDistance(car.s, track.pitSwitchS) < 12) {
+      input.laneChangeHeld = this.firstBoxLineBusy(car, track, cars);
+    }
+    if (car.pitTimer > 0) {
+      this.qteTimer -= dt;
+      if (this.qteTimer <= 0 && this.qteRounds < PIT_QTE_ROUNDS) {
+        this.qteTimer = 0.55 + Math.random() * 0.5;
+        this.qteRounds++;
+        input.pitQte = this.rollQte();
+      }
+    } else {
+      this.qteRounds = 0;
+      this.qteTimer = 0.6 + Math.random() * 0.4;
+    }
+
     // ---- Pit strategy ----
     const needsService = this.needsService(car, track, session);
     const toEntry = track.forwardDistance(car.s, track.pitEntryS);
@@ -205,9 +258,31 @@ export class AIDriver {
     return input;
   }
 
+  /** True when more cars wait for the first box than for the second. */
+  private firstBoxLineBusy(car: CarState, track: TrackModel, cars: CarState[]): boolean {
+    let first = 0;
+    let second = 0;
+    for (const other of cars) {
+      if (other.id === car.id || other.deslotted || other.serviced || !other.inPit) continue;
+      const ahead = track.forwardDistance(car.s, other.s);
+      if (ahead > track.forwardDistance(car.s, track.pitBoxS) + 3) continue;
+      if (other.lane === track.pitLane2 || other.targetLane === track.pitLane2) second++;
+      else first++;
+    }
+    return first > 0 && first > second;
+  }
+
+  /** The result of one pit-crew quick-time hit (see CarInput.pitQte). */
+  private rollQte(): number {
+    const [perfect, good] = this.difficulty === 'hard' ? [0.45, 0.45]
+      : this.difficulty === 'medium' ? [0.25, 0.5] : [0.1, 0.45];
+    const r = Math.random();
+    return r < perfect ? 3 : r < perfect + good ? 2 : 1;
+  }
+
   /** Grip (g) this driver plans with right now. */
   private planGrip(car: CarState): number {
-    let use = this.profile.gripUse * this.talent;
+    let use = this.profile.gripUse * this.talent * this.form;
     if (this.mistakeTimer > 0 && this.mistakeKind === 'overcook') use *= 1.45;
     return gripAvailable(car) * use;
   }
@@ -221,10 +296,11 @@ export class AIDriver {
   plannedSpeed(car: CarState, track: TrackModel): number {
     const p = this.profile;
     const grip = this.planGrip(car);
-    let target = PHYSICS.maxSpeed * setupFactors(car.setup).topSpeed * p.topSpeed * Math.min(1, this.talent);
+    let target = PHYSICS.maxSpeed * setupFactors(car.setup).topSpeed * p.topSpeed
+      * this.straightPace * (1 - (1 - this.form) * 0.5);
     if (car.inPit) return Math.min(target, PHYSICS.pitSpeed);
     const decel = (liftDecel(car.speed) + (p.brakes ? PHYSICS.brakeForce * 0.85 : 0)) * 0.85;
-    const reactDist = car.speed * p.reaction;
+    const reactDist = car.speed * p.reaction * this.reactionScale;
     const range = Math.min(PLAN_MAX, reactDist + (car.speed * car.speed) / (2 * decel) + 12);
     // A lane change under way, or wanted at a marker in range, loads the
     // tyres sideways too: plan the corner at the branch with that extra.

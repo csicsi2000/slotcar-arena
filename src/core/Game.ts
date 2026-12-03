@@ -19,6 +19,7 @@ import {
   championshipTableHtml, showChampionship, showSettings, showTimeTrial, showTutorial,
 } from '../ui/Panels';
 import { AIDriver } from '../game/AIDriver';
+import { PitQte, QTE_NONE } from '../game/PitQte';
 import { hornLevel, SoundManager } from '../audio/SoundManager';
 import { cleanName, loadProfile, sanitizeProfile, saveProfile, type PlayerProfile } from './Profile';
 import { InputController } from './Input';
@@ -110,6 +111,17 @@ export class Game {
   /** Guest: reconnecting after the host link dropped. */
   private reconnecting = false;
   private remoteInputs = new Map<number, CarInput>();
+  /** Pit-crew quick-time events of the local drivers (player 1, player 2). */
+  private pitQtes = [new PitQte(), new PitQte()];
+  private qteLaneWasHeld = [false, false];
+  /** Host/solo: a local grade waiting for the next simulation step. */
+  private pendingQte = [QTE_NONE, QTE_NONE];
+  /** Guest: the latest grade, resent with every input until the host has
+   * surely seen it; the host dedupes by sequence number. */
+  private qteSeq = Math.floor(Math.random() * 1e9);
+  private qteGrade = QTE_NONE;
+  /** Host: last quick-time sequence number applied per remote car. */
+  private qteSeen = new Map<number, number>();
   private aiDrivers = new Map<number, AIDriver>();
   private aiCount = 2;
   private safetyCarEnabled = localStorage.getItem('slotcar.safetycar') === 'on';
@@ -182,6 +194,7 @@ export class Game {
   private applySettings(): void {
     this.sound.setLevels(this.settings.sound);
     this.renderer.setQuality(this.settings.graphics);
+    this.ui.setThrottleMode(this.settings.throttleMode);
     this.applyRaceLength();
   }
 
@@ -342,10 +355,15 @@ export class Game {
     // pauses behind an overlay; in a room the local driver just lets go.
     const simulate = active || (this.role === 'host' && !this.ui.editorOpen);
 
+    this.updatePitQtes(dt, active);
+
     if (simulate && this.role !== 'guest' && this.race) {
       const inputs = this.collectInputs(dt, active);
       this.race.update(dt, inputs);
-      for (const input of inputs.values()) input.pitToggle = false;
+      for (const input of inputs.values()) {
+        input.pitToggle = false;
+        input.pitQte = QTE_NONE;
+      }
       this.snapshot = this.race.snapshot();
       if (this.p2p) {
         for (const car of this.snapshot.cars) {
@@ -373,6 +391,7 @@ export class Game {
       this.p2p.sendToHost({
         type: 'input', seq: ++this.seq, throttle: input.throttle,
         brake: input.brake, laneChangeHeld: input.laneChangeHeld, horn: input.horn,
+        ...(this.qteGrade !== QTE_NONE ? { qte: [this.qteSeq, this.qteGrade] as [number, number] } : {}),
       });
       this.lastInputSend = now;
     }
@@ -460,6 +479,39 @@ export class Game {
     this.sound.horn(level);
   }
 
+  /**
+   * Pit-crew dials of the local drivers: shown while their car stands in
+   * its box, stopped with a fresh lane-change press or a tap on the dial.
+   * The grade goes to the simulation (host) or to the host (guest).
+   */
+  private updatePitQtes(dt: number, active: boolean): void {
+    const ids = this.localIds();
+    for (let i = 0; i < 2; i++) {
+      const dial = this.ui.pitQteDials[i];
+      const car = i < ids.length && !this.spectator && this.snapshot
+        ? this.snapshot.cars.find((c) => c.id === ids[i])
+        : undefined;
+      const inBox = active && !!car && car.pitTimer > 0 && !car.deslotted && !this.replay;
+      const held = active && this.input.input(i).laneChangeHeld;
+      // Key taps are latched by the input layer; held edges cover the
+      // gamepad and the on-screen lane button.
+      const tapped = this.input.takeLanePress(i);
+      const press = (held && !this.qteLaneWasHeld[i]) || tapped || dial.takeTap();
+      this.qteLaneWasHeld[i] = held;
+      const grade = this.pitQtes[i].update(dt, inBox, inBox && press);
+      if (grade !== QTE_NONE) {
+        if (this.role === 'guest') {
+          this.qteSeq++;
+          this.qteGrade = grade;
+        } else {
+          this.pendingQte[i] = grade;
+        }
+        this.sound.play(grade >= 2 ? 'lane' : 'crash');
+      }
+      dial.update(inBox ? this.pitQtes[i].view() : null, car?.pitTimer ?? 0);
+    }
+  }
+
   /** Player 1's controls, also mirrored on the on-screen driver widgets. */
   private localInput(): CarInput {
     const input = this.input.input(0);
@@ -472,6 +524,12 @@ export class Game {
     // The host's own car coasts while its driver is in a menu.
     inputs.set(0, localActive ? this.localInput() : emptyInput());
     if (this.localIds().includes(P2_ID)) inputs.set(P2_ID, localActive ? this.input.input(1) : emptyInput());
+    // Local pit-crew grades ride on the input of the step that follows.
+    this.localIds().forEach((id, i) => {
+      const input = inputs.get(id);
+      if (input && this.pendingQte[i] !== QTE_NONE) input.pitQte = this.pendingQte[i];
+      this.pendingQte[i] = QTE_NONE;
+    });
     for (const [id, input] of this.remoteInputs) inputs.set(id, input);
     if (this.race) {
       for (const [id, driver] of this.aiDrivers) {
@@ -654,6 +712,11 @@ export class Game {
       fuel: local?.fuel ?? 1,
       pitRequest: local?.pitRequest ?? false,
       pitTimer: local?.pitTimer ?? 0,
+      pitLine: local && local.inPit ? (local.lane === this.track.pitLane2 ? 2 : 1) : 0,
+      pitLineHint: !!local && local.lane === this.track.pitLane && local.pitTimer <= 0
+        && this.track.inPitZone(local.s)
+        && this.track.forwardDistance(local.s, this.track.pitSwitchS)
+          < this.track.forwardDistance(this.track.pitEntryS, this.track.pitSwitchS),
       localName: this.profile.name,
       isHost: this.role === 'host',
       role: this.role,
@@ -1008,6 +1071,10 @@ export class Game {
         input.brake = msg.brake;
         input.laneChangeHeld = msg.laneChangeHeld;
         input.horn = !!msg.horn;
+        if (Array.isArray(msg.qte) && msg.qte[0] !== this.qteSeen.get(carId)) {
+          this.qteSeen.set(carId, msg.qte[0]);
+          input.pitQte = Math.max(0, Math.min(3, Math.round(Number(msg.qte[1]) || 0)));
+        }
         break;
       }
       case 'ready': {

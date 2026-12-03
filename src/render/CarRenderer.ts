@@ -732,6 +732,10 @@ export class CarRenderer {
         this.cars.set(visual.id, obj);
         this.group.add(obj.group);
       }
+      // A finished car has been lifted off the track: it is not drawn, so it
+      // can never hide the drivers who are still racing.
+      obj.group.visible = !visual.parked;
+      if (visual.parked) continue;
       const sample = visual.deslotted ? null : track.sampleAt(visual.s);
       const pos: Vec2 = visual.deslotted
         ? visual.world

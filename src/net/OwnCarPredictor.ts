@@ -91,6 +91,7 @@ export class OwnCarPredictor {
     car.wear = v.wear;
     car.fuel = v.fuel;
     car.finished = v.finished;
+    car.parked = !!v.parked;
     car.pitRequest = v.pitRequest;
     car.pitTimer = v.pitTimer;
     car.lap = v.lap;
@@ -170,6 +171,7 @@ export class OwnCarPredictor {
     car.wear = v.wear;
     car.fuel = v.fuel;
     car.finished = v.finished;
+    car.parked = !!v.parked;
     car.pitRequest = v.pitRequest;
     car.pitTimer = v.pitTimer;
     car.lap = v.lap;

@@ -56,8 +56,9 @@ const JUMP_START_SPEED = 0.8;
 /** The grid stage starts the race by itself after this many seconds, so one
  * absent driver can never stall the whole weekend. */
 const GRID_AUTO_DELAY = 25;
-/** After the leader takes the flag the stragglers get this long to cross the
- * line before the race is called. */
+/** In an all-robot race, after the leader takes the flag the stragglers get
+ * this long to cross the line before the race is called. Human drivers are
+ * always waited for. */
 const FINISH_GRACE = 18;
 /** With only AI cars left out on the track — every human has finished or
  * left — nobody is still driving for the result, so the race is called
@@ -97,6 +98,11 @@ export class RaceManager {
    * disconnected). Negative while any human car is still out on the track;
    * once set, the race is called after AI_ONLY_GRACE. */
   private aiOnlySince = -1;
+
+  /** Per-car statistics of the current session, for the results tabs. */
+  private stats = new Map<number, {
+    grid?: number; lapPositions: number[]; pitStops: number[]; topSpeed: number; pitSince: number;
+  }>();
 
   /** Timed race: the clock has run out and the flag is out. */
   private chequered = false;
@@ -196,6 +202,7 @@ export class RaceManager {
 
   startSession(type: SessionType, sitOut: number[] = []): void {
     const cfg = SESSION_CONFIG[type];
+    this.stats.clear();
     // Everyone who sat out the previous session is back for this one, unless
     // they are being benched again right now.
     for (const car of this.benched) if (!this.getCar(car.id)) this.cars.push(car);
@@ -294,6 +301,9 @@ export class RaceManager {
       car.penalties = [];
       car.finished = false;
       car.finishTime = 0;
+      car.finishedFor = 0;
+      car.parked = false;
+      car.laneLatch = false;
       car.position = index + 1;
       car.contactCooldown = 0;
       car.jumpStart = false;
@@ -536,6 +546,8 @@ export class RaceManager {
         this.session.startLights = 0;
         this.session.startTime = this.time;
         if (this.session.type === 'race') {
+          // The grid as it stands at lights out (after any jump-start demotion).
+          this.stagedOrder.forEach((id, i) => { this.statsOf(id).grid = i + 1; });
           // Robots launch with a small human-like reaction time.
           for (const car of this.cars) {
             if (car.robot) this.robotLaunch.set(car.id, this.robotReaction?.(car.id) ?? 0.1 + Math.random() * 0.5);
@@ -616,6 +628,7 @@ export class RaceManager {
     }
 
     this.updatePositions();
+    if (running) this.recordStats();
 
     // The grid stage starts the race by itself after its grace period, so one
     // absent driver can never stall the weekend.
@@ -660,7 +673,10 @@ export class RaceManager {
           this.aiOnlySince = -1;
         }
         const aiOnlyOver = this.aiOnlySince >= 0 && this.time - this.aiOnlySince > AI_ONLY_GRACE;
-        if (allDone || (leader?.finished && this.time - leader.finishTime > FINISH_GRACE) || aiOnlyOver) {
+        // Every human driver still racing is waited for: the leader's grace
+        // only hurries along a field of robots.
+        const leaderGraceOver = !humansRacing && !!leader?.finished && this.time - leader.finishTime > FINISH_GRACE;
+        if (allDone || leaderGraceOver || aiOnlyOver) {
           if (aiOnlyOver && !allDone) this.emit('Only AI cars left on the track — the race is called', 'info');
           this.session.phase = 'finished';
           this.buildResults();
@@ -674,6 +690,32 @@ export class RaceManager {
     }
 
     this.events = this.events.filter((e) => this.time - e.time < 9).slice(-8);
+  }
+
+  private statsOf(id: number) {
+    let st = this.stats.get(id);
+    if (!st) {
+      st = { lapPositions: [], pitStops: [], topSpeed: 0, pitSince: -1 };
+      this.stats.set(id, st);
+    }
+    return st;
+  }
+
+  /** Top speed, the position at every lap line and the length of each stop. */
+  private recordStats(): void {
+    for (const car of this.cars) {
+      const st = this.statsOf(car.id);
+      if (!car.deslotted && !car.parked) st.topSpeed = Math.max(st.topSpeed, car.speed);
+      // Lap 1 starts at the first crossing from the grid; each later crossing
+      // completes a lap.
+      const completed = Math.max(0, car.lap - 1);
+      while (st.lapPositions.length < completed) st.lapPositions.push(car.position);
+      if (car.pitTimer > 0 && st.pitSince < 0) st.pitSince = this.time;
+      if (car.pitTimer <= 0 && st.pitSince >= 0) {
+        if (car.serviced) st.pitStops.push(this.time - st.pitSince);
+        st.pitSince = -1;
+      }
+    }
   }
 
   private checkLap(car: CarState): void {
@@ -753,6 +795,11 @@ export class RaceManager {
       finished: c.finished,
       laps: c.lap,
       lapTimes: [...c.laps],
+      grid: this.stats.get(c.id)?.grid,
+      lapPositions: [...(this.stats.get(c.id)?.lapPositions ?? [])],
+      pitStops: [...(this.stats.get(c.id)?.pitStops ?? [])],
+      topSpeed: this.stats.get(c.id)?.topSpeed ?? 0,
+      deslots: c.offCount,
     }));
 
     rows.sort((a, b) => {
@@ -810,6 +857,7 @@ export class RaceManager {
       pitTimer: car.pitTimer,
       yawOffset: car.deslotted ? 0 : wrapAngle(car.worldAngle - this.track.headingAt(car.s)),
       jumpStart: car.jumpStart,
+      parked: car.parked,
     };
   }
 

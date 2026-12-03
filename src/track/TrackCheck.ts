@@ -105,7 +105,7 @@ export function checkTrack(map: MapDefinition): TrackIssues {
   }
   for (let d = 0; d <= pitLen; d += 3) {
     const s = track.wrapS(track.pitEntryS + d);
-    const clear = clearance(s, track.pitOffset + 1.2, 35);
+    const clear = clearance(s, track.pitOffset2 + 1.2, 35);
     if (clear < half) {
       errors.push('Another section of the track crosses the box lane — move the pit zone or the track');
       break;

@@ -11,6 +11,10 @@ export type KeyBindings = Record<KeyAction, string[]>;
  * renders at native pixel density; high is the full show. */
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 
+/** On-screen throttle: 'press' is full power while held and nothing when
+ * let go; 'slide' reads the finger's height for analog power. */
+export type ThrottleMode = 'press' | 'slide';
+
 export interface GameSettings {
   sound: SoundLevels;
   /** Player 1 keys (solo, or the left driver in split screen). */
@@ -18,6 +22,8 @@ export interface GameSettings {
   /** Player 2 keys in split screen. */
   keys2: KeyBindings;
   graphics: GraphicsQuality;
+  /** How the on-screen throttle (touch pedal, desktop lever) reads a press. */
+  throttleMode: ThrottleMode;
   /** Race distance (an id from RACE_LENGTH_OPTIONS). */
   raceLength: string;
   /** The first-launch tutorial has been seen (or skipped). */
@@ -52,6 +58,7 @@ export function defaultSettings(): GameSettings {
     keys: cloneKeys(DEFAULT_KEYS),
     keys2: cloneKeys(DEFAULT_KEYS_P2),
     graphics: defaultQuality(),
+    throttleMode: 'press',
     raceLength: 'l8',
     tutorialDone: false,
   };
@@ -103,6 +110,7 @@ export function sanitizeSettings(raw: unknown): GameSettings {
     keys: sanitizeKeys(r.keys, DEFAULT_KEYS),
     keys2: sanitizeKeys(r.keys2, DEFAULT_KEYS_P2),
     graphics: r.graphics === 'low' || r.graphics === 'medium' || r.graphics === 'high' ? r.graphics : base.graphics,
+    throttleMode: r.throttleMode === 'slide' ? 'slide' : 'press',
     raceLength: RACE_LENGTH_OPTIONS.some((o) => o.id === r.raceLength) ? r.raceLength : base.raceLength,
     tutorialDone: r.tutorialDone === true,
   };

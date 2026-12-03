@@ -64,6 +64,18 @@ export const PHYSICS = {
   wearGripLoss: 0.35,
   /** Throttle cap once the tank is empty. */
   emptyTankThrottle: 0.3,
+  /** Seconds a finished car keeps rolling before it is lifted off the track. */
+  parkDelay: 2.2,
+};
+
+/** What a pit-stop quick-time event does to the service time left. */
+export const PIT_QTE = {
+  /** Fraction of the remaining service time kept after a perfect hit. */
+  perfect: 0.45,
+  /** … after a hit in the green. */
+  good: 0.7,
+  /** Seconds a fumbled hit adds. */
+  miss: 0.6,
 };
 
 export interface PhysicsContext {
@@ -141,6 +153,9 @@ export function createCar(
     pitTimer: 0,
     serviced: false,
     fuelWarned: false,
+    laneLatch: false,
+    finishedFor: 0,
+    parked: false,
   };
 }
 
@@ -206,7 +221,18 @@ function pitExitClear(car: CarState, ctx: PhysicsContext): boolean {
   const edge = track.roadEdgeLane;
   const edgeLat = track.laneOffset(edge);
   for (const other of ctx.cars) {
-    if (other.id === car.id || other.deslotted) continue;
+    if (other.id === car.id || other.deslotted || other.parked) continue;
+    // Two box lines share one exit: a car merging out of the other line goes
+    // first, and of two cars waiting at the line the one nearer to it does
+    // (the lower car number on a tie), so they never merge side by side.
+    if (track.isPitLane(other.lane) && other.lane !== car.lane) {
+      if (other.laneT > 0 && !track.isPitLane(other.targetLane)) return false;
+      if (other.laneT <= 0 && track.inPitZone(other.s)) {
+        const mine = track.forwardDistance(car.s, track.pitExitS);
+        const theirs = track.forwardDistance(other.s, track.pitExitS);
+        if (theirs < 8 && (theirs < mine - 0.5 || (Math.abs(theirs - mine) <= 0.5 && other.id < car.id))) return false;
+      }
+    }
     const onEdge = Math.abs(other.lateral - edgeLat) < PHYSICS.carWidth
       || (other.laneT > 0 && other.targetLane === edge);
     if (!onEdge) continue;
@@ -240,7 +266,8 @@ function startLaneChange(
   const length = track.branchLength(car.lane, targetLane);
   car.laneT = clamp(already / length, 0.001, 0.5);
   car.laneCooldown = PHYSICS.laneCooldown;
-  if (track.isPitLane(targetLane)) ctx.emit(`${car.name} turns into the box lane`, 'info');
+  if (track.isPitLane(targetLane) && track.isPitLane(car.lane)) ctx.emit(`${car.name} takes the second box line`, 'info');
+  else if (track.isPitLane(targetLane)) ctx.emit(`${car.name} turns into the box lane`, 'info');
   else if (track.isPitLane(car.lane)) ctx.emit(`${car.name} merges out of the box lane`, 'good');
   else ctx.emit(`${car.name} switches to lane ${targetLane + 1}`, 'info');
   return true;
@@ -271,15 +298,41 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   const track = ctx.track;
   const pit = track.pitLane;
   const edge = track.roadEdgeLane;
+  const inBoxLane = track.isPitLane(car.lane);
 
   car.contactCooldown = Math.max(0, car.contactCooldown - dt);
   car.laneCooldown = Math.max(0, car.laneCooldown - dt);
   car.gripPenalty = Math.max(0, car.gripPenalty - dt);
   car.mergeCooldown = Math.max(0, car.mergeCooldown - dt);
   car.recoverGrace = Math.max(0, car.recoverGrace - dt);
-  // Keep a held or briefly tapped button alive until the next marker.
-  if (input.laneChangeHeld) car.laneWish = PHYSICS.laneWishTime;
+  // Keep a held or briefly tapped button alive until the next marker. After
+  // turning into the box the button must be let go once before it counts
+  // again (see laneLatch).
+  if (!input.laneChangeHeld) car.laneLatch = false;
+  if (input.laneChangeHeld && !car.laneLatch) car.laneWish = PHYSICS.laneWishTime;
   else car.laneWish = Math.max(0, car.laneWish - dt);
+
+  // A finished car rolls on for a moment, then the marshal lifts it off the
+  // track so it never hides the drivers who are still racing.
+  if (car.finished) {
+    car.finishedFor += dt;
+    if (!car.parked && car.finishedFor >= PHYSICS.parkDelay && !car.deslotted) {
+      car.parked = true;
+      car.speed = 0;
+      car.pitTimer = 0;
+      car.laneT = 0;
+      car.targetLane = car.lane;
+    }
+  }
+  if (car.parked) return;
+
+  // Pit-crew quick-time event: a good hit on the driver's dial speeds the
+  // stop up, a fumble costs a little.
+  if (input.pitQte && car.pitTimer > 0) {
+    if (input.pitQte >= 3) car.pitTimer *= PIT_QTE.perfect;
+    else if (input.pitQte === 2) car.pitTimer *= PIT_QTE.good;
+    else car.pitTimer += PIT_QTE.miss;
+  }
 
   // AI drivers (and older network clients) can still arm a box request with
   // pitToggle. Human players only hold the lane-change control at the painted
@@ -320,14 +373,14 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   car.speed -= (PHYSICS.coastDrag + PHYSICS.quadraticDrag * car.speed * car.speed
     + PHYSICS.motorBrake * brakeAmount * Math.min(1, car.speed / 4)) * dt;
 
-  if (car.lane === pit || car.targetLane === pit) car.speed = Math.min(car.speed, PHYSICS.pitSpeed);
+  if (inBoxLane || track.isPitLane(car.targetLane)) car.speed = Math.min(car.speed, PHYSICS.pitSpeed);
   if (ctx.safetyActive) car.speed = Math.min(car.speed, ctx.safetySpeed);
   car.speed = clamp(car.speed, 0, topSpeed);
   if (car.finished) car.speed = Math.min(car.speed, 5);
 
   // Pit stop: the car rolls to a halt at its box, is refuelled and gets fresh
   // tyres, then drives on. Service time depends on how much work is needed.
-  if (car.lane === pit && car.laneT <= 0 && !car.serviced && ctx.canDrive) {
+  if (inBoxLane && car.laneT <= 0 && !car.serviced && ctx.canDrive) {
     if (car.pitTimer > 0) {
       car.speed = 0;
       const rate = Math.min(1, dt / Math.max(0.1, car.pitTimer));
@@ -358,8 +411,8 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   // Pit exit guard: a car leaving the box waits at the exit line until the
   // road lane it merges into is free of traffic, instead of rolling on past
   // the end of the box-lane groove and getting shoved off the track.
-  const exitClear = car.lane === pit && car.laneT <= 0 ? pitExitClear(car, ctx) : true;
-  if (car.lane === pit && car.laneT <= 0 && !exitClear && track.inPitZone(car.s)) {
+  const exitClear = inBoxLane && car.laneT <= 0 ? pitExitClear(car, ctx) : true;
+  if (inBoxLane && car.laneT <= 0 && !exitClear && track.inPitZone(car.s)) {
     const toExit = track.forwardDistance(car.s, track.pitExitS);
     if (toExit < 30) {
       car.speed = Math.min(car.speed, Math.sqrt(2 * 10 * Math.max(0, toExit - 0.3)));
@@ -400,13 +453,22 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
         && startLaneChange(car, pit, ctx, track.pitEntryS, true)) {
       car.pitRequest = false;
       car.serviced = false;
+      car.laneWish = 0;
+      car.laneLatch = true;
     }
+  }
+
+  // Second box line: a fresh lane-change press before the branch point puts
+  // the car on the outer line, past a queue waiting at the first box.
+  if (car.lane === pit && car.laneT <= 0 && car.laneWish > 0 && !car.serviced && car.pitTimer <= 0
+      && ctx.canDrive && ds > 0 && track.forwardDistance(oldS, track.pitSwitchS) < ds) {
+    startLaneChange(car, track.pitLane2, ctx, track.pitSwitchS);
   }
 
   // At the end of the pit lane the car merges back into the road by itself
   // along the painted exit branch — only once the exit guard above has seen
   // the road lane clear (otherwise the car is held at the line).
-  if (car.lane === pit && car.laneT <= 0 && !track.inPitZone(car.s)) {
+  if (inBoxLane && car.laneT <= 0 && !track.inPitZone(car.s)) {
     const merged = exitClear && startLaneChange(car, edge, ctx, track.pitExitS, true);
     if (!merged && track.forwardDistance(track.pitExitS, car.s) > 45) {
       // Safety net for a car that somehow stayed in the box lane for a lap.
@@ -445,7 +507,7 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
     }
   }
 
-  car.inPit = car.lane === pit || car.targetLane === pit;
+  car.inPit = track.isPitLane(car.lane) || track.isPitLane(car.targetLane);
   car.lateral = lerp(track.laneOffset(car.lane), track.laneOffset(car.targetLane), branchProfile(car.laneT));
 
   // Grip model: wear and bumps reduce the available grip; corner angle and
@@ -549,6 +611,9 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
       trailer.worldAngle = track.headingAt(trailer.s) + laneYaw(track, trailer);
 
       if (trailer.contactCooldown > 0 || leader.contactCooldown > 0) continue;
+      // The speed-limited box lane has no racing incidents: cars sorting
+      // themselves between the two box lines just queue.
+      if (trailer.inPit && leader.inPit) continue;
       const unsafeChange = (trailer.laneT > 0.02 && trailer.laneT < 0.98)
         || (leader.laneT > 0.02 && leader.laneT < 0.98);
       // The event layer is for genuine hits only: a side-swipe during a lane

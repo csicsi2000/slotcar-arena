@@ -191,6 +191,15 @@ describe('RaceManager', () => {
     }
     expect(serviced).toBe(true);
     expect(race.session.phase).toBe('finished');
+    // The results carry the statistics for the end-of-race tabs.
+    for (const row of race.session.results) {
+      expect(row.grid).toBeGreaterThanOrEqual(1);
+      expect(row.lapPositions!.length).toBe(row.lapTimes.length);
+      expect(row.topSpeed!).toBeGreaterThan(10);
+    }
+    const stops = race.session.results.flatMap((r) => r.pitStops ?? []);
+    expect(stops.length).toBeGreaterThan(0);
+    for (const t of stops) expect(t).toBeGreaterThan(0.2);
   });
 
   it('calls the race early once only AI cars are left racing', () => {
@@ -238,6 +247,43 @@ describe('RaceManager', () => {
     for (let i = 0; i < 160; i++) race.update(0.05, new Map());
     expect(race.session.phase).toBe('running');
     expect(human.finished).toBe(false);
+  });
+
+  it('waits for every human driver, past the leader grace', () => {
+    disableDeslots();
+    const track = makeTrack();
+    const race = new RaceManager(track);
+    race.addCar(0, 'P1', 0);
+    const slow = race.addCar(1, 'P2', 1);
+    race.startSession('race');
+    race.update(8, new Map());
+
+    const leader = race.cars[0];
+    leader.finished = true;
+    leader.finishTime = race.time;
+    // 30 s after the leader, well past the 18 s grace: still waiting for P2.
+    for (let i = 0; i < 600; i++) race.update(0.05, new Map());
+    expect(race.session.phase).toBe('running');
+    expect(slow.finished).toBe(false);
+  });
+
+  it('lifts a finished car off the track', () => {
+    disableDeslots();
+    const track = makeTrack();
+    const race = new RaceManager(track);
+    const done = race.addCar(0, 'P1', 0);
+    race.addCar(1, 'P2', 1);
+    race.startSession('race');
+    race.update(8, new Map());
+    done.finished = true;
+    done.finishTime = race.time;
+    done.speed = 4;
+    race.update(0.05, new Map());
+    expect(race.snapshot().cars.find((c) => c.id === 0)?.parked).toBe(false);
+    for (let i = 0; i < 60; i++) race.update(0.05, new Map());
+    const visual = race.snapshot().cars.find((c) => c.id === 0)!;
+    expect(visual.parked).toBe(true);
+    expect(visual.speed).toBe(0);
   });
 
   it('does not call a robot-only field early', () => {

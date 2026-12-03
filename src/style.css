@@ -541,7 +541,7 @@ html.mobile-ui .mobile-controls {
    warning line appearing only grows it downwards into free space — it never
    pushes the rows under the fuel and tyre cards. */
 html.mobile-ui .speed-card {
-  left: calc(10px + env(safe-area-inset-left)); top: calc(56px + env(safe-area-inset-top));
+  left: calc(10px + env(safe-area-inset-left)); top: calc(62px + env(safe-area-inset-top));
   bottom: auto; width: 176px; padding: 7px 10px 8px; border-radius: 12px;
 }
 html.mobile-ui .speed-card .speed { font-size: 34px; display: inline-block; }
@@ -556,6 +556,12 @@ html.mobile-ui .speed-card .deslot-warn { font-size: 11px; min-height: 0; margin
 html.mobile-ui .speed-card .corner-warn:empty,
 html.mobile-ui .speed-card .pit-status:empty,
 html.mobile-ui .speed-card .deslot-warn:empty { display: none; }
+/* One line each, so the card never grows down into the throttle pedal. */
+html.mobile-ui .speed-card .corner-warn,
+html.mobile-ui .speed-card .pit-status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.mobile-ui .speed-card .deslot-warn:not(:empty) {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
 html.mobile-ui .consumables {
   top: calc(8px + env(safe-area-inset-top)); left: calc(10px + env(safe-area-inset-left));
   right: auto; bottom: auto; gap: 6px; width: 176px;
@@ -594,7 +600,8 @@ html.mobile-ui .session-bar .sub { font-size: 9px; }
 html.mobile-ui .safety-banner { top: 108px; font-size: 13px; padding: 6px 12px; }
 /* Toasts sit under the top-right buttons and above the VIEW/LANE column;
    only the newest two fit there without covering a control. */
-html.mobile-ui .toasts { top: calc(64px + env(safe-area-inset-top)); right: calc(10px + env(safe-area-inset-right)); width: 210px; gap: 5px; }
+/* Never wider than the gap right of the centred session clock (≤244 px). */
+html.mobile-ui .toasts { top: calc(64px + env(safe-area-inset-top)); right: calc(10px + env(safe-area-inset-right)); width: min(210px, calc(50vw - 142px)); gap: 5px; }
 html.mobile-ui .toast { font-size: 11px; padding: 5px 9px; }
 html.mobile-ui .toast:nth-last-child(n+3) { display: none; }
 html.mobile-ui .countdown { font-size: 76px; top: 38%; }
@@ -650,7 +657,7 @@ html.mobile-ui .controls-table th { padding: 6px; }
   html.mobile-ui .mobile-zoom .zoom-btn { width: 38px; height: 30px; font-size: 18px; }
   html.mobile-ui .mobile-small { height: 38px; min-width: 70px; font-size: 10px; }
   html.mobile-ui .mobile-actions { gap: 6px; }
-  html.mobile-ui .speed-card { top: calc(52px + env(safe-area-inset-top)); }
+  html.mobile-ui .speed-card { top: calc(60px + env(safe-area-inset-top)); }
   html.mobile-ui .speed-card .speed { font-size: 30px; }
   html.mobile-ui .session-bar { top: calc(62px + env(safe-area-inset-top)); padding: 3px 9px; }
   html.mobile-ui .session-bar .clock { font-size: 17px; }
@@ -663,6 +670,13 @@ html.mobile-ui .controls-table th { padding: 6px; }
   html.mobile-ui .mobile-pedal { height: 112px; }
   html.mobile-ui .mobile-lane { height: 64px; }
   html.mobile-ui .toast:nth-last-child(n+2) { display: none; }
+  /* Tighter speed card so its warning lines still clear the pedal. */
+  html.mobile-ui .speed-card { padding: 5px 10px 6px; }
+  html.mobile-ui .speed-card .speed { font-size: 24px; }
+  html.mobile-ui .speed-card .row { margin-top: 0; }
+  html.mobile-ui .speed-card .corner-warn,
+  html.mobile-ui .speed-card .pit-status,
+  html.mobile-ui .speed-card .deslot-warn { margin-top: 3px; }
 }
 
 @media (max-width: 780px) {
@@ -788,3 +802,75 @@ label.btn { cursor: pointer; }
 .p2-speed small { font-size: 12px; color: var(--muted); }
 .p2-row { font-size: 12px; color: #cbd5e5; margin-top: 2px; }
 .p2-status { margin-top: 6px; font-weight: 800; color: var(--red); letter-spacing: .06em; }
+
+/* ---------- Pit-crew quick-time dial ---------- */
+.pit-qte {
+  position: absolute; left: 50%; top: 46%; transform: translate(-50%, -50%); z-index: 4;
+  pointer-events: auto; cursor: pointer; touch-action: none;
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 10px 16px 12px; border-radius: 18px;
+  background: rgba(8, 12, 22, .84); border: 1px solid rgba(255,255,255,.14);
+  box-shadow: 0 14px 50px rgba(0,0,0,.45); backdrop-filter: blur(8px);
+}
+.pit-qte.p2 { top: 75%; }
+.pit-qte-title { font-family: 'Rajdhani'; font-weight: 700; font-size: 17px; letter-spacing: .12em; color: var(--accent); }
+.pit-qte-label { color: var(--text); }
+.pit-qte svg { display: block; }
+.pit-qte-track { fill: rgba(255,255,255,.04); stroke: rgba(255,255,255,.16); stroke-width: 12; }
+.pit-qte-green { fill: none; stroke: var(--green); stroke-width: 12; opacity: .8; }
+.pit-qte-perfect { fill: none; stroke: #c8ffd2; stroke-width: 14; }
+.pit-qte-needle { stroke: #fff; stroke-width: 4; stroke-linecap: round; }
+.pit-qte-hub { fill: #fff; }
+.pit-qte-verdict { font-family: 'Rajdhani'; font-weight: 700; font-size: 22px; letter-spacing: .1em; min-height: 26px; margin-top: -4px; }
+.pit-qte-verdict.perfect { color: #c8ffd2; }
+.pit-qte-verdict.good { color: var(--green); }
+.pit-qte-verdict.miss { color: var(--red); }
+.pit-qte-dots { display: flex; gap: 6px; }
+.pit-qte-dots span { width: 10px; height: 10px; border-radius: 50%; background: rgba(255,255,255,.18); }
+.pit-qte-dots span.perfect { background: #c8ffd2; }
+.pit-qte-dots span.good { background: var(--green); }
+.pit-qte-dots span.miss { background: var(--red); }
+.pit-qte-timer { font-family: 'Rajdhani'; font-weight: 700; font-size: 16px; color: var(--amber); }
+.pit-qte-hint { font-size: 11px; color: var(--muted); max-width: 190px; text-align: center; }
+.pit-qte.done svg { opacity: .35; }
+html.mobile-ui .pit-qte { top: 42%; padding: 6px 12px 8px; }
+html.mobile-ui .pit-qte svg { width: 120px; height: 120px; }
+
+/* ---------- End-of-session statistics ---------- */
+.stats-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+.stats-tab {
+  font: inherit; font-size: 13px; font-weight: 600; letter-spacing: .04em; cursor: pointer;
+  padding: 7px 14px; border-radius: 999px; border: 1px solid var(--line);
+  background: rgba(255,255,255,.04); color: var(--muted);
+}
+.stats-tab:hover { color: var(--text); }
+.stats-tab.active { background: var(--accent); border-color: var(--accent); color: #041018; }
+.stats-pane { overflow-x: auto; }
+.stats-pane[hidden] { display: none; }
+.stats-pane > .hint { margin: 0 0 8px; }
+.stats-dot { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 7px; vertical-align: 0; }
+.stats-up { color: var(--green); font-size: 11px; font-weight: 700; }
+.stats-down { color: var(--red); font-size: 11px; font-weight: 700; }
+.stats-chart { display: block; width: 100%; height: auto; max-height: 340px; margin: 4px 0 8px; }
+.stats-grid { stroke: rgba(255,255,255,.08); stroke-width: 1; }
+.stats-axis { fill: var(--muted); font-size: 11px; font-family: 'Inter', system-ui, sans-serif; }
+.stats-line path { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; opacity: .75; }
+.stats-line.me path { stroke-width: 4; opacity: 1; }
+.stats-end { font-size: 11px; font-weight: 600; font-family: 'Inter', system-ui, sans-serif; }
+.stats-end.me { font-weight: 800; }
+.stats-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--muted); margin-bottom: 12px; }
+.stats-legend .me { color: var(--accent); font-weight: 700; }
+.stats-bars { display: grid; gap: 6px; margin-bottom: 14px; }
+.stats-bar-row { display: grid; grid-template-columns: minmax(120px, 34%) 1fr 64px; align-items: center; gap: 10px; font-size: 13px; }
+.stats-bar-row.me .stats-bar-name { color: var(--accent); font-weight: 700; }
+.stats-bar-row b { text-align: right; font-variant-numeric: tabular-nums; }
+.stats-bar { height: 12px; border-radius: 6px; background: rgba(255,255,255,.06); overflow: hidden; }
+.stats-bar > span { display: block; height: 100%; border-radius: 6px; }
+.stats-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+.stats-card { padding: 12px 14px; border-radius: 14px; background: rgba(255,255,255,.04); border: 1px solid var(--line); }
+.stats-card.me { border-color: var(--accent); box-shadow: inset 0 0 0 1px rgba(46,230,255,.25); }
+.stats-card-icon { font-size: 22px; line-height: 1; }
+.stats-card-title { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); margin-top: 6px; }
+.stats-card-name { font-weight: 700; margin-top: 4px; }
+.stats-card-value { font-family: 'Rajdhani'; font-weight: 700; font-size: 18px; color: var(--accent); margin-top: 2px; }
+@media (max-width: 560px) { .stats-bar-row { grid-template-columns: 1fr 52px; } .stats-bar { grid-column: 1 / -1; grid-row: 2; } }

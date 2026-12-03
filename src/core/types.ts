@@ -103,11 +103,15 @@ export interface CarInput {
   pitToggle: boolean;
   /** Hold to sound the horn. Purely cosmetic — every client hears it. */
   horn: boolean;
+  /** One-shot result of a pit-stop quick-time event, judged on the driver's
+   * own screen (see PitQte): 0 none, 1 miss, 2 good, 3 perfect. Like
+   * pitToggle it is consumed by the frame that reads it. */
+  pitQte?: number;
 }
 
 export function emptyInput(): CarInput {
   return {
-    throttle: 0, brake: false, laneChangeHeld: false, pitToggle: false, horn: false,
+    throttle: 0, brake: false, laneChangeHeld: false, pitToggle: false, horn: false, pitQte: 0,
   };
 }
 
@@ -229,6 +233,15 @@ export interface CarState {
   serviced: boolean;
   /** Warning flags so low-fuel / worn-tyre messages are sent only once per stint. */
   fuelWarned: boolean;
+  /** Set when the car turns into the box lane: the lane-change control must
+   * be released before it counts again, so the hold that took the car into
+   * the box does not also send it onto the second box line. */
+  laneLatch: boolean;
+  /** Seconds since this car took the chequered flag. */
+  finishedFor: number;
+  /** A finished car is lifted off the track so it cannot hide the drivers
+   * who are still racing. */
+  parked: boolean;
 }
 
 export interface CarVisual {
@@ -276,6 +289,8 @@ export interface CarVisual {
   /** True while this driver is serving a jump-start demotion: the car sits
    * at the back of the grid with a dead throttle until the lights go out. */
   jumpStart: boolean;
+  /** Finished and lifted off the track: not drawn. Older hosts omit it. */
+  parked?: boolean;
 }
 
 export type SessionType = 'practice' | 'qualifying' | 'race';
@@ -328,6 +343,18 @@ export interface ResultRow {
   finished: boolean;
   laps: number;
   lapTimes: number[];
+  /** Session statistics for the results tabs. All optional: older hosts
+   * (and practice laps before any were recorded) simply leave them out. */
+  /** Starting grid slot (races only, 1 = pole). */
+  grid?: number;
+  /** Race position at the end of each completed lap. */
+  lapPositions?: number[];
+  /** Seconds the car stood in its box, per pit stop. */
+  pitStops?: number[];
+  /** Highest speed reached, m/s. */
+  topSpeed?: number;
+  /** Times the car came off the slot. */
+  deslots?: number;
 }
 
 export interface SafetyCarState {

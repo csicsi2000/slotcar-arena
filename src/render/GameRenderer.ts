@@ -136,7 +136,11 @@ export class GameRenderer {
     for (let i = 0; i < views; i++) {
       const camera = this.cameras[i];
       camera.setMode(camModes[i] ?? camModes[0]);
-      const focus = visuals.find((v) => v.id === ids[i] && !v.ghost) ?? visuals.find((v) => !v.ghost);
+      // Once our own car has finished and been lifted off, the camera follows
+      // the best-placed car still racing instead.
+      const racing = visuals.filter((v) => !v.ghost && !v.parked).sort((a, b) => a.position - b.position);
+      const focus = visuals.find((v) => v.id === ids[i] && !v.ghost && !v.parked) ?? racing[0]
+        ?? visuals.find((v) => !v.ghost);
       camera.update(dt, focus);
       if (i === 0 && focus) {
         const pos = focus.deslotted ? focus.world : this.track!.pointAt(focus.s, focus.lateral);
@@ -155,7 +159,7 @@ export class GameRenderer {
     const track = this.track;
     if (!track) return;
     for (const v of visuals) {
-      if (v.deslotted || v.speed < 5 || v.ghost) continue;
+      if (v.deslotted || v.speed < 5 || v.ghost || v.parked) continue;
       const intensity = skidIntensity(v.slide, v.gripLoad, v.speed);
       if (intensity <= 0.04) continue;
       // Budget accumulates per car: at 60 fps a full-intensity car sheds a

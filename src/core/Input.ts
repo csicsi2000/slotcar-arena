@@ -42,10 +42,21 @@ export class InputController {
   private panning = false;
   private lastPointer = { x: 0, y: 0 };
   private touchPoints = new Map<number, { x: number; y: number }>();
+  /** Lane-change presses since the last takeLanePress, per player, so a
+   * key tap shorter than one frame is never lost. */
+  private lanePresses = [false, false];
   private gesture: { dist: number; mx: number; my: number } | null = null;
 
   constructor(private hooks: InputHooks, private settings: () => GameSettings) {
     this.bind();
+  }
+
+  /** True once for every lane-change press (key or right mouse button)
+   * since the previous call. */
+  takeLanePress(player = 0): boolean {
+    const pressed = this.lanePresses[player];
+    this.lanePresses[player] = false;
+    return pressed;
   }
 
   /** Number of gamepads currently assigned to a player. */
@@ -154,7 +165,7 @@ export class InputController {
         e.preventDefault();
         return;
       }
-      if (e.button === 2) { this.rightDown = true; return; }
+      if (e.button === 2) { this.rightDown = true; this.lanePresses[0] = true; return; }
       if (e.button !== 0) return;
       // Touch: throttle comes from the on-screen pedal. Two fingers control
       // the camera (pan + pinch zoom).
@@ -218,6 +229,8 @@ export class InputController {
       }
       this.keys.add(key);
       if (this.hooks.blocked() || e.repeat) return;
+      if (this.bindings(0).lane.includes(key)) this.lanePresses[0] = true;
+      if (this.split && this.bindings(1).lane.includes(key)) this.lanePresses[1] = true;
       if (key === 'c') this.hooks.action('camera', 0);
       if (key === 'v' && this.split) this.hooks.action('camera', 1);
       if (key === 'r') this.hooks.action('ready', 0);

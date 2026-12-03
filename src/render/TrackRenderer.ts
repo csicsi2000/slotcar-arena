@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { CAR_COLORS } from '../core/types';
 import type { Theme, Vec2 } from '../core/types';
 import {
-  branchProfile, LANE_CHANGE_LENGTH, PIT_BRANCH_LENGTH, SAFETY_LANE_LENGTH, type TrackModel,
+  branchProfile, LANE_CHANGE_LENGTH, PIT_BRANCH_LENGTH, PIT_LINE_SWITCH_LENGTH, SAFETY_LANE_LENGTH, type TrackModel,
 } from '../track/TrackModel';
 import { PropSpace } from './PropSpace';
 
@@ -391,7 +391,7 @@ export class TrackRenderer {
     this.group.add(new THREE.Mesh(finishGeo, finishMat));
     this.buildStartGantry(track, half, theme);
     const gantryReach = Math.max(half + 1.65, track.inSafetyLane(0.8) ? Math.abs(track.safetyOffset) + 2.1 : 0,
-      track.inPitZone(0.8) ? track.pitOffset + 2.1 : 0);
+      track.inPitZone(0.8) ? track.pitOffset2 + 2.1 : 0);
     for (const side of [-1, 1]) this.props.reserve(track.pointAt(0.8, side * gantryReach), 0.9);
 
     for (let i = 0; i < 8; i++) {
@@ -557,13 +557,24 @@ export class TrackRenderer {
       return 1;
     };
     const groove = (s: number) => edgeLat + (pitLat - edgeLat) * flare(s);
+    const pitLat2 = track.pitOffset2;
+    const outer = (s: number) => edgeLat + (pitLat2 - edgeLat) * flare(s);
     const start = track.pitEntryS;
 
     this.add(new THREE.Mesh(
-      makeBetweenRibbon(track, start, total, () => half - 0.05, (s) => half + (pitLat + 1.55 - half) * flare(s), 0.017, 0x323947),
+      makeBetweenRibbon(track, start, total, () => half - 0.05, (s) => half + (pitLat2 + 1.55 - half) * flare(s), 0.017, 0x323947),
       standardMaterial(true),
     ));
     this.addGroove(track, start, total, groove, 0.04);
+    // Second box line: branches off the first just after the entry, runs
+    // alongside it past its own box and merges out through the same exit.
+    const len2 = track.forwardDistance(track.pitSwitchS, track.pitExitS);
+    this.addGroove(track, track.pitSwitchS, len2 + PIT_BRANCH_LENGTH, (s) => {
+      const into = track.forwardDistance(track.pitSwitchS, s);
+      if (into < PIT_LINE_SWITCH_LENGTH) return pitLat + (pitLat2 - pitLat) * branchProfile(into / PIT_LINE_SWITCH_LENGTH);
+      if (into <= len2) return pitLat2;
+      return edgeLat + (pitLat2 - edgeLat) * (1 - branchProfile((into - len2) / PIT_BRANCH_LENGTH));
+    }, 0.041);
     // The box can be taken from any road lane: the outer-lane groove above is
     // the classic line, and every inner lane gets its own painted branch that
     // cuts across to the same pit mouth.
@@ -588,27 +599,29 @@ export class TrackRenderer {
     ));
     // Dashed yellow outer border of the box lane.
     this.add(new THREE.Mesh(
-      makeCenterStrip(track, start, total, (s) => groove(s) + 1.45, -0.05, 0.05, 0.047,
+      makeCenterStrip(track, start, total, (s) => outer(s) + 1.45, -0.05, 0.05, 0.047,
         (s) => (Math.floor(s / 2.5) % 2 === 0 ? 0xffd23b : 0x141821)),
       glowMaterial(0.9),
     ));
     // Pit speed-limit lines where the lane is fully separated.
     for (const [s, color] of [[track.wrapS(start + PIT_BRANCH_LENGTH), 0x4ee36a], [track.pitExitS, 0x2ee6ff]] as [number, number][]) {
       this.add(new THREE.Mesh(
-        makeRibbonGeometry(track, s, 0.8, pitLat - 1.4, pitLat + 1.4, 0.052, false, { colorFn: () => color }),
+        makeRibbonGeometry(track, s, 0.8, pitLat - 1.4, pitLat2 + 1.4, 0.052, false, { colorFn: () => color }),
         glowMaterial(0.95),
       ));
     }
-    // Box marking where cars stop for service.
-    this.add(new THREE.Mesh(
-      makeRibbonGeometry(track, track.wrapS(track.pitBoxS - 2.6), 5.2, pitLat - 1.3, pitLat + 1.3, 0.044, false, {
-        colorFn: (s) => (Math.floor(s / 0.9) % 2 ? 0xffd23b : 0x232733),
-      }),
-      glowMaterial(0.55),
-    ));
+    // Box markings where cars stop for service, one per box line.
+    for (const lat of [pitLat, pitLat2]) {
+      this.add(new THREE.Mesh(
+        makeRibbonGeometry(track, track.wrapS(track.pitBoxS - 2.6), 5.2, lat - 1.2, lat + 1.2, 0.044, false, {
+          colorFn: (s) => (Math.floor(s / 0.9) % 2 ? 0xffd23b : 0x232733),
+        }),
+        glowMaterial(0.55),
+      ));
+    }
 
     const boxTex = textTexture('BOX LANE', '#ffd23b', 'rgba(12,16,24,0.82)');
-    const boxDecal = flatDecal(track, track.wrapS(start + PIT_BRANCH_LENGTH + 6), pitLat, 7, 2.7, boxTex, 0.92);
+    const boxDecal = flatDecal(track, track.wrapS(start + PIT_BRANCH_LENGTH + 6), (pitLat + pitLat2) / 2, 7, 2.7, boxTex, 0.92);
     this.group.add(boxDecal);
     this.disposables.push(boxDecal.geometry, boxDecal.material as THREE.Material, boxTex);
     const wallStart = track.wrapS(start + PIT_BRANCH_LENGTH + 2);
@@ -667,7 +680,7 @@ export class TrackRenderer {
     const reach = Math.max(
       half + 1.65,
       track.inSafetyLane(s) ? Math.abs(track.safetyOffset) + 2.1 : 0,
-      track.inPitZone(s) ? track.pitOffset + 2.1 : 0,
+      track.inPitZone(s) ? track.pitOffset2 + 2.1 : 0,
     );
     const span = (reach + 0.05) * 2;
     const height = 5.4;
@@ -824,10 +837,10 @@ export class TrackRenderer {
 
     for (let i = 0; i < count; i++) {
       const s = track.wrapS(track.pitEntryS + PIT_BRANCH_LENGTH + 3.5 + i * (body - 1) / count);
-      const p = track.pointAt(s, track.pitOffset + 3.6);
+      const p = track.pointAt(s, track.pitOffset2 + 3.6);
       // Garages sit on the table; never on another part of the track.
       const footprint = [-2, 0, 2].map((dx) => {
-        const q = track.pointAt(track.wrapS(s + dx), track.pitOffset + 3.6);
+        const q = track.pointAt(track.wrapS(s + dx), track.pitOffset2 + 3.6);
         return { x: q.x, z: q.z, r: 1.9 };
       });
       if (footprint.some((c) => this.props.blocked(c, c.r, 0.2, s, 14))) continue;

@@ -70,6 +70,14 @@ export function showSettings(api: ModalApi, current: GameSettings): void {
             </select>
           </label>
           <p class="hint">Low is the one to pick on an older phone; it keeps the frame rate up with a full grid.</p>
+          <h3>On-screen throttle</h3>
+          <label class="setting-row"><span>Throttle</span>
+            <select id="set-throttle">
+              <option value="press" ${settings.throttleMode === 'press' ? 'selected' : ''}>Press — full power while held</option>
+              <option value="slide" ${settings.throttleMode === 'slide' ? 'selected' : ''}>Slide — analog, by finger height</option>
+            </select>
+          </label>
+          <p class="hint">Applies to the touch pedal and the on-screen lever. Keyboard and mouse are always full power; a gamepad trigger is always analog.</p>
         </div>
         <div class="settings-col">
           <h3>Keys — player 1</h3>
@@ -93,6 +101,8 @@ export function showSettings(api: ModalApi, current: GameSettings): void {
     });
     const graphics = modal.querySelector<HTMLSelectElement>('#set-graphics')!;
     graphics.onchange = () => { settings.graphics = graphics.value as GameSettings['graphics']; commit(); };
+    const throttle = modal.querySelector<HTMLSelectElement>('#set-throttle')!;
+    throttle.onchange = () => { settings.throttleMode = throttle.value as GameSettings['throttleMode']; commit(); };
     modal.querySelector<HTMLButtonElement>('[data-reset-keys]')!.onclick = () => {
       settings.keys = JSON.parse(JSON.stringify(DEFAULT_KEYS));
       settings.keys2 = JSON.parse(JSON.stringify(DEFAULT_KEYS_P2));
@@ -148,10 +158,10 @@ function tutorialPages(keys: KeyBindings): TutorialPage[] {
     {
       title: 'Throttle — and only throttle',
       body: touch
-        ? `<p>A slot car follows its slot: you never steer. Your one job is speed. Press the big <b>THROTTLE</b> pedal at the bottom left and slide your finger up — the higher, the more power. Let go to lift off.</p>
+        ? `<p>A slot car follows its slot: you never steer. Your one job is speed. Hold the big <b>THROTTLE</b> pedal at the bottom left for full power; let go to lift off. (Prefer analog power by finger height? Pick <b>Slide</b> under Settings.)</p>
         <p>Lift <b>before</b> a corner, not in it. Listen for the tyres: a <b>screech</b> means the car is sliding at its grip limit — that is the real cue. The amber “LIFT OFF” warning comes on early, as a reminder that a corner is coming.</p>
         <p>There is no brake pedal on a touch screen — like a real slot car, lifting off is all you need.</p>`
-        : `<p>A slot car follows its slot: you never steer. Your one job is speed. Hold ${k('throttle')}, the left mouse button, the right trigger or the on-screen pedal. The throttle is analog — the pedal and trigger give part throttle.</p>
+        : `<p>A slot car follows its slot: you never steer. Your one job is speed. Hold ${k('throttle')}, the left mouse button, the right trigger or the on-screen pedal. The trigger is analog and gives part throttle; the on-screen pedal is full power while held (or analog — Settings).</p>
         <p>Lift <b>before</b> a corner, not in it. Listen for the tyres: a <b>screech</b> means the car is sliding at its grip limit — that is the real cue. The amber “LIFT OFF” warning comes on early, as a reminder that a corner is coming.</p>
         <p>${k('brake')} brakes, but most of the time lifting off is enough.</p>`,
     },
@@ -179,6 +189,8 @@ function tutorialPages(keys: KeyBindings): TutorialPage[] {
     {
       title: 'Pit stops',
       body: `<p>When a card turns red, a big <b>BOX, BOX!</b> warning appears. Hold ${lane} at the painted pit-entry line and the branch takes you into the box lane, from any lane. The box lane has a speed limit.</p>
+        <p>The box lane has <b>two lines</b>. Let go, then press ${lane} again before the branch just after the entry to take the second line and skip a queue at the first box.</p>
+        <p>While your car stands in its box a <b>pit-crew dial</b> appears: stop the spinning pointer in the green with ${lane} (or tap the dial). Green shortens the stop, the bright middle even more, a miss costs a little time.</p>
         <p>The stop takes longer the more fuel goes in and the more worn the tyres are, so stopping too early or too late both cost time. The car merges back onto the track by itself.</p>`,
     },
     {

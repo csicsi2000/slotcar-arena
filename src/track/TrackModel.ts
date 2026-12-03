@@ -8,6 +8,9 @@ const SAMPLES_PER_SEGMENT = 48;
 export const LANE_CHANGE_LENGTH = 9;
 /** Pit-lane and safety-lane entry/exit branch length in metres. */
 export const PIT_BRANCH_LENGTH = 16;
+/** Sideways gap between the two box lines, and the branch that links them. */
+export const PIT_LINE_GAP = 2.6;
+export const PIT_LINE_SWITCH_LENGTH = 8;
 /** Total length of the dedicated safety-car lane. */
 export const SAFETY_LANE_LENGTH = 62;
 
@@ -42,6 +45,12 @@ export class TrackModel {
   readonly laneChangeZones: { s: number; dir: -1 | 0 | 1 }[];
   /** The pit ("box") lane is modelled as one extra lane after the road lanes. */
   readonly pitLane: number;
+  /** The second (outer) box line, so a car can pass a queue at the first. */
+  readonly pitLane2: number;
+  /** Lateral offset of the second box line. */
+  readonly pitOffset2: number;
+  /** Branch point from the first box line onto the second. */
+  readonly pitSwitchS: number;
   /** Where cars stop in the box lane to refuel and change tyres. */
   readonly pitBoxS: number;
   /** Lateral offset of the dedicated safety-car lane (inside of the track). */
@@ -63,7 +72,9 @@ export class TrackModel {
     this.map = map;
     this.laneWidth = map.width / map.laneCount;
     this.pitLane = map.laneCount;
+    this.pitLane2 = map.laneCount + 1;
     this.pitOffset = map.width / 2 + 2.4;
+    this.pitOffset2 = this.pitOffset + PIT_LINE_GAP;
     this.safetyOffset = -(map.width / 2 + 2.4);
     this.buildKnots();
     this.elevations = [...(map.elevations ?? [])].sort((a, b) => a.at - b.at);
@@ -86,6 +97,7 @@ export class TrackModel {
     this.pitExitS = map.pit.end * this.length;
     const pitLength = this.forwardDistance(this.pitEntryS, this.pitExitS);
     this.pitBoxS = this.wrapS(this.pitEntryS + PIT_BRANCH_LENGTH + (pitLength - PIT_BRANCH_LENGTH) * 0.5);
+    this.pitSwitchS = this.wrapS(this.pitEntryS + PIT_BRANCH_LENGTH + 2);
     // The safety car parks in its own lane on the inside of the track, a
     // little after its entry branch; the lane is long enough to accelerate.
     const spot = (map.safetySpot ?? map.pit.start + 0.01) * this.length;
@@ -107,6 +119,7 @@ export class TrackModel {
 
   /** Branch length used when moving between two lanes. */
   branchLength(from: number, to: number): number {
+    if (this.isPitLane(from) && this.isPitLane(to)) return PIT_LINE_SWITCH_LENGTH;
     return this.isPitLane(from) || this.isPitLane(to) ? PIT_BRANCH_LENGTH : LANE_CHANGE_LENGTH;
   }
 
@@ -466,12 +479,13 @@ export class TrackModel {
 
   /** Lateral offset of a lane. The pit lane is a normal extra lane. */
   laneOffset(lane: number): number {
+    if (lane === this.pitLane2) return this.pitOffset2;
     if (this.isPitLane(lane)) return this.pitOffset;
     return (lane - (this.map.laneCount - 1) / 2) * this.laneWidth;
   }
 
   isPitLane(lane: number): boolean {
-    return lane === this.pitLane;
+    return lane === this.pitLane || lane === this.pitLane2;
   }
 
   /** Outermost road lane — the one the pit lane connects to. */
