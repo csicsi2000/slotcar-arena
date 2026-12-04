@@ -81,6 +81,7 @@ export function roadGlyph(
   for (let i = 0; i < uv.count; i++) {
     uv.setXY(i, uv.getX(i) < 0.5 ? u0 : u1, uv.getY(i) < 0.5 ? v0 : v1);
   }
+  geo.userData.decalLift = lift;
   const mesh = new THREE.Mesh(geo, material);
   placeFlat(mesh, track, s, lateral, lift);
   // Text reads from the driver's seat: its top points down the road.
@@ -111,6 +112,7 @@ export function flatDecal(
     }),
   );
   placeFlat(mesh, track, s, lateral, 0.07);
+  mesh.geometry.userData.decalLift = 0.07;
   return mesh;
 }
 

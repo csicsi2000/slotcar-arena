@@ -24,7 +24,7 @@ function layoutKey(map: MapDefinition): string {
   let sum = 0;
   for (const p of map.points) sum = (sum * 31 + p.x * 7 + p.z * 13) % 1e9;
   for (const e of map.elevations ?? []) sum = (sum * 31 + e.at * 1000 + e.height) % 1e9;
-  return `${map.id}|${map.points.length}|${sum.toFixed(2)}|${(map.crossings ?? []).join(',')}`;
+  return `${map.id}|${map.width}|${map.laneCount}|${map.points.length}|${sum.toFixed(2)}|${(map.crossings ?? []).join(',')}`;
 }
 
 /** The track's real, spline-smoothed outline (the same centreline the cars
@@ -60,7 +60,7 @@ export function mapOutline(map: MapDefinition): MapOutline | null {
       start: { x: s0.pos.x, z: s0.pos.z },
       startDir: { x: s0.tangent.x, z: s0.tangent.z },
       minX, maxX, minZ, maxZ,
-      roadWidth: map.width,
+      roadWidth: track.map.width,
     };
   } catch {
     outline = null;

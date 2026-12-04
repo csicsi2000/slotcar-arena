@@ -1,14 +1,14 @@
 import * as THREE from 'three';
 import type { Theme } from '../core/types';
 import {
-  branchProfile, LANE_CHANGE_LENGTH, PIT_BRANCH_LENGTH, PIT_LINE_SWITCH_LENGTH, SAFETY_LANE_LENGTH, type TrackModel,
+  BANK_SHELF, branchProfile, LANE_CHANGE_LENGTH, PIT_BRANCH_LENGTH, PIT_LINE_SWITCH_LENGTH, SAFETY_LANE_LENGTH, type TrackModel,
 } from '../track/TrackModel';
 import { PropSpace } from './PropSpace';
 import { batchStatic, keepUnbatched } from './batchStatic';
 import { PropKit, hash01 } from './PropKit';
 import { buildScenery, type SceneryContext } from './Scenery';
 import { buildPitComplex, garageFront } from './PitComplex';
-import { flatDecal, roadGlyph, roadLetteringTexture, textTexture, type RoadGlyph } from './paint';
+import { GROUND_COLORS, flatDecal, roadGlyph, roadLetteringTexture, textTexture, type RoadGlyph } from './paint';
 
 interface RibbonOptions {
   colorFn?: (s: number) => number;
@@ -64,6 +64,7 @@ function makeRibbonGeometry(
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
+  geometry.userData.decalLift = yOffset;
   return geometry;
 }
 
@@ -170,6 +171,7 @@ export function makeCenterStrip(
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
+  geometry.userData.decalLift = yOffset;
   return geometry;
 }
 
@@ -209,7 +211,29 @@ function makeBetweenRibbon(
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
+  geometry.userData.decalLift = yOffset;
   return geometry;
+}
+
+/**
+ * The road is a stack of flat layers (apron, asphalt, lane-changer plates,
+ * grooves, rails, lines, kerbs, grid boxes, lettering) only millimetres
+ * apart. From the overview camera hundreds of metres away a millimetre is
+ * below the depth buffer's resolution, so the layers flickered through each
+ * other and the grass showed through the asphalt. Each layer gets a polygon
+ * offset in proportion to its lift (1 unit per mm), which keeps the stacking
+ * order at any distance while the physical lift still handles close-ups.
+ */
+function stackDecals(root: THREE.Object3D): void {
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    const lift = mesh.isMesh ? mesh.geometry.userData.decalLift : undefined;
+    if (typeof lift !== 'number' || lift <= 0 || Array.isArray(mesh.material)) return;
+    const material = mesh.material as THREE.Material;
+    material.polygonOffset = true;
+    material.polygonOffsetFactor = 0;
+    material.polygonOffsetUnits = -Math.round(lift * 1000);
+  });
 }
 
 function checkerTexture(): THREE.CanvasTexture {
@@ -273,6 +297,21 @@ export class TrackRenderer {
     const apronMat = standardMaterial(false, 0.85);
     apronMat.color.setHex(theme === 'night' ? 0x0d1018 : 0x1a1f2b);
     this.add(new THREE.Mesh(apronGeo, apronMat));
+
+    // Banked corners raise their outside edge; a grass embankment runs from
+    // the shelf behind the kerb down to the ground so the turn sits on a
+    // solid bank instead of floating.
+    if (track.map.banking) {
+      const turf = new THREE.Color(GROUND_COLORS[theme].dark).getHex();
+      for (const side of [-1, 1] as const) {
+        const top = (s: number) => side * (half + BANK_SHELF);
+        const foot = (s: number) => side * (half + (track.bankRaisedSide(s) === side ? track.bankFootprint(s) : BANK_SHELF));
+        this.add(new THREE.Mesh(
+          makeBetweenRibbon(track, 0, L, side < 0 ? foot : top, side < 0 ? top : foot, 0.003, turf),
+          standardMaterial(true, 1),
+        ));
+      }
+    }
 
     // Textured asphalt road surface. Later passes sit a hair higher so a flat
     // crossing shows one surface cleanly instead of flickering.
@@ -398,6 +437,7 @@ export class TrackRenderer {
     buildPitComplex(scenery);
     buildScenery(scenery);
 
+    stackDecals(this.group);
     // Hundreds of trackside meshes share a handful of looks: bake them into
     // one mesh per look so phones issue a few dozen draw calls, not ~1000.
     this.disposables.push(...batchStatic(this.group), kit);
@@ -473,6 +513,8 @@ export class TrackRenderer {
       const include = (s: number, y: number) => {
         const k = track.curvatureAt(s);
         if (y > 0.15 || Math.abs(k) < 0.028 || (k > 0 ? 1 : -1) !== outside) return false;
+        // A banked turn has its embankment there instead.
+        if (track.bankRaisedSide(s) !== 0) return false;
         if (outside > 0 ? pitArea(s) : track.inSafetyLane(s)) return false;
         return !track.nearFlatCrossing(s, 10);
       };

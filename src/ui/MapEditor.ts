@@ -3,7 +3,7 @@ import { planBridges } from '../track/Crossings';
 import { uid } from '../core/types';
 import { validateMap } from '../track/MapFormat';
 import { checkTrack, type TrackIssues } from '../track/TrackCheck';
-import { TrackModel } from '../track/TrackModel';
+import { TrackModel, roadWidthFor } from '../track/TrackModel';
 import { STARTER_PIT, chainGap, piecesToMap, sanitizePieces, starterPieces } from '../track/Pieces';
 import { encodeTrackLink } from '../track/ShareLink';
 import { PieceEditor } from './PieceEditor';
@@ -447,12 +447,18 @@ export class MapEditor {
     name.oninput = () => { this.map.name = name.value || 'Untitled'; };
     author.oninput = () => { this.map.author = author.value; };
     theme.onchange = () => { this.map.theme = theme.value as Theme; this.draw(); };
+    // More lanes need a wider road, so cars can run side by side.
+    const fitWidth = () => {
+      this.map.width = roadWidthFor(this.map);
+      width.value = String(this.map.width);
+      (this.root.querySelector('#ed-width-v') as HTMLElement).textContent = `${this.map.width.toFixed(1)} m`;
+    };
     width.oninput = () => {
       this.map.width = Number(width.value);
-      (this.root.querySelector('#ed-width-v') as HTMLElement).textContent = `${this.map.width.toFixed(1)} m`;
+      fitWidth();
       this.draw();
     };
-    lanes.onchange = () => { this.map.laneCount = Number(lanes.value); this.draw(); };
+    lanes.onchange = () => { this.map.laneCount = Number(lanes.value); fitWidth(); this.draw(); };
     pit0.oninput = () => {
       this.map.pit.start = Number(pit0.value) / 100;
       (this.root.querySelector('#ed-pit0-v') as HTMLElement).textContent = `${pit0.value}%`;

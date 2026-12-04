@@ -880,9 +880,13 @@ function deckBelow(car: CarState, track: TrackModel): number | null {
   car.slideS = s;
   const sample = track.sampleAt(s);
   const lateral = (car.world.x - sample.pos.x) * sample.normal.x + (car.world.z - sample.pos.z) * sample.normal.z;
-  const edge = track.map.width / 2 + PHYSICS.deckOverhang + PHYSICS.deckTipMargin;
+  const half = track.map.width / 2;
+  // The raised side of a banked turn carries on as a shelf and an embankment
+  // down to the ground, so a car sliding off it rides down the bank.
+  const banked = track.bankRaisedSide(s) === Math.sign(lateral);
+  const edge = half + (banked ? track.bankFootprint(s) : PHYSICS.deckOverhang + PHYSICS.deckTipMargin);
   if (Math.abs(lateral) > edge) return null;
-  const y = track.surfaceY(s, clamp(lateral, -track.map.width / 2, track.map.width / 2));
+  const y = track.surfaceY(s, banked ? lateral : clamp(lateral, -half, half));
   if (y < 0.15) return null;
   // A car skidding along its own road follows the surface up a ramp or a
   // climb (the change per step is small); a falling car only lands on a

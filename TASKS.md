@@ -51,6 +51,8 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Make the small track preview pictures less blocky: they now draw the real spline-smoothed centreline at road width, with bridges passing over the road below and a chequered start line.
 - [x] Show each track's length in the track list so players know how long a lap is before choosing it.
 - [x] Add bigger circuits with much longer straights: Redline Motorplex (a ~460 m pit straight and a stadium section), Saltflat Superoval (a banked tri-oval with a bus-stop chicane) and Copperhead Coil (a two-turn spiral that bridges back over its own ring road). Each has a near-straight kink behind the line so the whole grid stands on the straight.
+- [x] Widen 3- and 4-lane tracks so cars in neighbouring lanes fit side by side (lanes are at least 2.6 m), and add three multilane circuits: Quadrant Raceway (4 lanes), Riverside Club (3 lanes) and Neon Quad Arena (4 lanes, night).
+- [x] Fix banked turns: they leaned outward and their low edge sank into the ground. Corners now lean into the turn with the inside edge resting on the ground and the outside raised on a grass embankment; cars pitch with the ramps in and out, and a car sliding off the raised side rides down the bank.
 
 ## Track editor
 
@@ -73,6 +75,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Remove the placeholder scenery: several tree species (autumn colours at dusk), shrubs and rocks, covered grandstands full of fans, spectator banks along the straights, marshal posts at the sharp bends, a TV camera tower, a paddock fan zone, and gravel traps behind the kerbs. Built from shared vertex-coloured parts, so draw calls went down, not up.
 - [x] Paint a proper starting grid: a box per slot with the grid number, POLE on the first.
 - [x] Give the pit lane real buildings and a clear pit box: a continuous garage row in team colours with hospitality suites and a race-control tower, a lit PIT STOP gantry, red-and-yellow service boxes with BOX lettering, PIT IN / PIT OUT, a crew waiting at the box and a proper pit wall.
+- [x] Fix z-fighting on the track: from the overview the grass showed through the asphalt and grooves and lines flickered. The camera's near plane now scales with its distance, and each road layer gets a polygon offset matching its height.
 
 ## HUD & camera
 
@@ -98,7 +101,6 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Give the host a distinct UI when they are hosting a room (host controls/status vs. guest view).
 - [x] Replace full-SDP invite links with short room codes so guests join with one link or tap and no reply copy-paste. Done with the free public PeerJS server (`0.peerjs.com`) plus its TURN relay; manual links remain as a fallback. The Cloudflare `RoomSignaller` in `src/net/signalling.ts` is still unused, if we ever want our own service.
 - [x] Party mode: the host runs the room on a big screen without a car. Players join by scanning a QR code or opening the link on their phones. The host starts the race and the screen shows a TV broadcast: an auto-director camera (trackside, chase, onboard, helicopter, overview), highlight replays, a timing tower with live gaps, a lower third, pop-ups for broadcast moments, a live track map and a podium classification.
-- [ ] Add a free TURN fallback so players behind symmetric NAT can connect (Cloudflare Realtime TURN, short-lived credentials issued by the Worker). *Prepared: the room protocol carries `ice` servers and P2P.setIceServers applies them; needs the Worker to mint the credentials.*
 
 ## F1 race weekend
 
@@ -130,5 +132,5 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] AI: corner speed and braking planned from the track, racecraft (follow, set up, pass, defend), and a fuel and tyre strategy. Hard is now about 25% faster than before and Easy, Medium and Hard finish in that order.
 - [x] Code health: input moved to Input.ts and settings to Settings.ts; new screens in ui/Panels.ts.
 - [x] Browser smoke test (`npm run test:e2e`, Playwright in installed Chrome): boot, quick race, two tabs connecting.
-- [ ] Mobile performance on a real phone. *Static trackside meshes are now merged per material (`src/render/batchStatic.ts`): night Port Lumière's track scenery went from ~716 objects / 320 shadow casters to 80 / 13, and in-game it is ~142 draw calls with 8 cars. Still to do: measure on a real phone; the cars are now the biggest share.* Desktop measurements with an 8-car field on night Port Lumière at phone size: about 1000 draw calls on high or medium and 478 on low. Batching trackside objects (instancing) would help weaker phones.
+- [ ] Mobile performance on a real phone. *Static trackside meshes are now merged per material (`src/render/batchStatic.ts`): night Port Lumière's track scenery went from ~716 objects / 320 shadow casters to 80 / 13, and in-game it is ~142 draw calls with 8 cars. Cars are now batched too: each car's static bodywork is baked into one mesh per material and the four wheels are instanced (seven parts each, one InstancedMesh per part), so a car went from ~79 meshes to ~22; with three cars on Port Lumière a frame dropped from ~300 to ~164 draw calls. Still to do: measure on a real phone.* Desktop measurements with an 8-car field on night Port Lumière at phone size: about 1000 draw calls on high or medium and 478 on low. Batching trackside objects (instancing) would help weaker phones.
 - [x] Split the network code out of Game.ts into its own module: `src/net/NetSession.ts` (transport, messages, reconnect, snapshot/input streams) and `src/net/Roster.ts` (the host's per-peer bookkeeping, unit-tested).

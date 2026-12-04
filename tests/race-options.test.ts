@@ -88,9 +88,19 @@ describe('banked corners', () => {
     }
     expect(banked.cornerSpeedLimit(corner)).toBeGreaterThan(flat.cornerSpeedLimit(corner) * 1.1);
     expect(Math.abs(banked.bankAt(corner))).toBeGreaterThan(0.2);
-    // The outside of the corner sits higher than the inside.
-    const inside = Math.sign(banked.curvatureAt(corner)) * 3;
-    expect(banked.surfaceY(corner, -inside)).toBeGreaterThan(banked.surfaceY(corner, inside));
+    // The outside of the corner sits higher than the inside. Work out which
+    // side is the inside from the geometry: the road ahead bends toward it.
+    const here = banked.sampleAt(corner);
+    const ahead = banked.pointAt(corner + 6, 0);
+    const toward = (ahead.x - here.pos.x) * here.normal.x + (ahead.z - here.pos.z) * here.normal.z;
+    const inside = Math.sign(toward) * 3;
+    expect(banked.surfaceY(corner, -inside)).toBeGreaterThan(banked.surfaceY(corner, inside) + 0.5);
+    // The turn is lifted, not sunk: its low edge rests on the table.
+    const half = banked.map.width / 2;
+    expect(banked.surfaceY(corner, Math.sign(inside) * half)).toBeCloseTo(banked.heightAtS(corner), 6);
+    for (let lat = -half - 8; lat <= half + 8; lat += 0.5) {
+      expect(banked.surfaceY(corner, lat)).toBeGreaterThanOrEqual(banked.heightAtS(corner) - 1e-9);
+    }
     // Flat maps are untouched.
     expect(flat.bankAt(corner)).toBe(0);
     expect(flat.surfaceY(corner, 3)).toBe(flat.heightAtS(corner));

@@ -183,7 +183,25 @@ export class CameraController {
     this.camera.lookAt(this.look);
     if (snap) this.camera.fov = fov;
     else this.camera.fov = lerp(this.camera.fov, fov, 1 - Math.exp(-6 * dt));
+    this.fitClipPlanes(false);
     this.camera.updateProjectionMatrix();
+  }
+
+  /**
+   * Scale the near and far planes with how far the camera stands from what it
+   * looks at. Depth precision is set mostly by the near plane: at a fixed
+   * 0.1 m the overview, hundreds of metres up, could not separate the road's
+   * millimetre-thin layers or even the asphalt from the grass. The cockpit
+   * keeps the short near plane, since the car's own nose is right there.
+   */
+  private fitClipPlanes(cockpit: boolean): boolean {
+    const d = cockpit ? 0 : this.camera.position.distanceTo(this.look);
+    const near = clamp(d * 0.02, 0.1, 25);
+    const far = Math.max(1200, d + this.radius * 3);
+    if (Math.abs(near - this.camera.near) < this.camera.near * 0.01 && far === this.camera.far) return false;
+    this.camera.near = near;
+    this.camera.far = far;
+    return true;
   }
 
   update(dt: number, focus?: CarVisual, other?: CarVisual): void {
@@ -211,7 +229,7 @@ export class CameraController {
       const carQuaternion = new THREE.Quaternion().setFromEuler(new THREE.Euler(
         focus.deslotted ? 0 : slip * 0.22 - this.track.bankAt(focus.s),
         -heading - slip,
-        focus.deslotted ? 0 : this.track.slopeAt(focus.s),
+        focus.deslotted ? 0 : this.track.slopeAt(focus.s, focus.lateral),
         'YZX',
       ));
       const helmet = cockpitEye(styleOf(focus));
@@ -282,6 +300,7 @@ export class CameraController {
       this.camera.fov = lerp(this.camera.fov, targetFov, 1 - Math.exp(-8 * dt));
       this.camera.updateProjectionMatrix();
     }
+    if (this.fitClipPlanes(this.mode === 'driver' && !!focus)) this.camera.updateProjectionMatrix();
   }
 
   resize(aspect: number): void {

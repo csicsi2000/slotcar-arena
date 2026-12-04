@@ -13,6 +13,22 @@ export const PIT_LINE_GAP = 2.6;
 export const PIT_LINE_SWITCH_LENGTH = 8;
 /** Total length of the dedicated safety-car lane. */
 export const SAFETY_LANE_LENGTH = 62;
+/**
+ * Narrowest a road lane may be. A car is 1.9 m wide, so this leaves room for
+ * cars in neighbouring lanes to run side by side with a visible gap. Maps
+ * whose width is too small for their lane count are widened to fit.
+ */
+export const MIN_LANE_WIDTH = 2.6;
+/** Flat shelf (kerb and apron) beyond the raised edge of a banked corner. */
+export const BANK_SHELF = 1.3;
+/** Fall of the grass embankment below that shelf, metres per metre. */
+export const BANK_SLOPE = 0.7;
+
+/** The road width a map is actually built with: its own, or wider if its
+ * lanes would otherwise be too narrow for cars to run side by side. */
+export function roadWidthFor(map: Pick<MapDefinition, 'width' | 'laneCount'>): number {
+  return Math.max(map.width, map.laneCount * MIN_LANE_WIDTH);
+}
 
 /**
  * Lateral progress (0..1) along a lane-change branch at fraction t of its
@@ -80,11 +96,16 @@ export class TrackModel {
 
   private elevations: ElevationPoint[];
   private knots: number[] = [];
-  /** Signed bank angle (radians) per sample: positive leans toward +normal
-   * (the inside of a left-hand… i.e. positive-curvature corner). */
+  /** Signed bank angle (radians) per sample: positive lowers the +normal
+   * side. A corner with positive curvature bends toward -normal, so its
+   * inside is the -normal side and its bank is negative. */
   private banks: number[] = [];
 
   constructor(map: MapDefinition) {
+    // Everything downstream (physics, renderer, pit and scenery placement)
+    // reads track.map.width, so widen the map here once.
+    const width = roadWidthFor(map);
+    if (width !== map.width) map = { ...map, width };
     this.map = map;
     this.laneWidth = map.width / map.laneCount;
     this.pitLane = map.laneCount;
@@ -321,7 +342,8 @@ export class TrackModel {
       // Gentle kinks (radius > ~400 m) do not lean at all.
       const k = Math.abs(sample.curvature);
       if (k < 0.0025 || sample.y > 0.3 || this.nearFlatCrossing(sample.s, 2)) return 0;
-      return Math.sign(sample.curvature) * maxRad * Math.min(1, Math.sqrt(k / kRef));
+      // Lean into the turn: lower the inside (-normal when k > 0).
+      return -Math.sign(sample.curvature) * maxRad * Math.min(1, Math.sqrt(k / kRef));
     });
     const RADIUS = 12;
     let source = raw;
@@ -368,14 +390,35 @@ export class TrackModel {
   }
 
   /** Height of the road surface at s and a lateral offset, including the
-   * bank: the road rotates about its centreline, and anything beyond the
-   * road edge (pit and safety lanes, kerbs) sits at the edge's height. */
+   * bank. A banked corner tilts across the road with its inside edge resting
+   * on the ground and its outside edge raised, like a speedway turn. Beyond
+   * the raised edge a flat shelf carries the kerb and apron, then a grass
+   * embankment runs down to the ground; beyond the low edge it is flat. */
   surfaceY(s: number, lateral: number): number {
     const y = this.heightAtS(s);
     const bank = this.bankAt(s);
     if (bank === 0) return y;
     const half = this.map.width / 2;
-    return y - Math.sin(bank) * clamp(lateral, -half, half);
+    const tilt = Math.sin(bank);
+    let h = Math.abs(tilt) * half - tilt * clamp(lateral, -half, half);
+    const beyond = Math.abs(lateral) - half - BANK_SHELF;
+    if (beyond > 0) h = Math.max(0, h - beyond * BANK_SLOPE);
+    return y + h;
+  }
+
+  /** Which side (+1 / -1 along the normal) a banked corner raises at s; 0 when flat. */
+  bankRaisedSide(s: number): -1 | 0 | 1 {
+    const bank = this.bankAt(s);
+    if (Math.abs(bank) < 1e-4) return 0;
+    return bank > 0 ? -1 : 1;
+  }
+
+  /** How far past the raised road edge the shelf and embankment reach at s. */
+  bankFootprint(s: number): number {
+    const bank = this.bankAt(s);
+    if (Math.abs(bank) < 1e-4) return 0;
+    const top = 2 * Math.abs(Math.sin(bank)) * (this.map.width / 2);
+    return BANK_SHELF + top / BANK_SLOPE;
   }
 
   private segmentLength(index: number): number {
@@ -405,9 +448,11 @@ export class TrackModel {
    * across a couple of metres either side — roughly one car wheelbase — so
    * a pitched car's axles rest on the gradient the way its wheels do.
    */
-  slopeAt(s: number): number {
+  slopeAt(s: number, lateral = 0): number {
     const halfWheelbase = 1.35;
-    const rise = this.heightAtS(s + halfWheelbase) - this.heightAtS(s - halfWheelbase);
+    // The surface height, so a car also pitches up and down the ramps into
+    // and out of a banked corner.
+    const rise = this.surfaceY(s + halfWheelbase, lateral) - this.surfaceY(s - halfWheelbase, lateral);
     return Math.atan2(rise, halfWheelbase * 2);
   }
 

@@ -2,7 +2,7 @@ import type { ElevationPoint, MapDefinition } from '../core/types';
 import { withAutoBridges } from './Crossings';
 import { ALL_SPECS, F1_SPECS, polygonToElements, type CircuitSpec } from './circuitSpecs';
 import { buildTrack, pickLaneChanges, type CornerInfo } from './TrackBuilder';
-import { TrackModel } from './TrackModel';
+import { TrackModel, roadWidthFor } from './TrackModel';
 
 /**
  * Assembles the authored circuit specs into playable maps. The corner
@@ -39,8 +39,8 @@ export function assembleCircuit(spec: CircuitSpec): { map: MapDefinition; corner
     name: spec.name,
     author: 'SlotCar Arena',
     theme: spec.theme,
-    width: spec.width,
-    laneCount: 2,
+    width: roadWidthFor({ width: spec.width, laneCount: spec.lanes ?? 2 }),
+    laneCount: spec.lanes ?? 2,
     points: built.points,
     pit: { start: f[spec.pitFrom], end: f[spec.pitTo] },
     safetySpot: f[spec.safety],

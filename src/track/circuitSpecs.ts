@@ -65,6 +65,8 @@ export interface CircuitSpec {
   description: string;
   theme: 'day' | 'dusk' | 'night';
   width: number;
+  /** Road lanes (2 when left out). The road is widened to fit them. */
+  lanes?: 2 | 3 | 4;
   /** Closed polygon of corner points, in lap order. */
   points: Waypoint[];
   pitFrom: string;
@@ -592,6 +594,67 @@ const COPPERHEAD: CircuitSpec = {
   ],
 };
 
+const QUADRANT: CircuitSpec = {
+  id: 'builtin_quadrant_raceway',
+  name: 'Quadrant Raceway',
+  description: 'A four-lane superspeedway: one enormous front stretch, four banked turns and room for the whole field to run side by side. Pick your lane, then pick your moment.',
+  theme: 'day',
+  width: 10.4,
+  lanes: 4,
+  banking: 14,
+  pitFrom: 'quad_pit0',
+  pitTo: 'quad_pit1',
+  safety: 'quad_safety',
+  points: [
+    W(140, 0, 38, 'Turn 1', { quad_pit0: 0.18, quad_pit1: 0.74, quad_safety: 0.94 }),
+    W(140, 90, 38, 'Turn 2'),
+    W(-140, 90, 38, 'Turn 3'),
+    W(-140, 0, 38, 'Turn 4'),
+  ],
+};
+
+const RIVERSIDE: CircuitSpec = {
+  id: 'builtin_riverside_club',
+  name: 'Riverside Club',
+  description: 'A three-lane club circuit along the river: Weir corner, the Boathouse sweep, the tight Chapel kink against the grain and the Willow hairpin before the long run past the pits.',
+  theme: 'day',
+  width: 7.8,
+  lanes: 3,
+  pitFrom: 'river_pit0',
+  pitTo: 'river_pit1',
+  safety: 'river_safety',
+  points: [
+    W(120, 0, 26, 'Weir corner', { river_pit0: 0.18, river_pit1: 0.74, river_safety: 0.94 }),
+    W(140, 70, 24, 'Boathouse'),
+    W(60, 95, 30, 'Lock bend'),
+    W(10, 60, 22, 'Chapel kink'),
+    W(-50, 95, 26, 'Towpath'),
+    W(-130, 70, 24, 'Willow hairpin'),
+    W(-120, 0, 28, 'Ferry bend'),
+  ],
+};
+
+const NEON_QUAD: CircuitSpec = {
+  id: 'builtin_neon_quad',
+  name: 'Neon Quad Arena',
+  description: 'Four lanes under the arena lights: two fast sweepers at each end and the Underpass dip in the middle of the back stretch, where the inside lane suddenly becomes the outside one.',
+  theme: 'night',
+  width: 10.4,
+  lanes: 4,
+  pitFrom: 'nquad_pit0',
+  pitTo: 'nquad_pit1',
+  safety: 'nquad_safety',
+  points: [
+    W(150, 0, 32, 'Turn 1', { nquad_pit0: 0.18, nquad_pit1: 0.74, nquad_safety: 0.94 }),
+    W(160, 90, 30, 'Turn 2'),
+    W(40, 110, 34, 'Arena bend'),
+    W(0, 70, 26, 'Underpass'),
+    W(-40, 110, 34, 'Scoreboard bend'),
+    W(-160, 90, 30, 'Turn 5'),
+    W(-150, 0, 32, 'Turn 6'),
+  ],
+};
+
 export const F1_SPECS: CircuitSpec[] = [PINEWOOD, ARDENWALD, PORT_LUMIERE, KUROGANE, LAGOA_VERDE, HAWKSMOOR, DUSTBOWL];
-export const ORIGINAL_SPECS: CircuitSpec[] = [NEON_CITY, ALPINE, SUNSET, TRIPLE_KNOT, REDLINE, SALTFLAT, COPPERHEAD];
+export const ORIGINAL_SPECS: CircuitSpec[] = [NEON_CITY, ALPINE, SUNSET, TRIPLE_KNOT, REDLINE, SALTFLAT, COPPERHEAD, QUADRANT, RIVERSIDE, NEON_QUAD];
 export const ALL_SPECS: CircuitSpec[] = [...F1_SPECS, ...ORIGINAL_SPECS];

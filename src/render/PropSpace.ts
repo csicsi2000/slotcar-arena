@@ -41,8 +41,12 @@ export class PropSpace {
       this.spacing[i] = Math.hypot(next.pos.x - track.samples[i].pos.x, next.pos.z - track.samples[i].pos.z);
       let lo = -half;
       let hi = half;
-      if (track.forwardDistance(track.pitEntryS, s) <= pitLen) hi = track.pitOffset2 + 1.6;
-      if (track.inSafetyLane(s)) lo = track.safetyOffset - 1.6;
+      // A banked turn's shelf and embankment are part of the corridor.
+      const raised = track.bankRaisedSide(s);
+      if (raised > 0) hi += track.bankFootprint(s);
+      else if (raised < 0) lo -= track.bankFootprint(s);
+      if (track.forwardDistance(track.pitEntryS, s) <= pitLen) hi = Math.max(hi, track.pitOffset2 + 1.6);
+      if (track.inSafetyLane(s)) lo = Math.min(lo, track.safetyOffset - 1.6);
       this.lo[i] = lo;
       this.hi[i] = hi;
     }

@@ -3,12 +3,15 @@ import { CAR_COLORS, driftAngle, sanitizeDesign } from '../core/types';
 import type { CarVisual, Vec2 } from '../core/types';
 import { PHYSICS } from '../physics/CarPhysics';
 import type { TrackModel } from '../track/TrackModel';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { batchStatic, keepUnbatched } from './batchStatic';
 
 interface CarObject {
   group: THREE.Group;
   ring: THREE.Mesh;
   alert: THREE.Mesh;
-  wheels: THREE.Mesh[];
+  /** The four wheels drawn as instances, one InstancedMesh per wheel part. */
+  wheels: WheelSet;
   brakeGlows: THREE.Mesh[];
   sparks: THREE.Mesh[];
   /** Night headlights: two glowing bulbs, a road pool and a local-only spot. */
@@ -22,6 +25,47 @@ interface CarObject {
    * blower): hidden while this car is seen from its own cockpit. */
   cockpitHide: THREE.Object3D[];
   disposables: { dispose(): void }[];
+}
+
+/**
+ * The four wheels of a car. Each wheel is seven parts (tyre, sidewall, rim,
+ * hub, three spokes); drawn one by one that was 28 draw calls per car (56 with
+ * shadows). Every part is one InstancedMesh with four instances instead, and
+ * the spin is applied to the instance matrices.
+ */
+class WheelSet {
+  spin = 0;
+  private readonly parts: THREE.InstancedMesh[];
+  private readonly matrix = new THREE.Matrix4();
+  private readonly rotation = new THREE.Quaternion();
+  private readonly unit = new THREE.Vector3(1, 1, 1);
+  private readonly axis = new THREE.Vector3(0, 0, 1);
+
+  constructor(parts: THREE.InstancedMesh[], private readonly centres: THREE.Vector3[]) {
+    this.parts = parts;
+    this.update();
+  }
+
+  /** Turn the wheels by `angle` radians (negative rolls forward). */
+  turn(angle: number): void {
+    if (angle === 0) return;
+    this.spin = (this.spin + angle) % (Math.PI * 2);
+    this.update();
+  }
+
+  private update(): void {
+    this.rotation.setFromAxisAngle(this.axis, this.spin);
+    this.centres.forEach((centre, i) => {
+      this.matrix.compose(centre, this.rotation, this.unit);
+      for (const part of this.parts) part.setMatrixAt(i, this.matrix);
+    });
+    for (const part of this.parts) {
+      part.instanceMatrix.needsUpdate = true;
+      // The instances move inside the car, so the default bounds (from the
+      // single template wheel) would cull them wrongly.
+      part.frustumCulled = false;
+    }
+  }
 }
 
 /** Visual scale for all cars. Slot cars read far better when they are chunky. */
@@ -709,34 +753,31 @@ export class CarRenderer {
     const caliperGeo = new THREE.BoxGeometry(0.1, 0.14, 0.1);
     disposables.push(tyreGeo, wallGeo, rimOuterGeo, hubGeo, spokeGeo, discGeo, caliperGeo);
 
-    const wheels: THREE.Mesh[] = [];
     const wheelZ = rig.wheelZ;
+    const centres: THREE.Vector3[] = [];
     for (const x of [0.92, -0.92]) {
       for (const z of [wheelZ, -wheelZ]) {
-        const wheelGroup = new THREE.Mesh(tyreGeo, tyreMat);
-        wheelGroup.position.set(x, 0.36, z);
-        wheelGroup.castShadow = true;
-
-        const wall = new THREE.Mesh(wallGeo, tyreWallMat);
-        const rim = new THREE.Mesh(rimOuterGeo, rimMat);
-        const hub = new THREE.Mesh(hubGeo, caliperMat);
-        wheelGroup.add(wall, rim, hub);
-
-        for (let k = 0; k < 3; k++) {
-          const spoke = new THREE.Mesh(spokeGeo, chromeMat);
-          spoke.rotation.z = (k * Math.PI) / 3;
-          wheelGroup.add(spoke);
-        }
-
+        centres.push(new THREE.Vector3(x, 0.36, z));
         // Static brake disc and red caliper inside the wheel
         const disc = new THREE.Mesh(discGeo, discMat);
         disc.position.set(x, 0.36, z * 0.85);
         const caliper = new THREE.Mesh(caliperGeo, caliperMat);
         caliper.position.set(x - 0.1, 0.4, z * 0.86);
-        group.add(wheelGroup, disc, caliper);
-        wheels.push(wheelGroup);
+        group.add(disc, caliper);
       }
     }
+    const spokesGeo = mergeGeometries([0, 1, 2].map((k) => spokeGeo.clone().rotateZ((k * Math.PI) / 3)));
+    disposables.push(spokesGeo);
+    const wheelParts = ([
+      [tyreGeo, tyreMat, true], [wallGeo, tyreWallMat, false], [rimOuterGeo, rimMat, false],
+      [hubGeo, caliperMat, false], [spokesGeo, chromeMat, false],
+    ] as const).map(([geo, mat, shadow]) => {
+      const part = new THREE.InstancedMesh(geo, mat, centres.length);
+      part.castShadow = shadow;
+      group.add(part);
+      return part;
+    });
+    const wheels = new WheelSet(wheelParts, centres);
 
     // Headlights & glowing brake/tail lights
     addBox([0.12, 0.12, 0.26], [1.38, 0.44, 0.44], headMat);
@@ -830,6 +871,12 @@ export class CarRenderer {
     group.scale.setScalar(CAR_SCALE);
     const cockpitHide: THREE.Object3D[] = [];
     group.traverse((node) => { if (node.userData.cockpitHide) cockpitHide.push(node); });
+    // Bake the static bodywork into one mesh per material: a car is ~60
+    // separate parts otherwise, and with a full field the cars were most of
+    // the frame's draw calls. Parts shown, hidden or moved at run time stay
+    // separate.
+    for (const node of [ring, alert, label, headlights, ...sparks, ...brakeGlows, ...cockpitHide]) keepUnbatched(node);
+    disposables.push(...batchStatic(group));
     return {
       group, ring, alert, wheels, brakeGlows, sparks, headlights, spot, label, labelKey: '',
       buildKey: `${colorIndex}|${style}`, disposables, cockpitHide,
@@ -975,7 +1022,7 @@ export class CarRenderer {
       // on a descent — instead of sitting horizontal on slopes. Off the slot
       // the free car's pitch comes from the physics (tipping off a deck,
       // tumbling, bouncing on landing).
-      obj.group.rotation.z = visual.deslotted ? pitch : track.slopeAt(visual.s);
+      obj.group.rotation.z = visual.deslotted ? pitch : track.slopeAt(visual.s, visual.lateral);
       // Roll: weight transfer banks a drifting car toward the outside of the
       // corner, curvature-signed like the slip yaw above.
       // On banked corners the whole car leans with the road (+lateral is the
@@ -1018,7 +1065,7 @@ export class CarRenderer {
         }
       });
 
-      for (const wheel of obj.wheels) wheel.rotation.z -= visual.speed * 0.018;
+      obj.wheels.turn(-visual.speed * 0.018);
     }
   }
 

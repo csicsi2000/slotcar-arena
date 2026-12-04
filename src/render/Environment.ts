@@ -109,7 +109,12 @@ export class Environment {
       colors[i * 3 + 2] = c.b;
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    const mat = new THREE.MeshStandardMaterial({ map: tex, vertexColors: true, roughness: 0.96, metalness: 0 });
+    const mat = new THREE.MeshStandardMaterial({
+      map: tex, vertexColors: true, roughness: 0.96, metalness: 0,
+      // Push the grass back in depth so it never shows through the road
+      // apron and the paths that lie just above it, however far away.
+      polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 4,
+    });
     const ground = new THREE.Mesh(geo, mat);
     ground.position.set(cx, GROUND_Y, cz);
     ground.receiveShadow = true;
