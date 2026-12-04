@@ -10,7 +10,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Automatically reslot the player's car after it falls out (instead of requiring manual recovery).
 - [x] Remove manual reslotting entirely — a deslotted car can only wait for the marshal, so coming off always costs the same fixed time.
 - [x] Overall: give the game the feel of real slot-car racing.
-- [ ] Make the cars decelerate faster.
+- [x] Make the cars decelerate faster: the lift-off motor brake is up from 22 to 38 m/s², so releasing the throttle scrubs speed much harder (top speed is unchanged).
 - [x] Raise cornering speed, acceleration and deceleration a bit further.
 - [x] Make deslotting on a bridge look like the car falls off the track.
 - [x] Fix the curvature jitter on the default circuits that deslotted cars on flat track; smoothing now works in metres, not samples.
@@ -44,13 +44,13 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Validate custom tracks live in the editor: overlapping sections, impossible corners, tiny laps and crossed pit/safety lanes block saving and racing.
 - [x] Make "Race this track" a round trip: a Back-to-editor button on the HUD and menu reopens the draft exactly as raced.
 - [x] Extend the track list with more complex circuits: Hawksmoor Airfield, the Dustbowl Ring and Canyon Knot (a trefoil with three bridges).
-- [ ] Make the existing maps bigger so they have longer straights.
-- [ ] Make the small track preview pictures less blocky: draw them to look more like the real track layout.
-- [ ] Show each track's length in the track list so players know how long a lap is before choosing it.
+- [x] Make the existing maps bigger so they have longer straights: every built-in corner polygon is stretched 1.3× with the corner radii kept, so the bends drive the same and the straights grow (laps are ~30% longer). Ghosts from the old layouts are ignored.
+- [x] Make the small track preview pictures less blocky: they now draw the real spline-smoothed centreline at road width, with bridges passing over the road below and a chequered start line.
+- [x] Show each track's length in the track list so players know how long a lap is before choosing it.
 
 ## Track editor
 
-- [ ] Fix the map editor so it is better and more usable overall.
+- [x] Fix the map editor so it is better and more usable overall: freehand undo/redo (Ctrl+Z / Ctrl+Y and buttons), pan (Shift/right/middle drag, two-finger drag), zoom at the cursor, pinch zoom, zoom buttons, Fit view (F), Del removes the selected point, lap length and a direction arrow in freehand, and Clear and Close no longer throw work away silently.
 
 ## Sound
 
@@ -68,6 +68,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 
 ## HUD & camera
 
+- [x] Name the joker lap on screen as "1 PIT TO GO" (then "PIT DONE") so players understand it.
 - [x] Make fuel and tyres prominent HUD elements with icons, plus a clear on-screen "pit now" alert when they run out.
 - [x] Default the camera to follow view.
 - [x] Move the fuel and tyre cards to the bottom-right corner and make them bigger.
@@ -77,7 +78,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 ## Controls & input
 
 - [x] Clean up the controls and remove whatever is no longer needed: one controls table feeds the HUD card, the dialog and the menu hint; the stale P/B pit keys and the dead lane/pit/chat/command network messages are gone.
-- [ ] Remove the brake control: it is overpowered when other players are not using it.
+- [x] Remove the brake control: it is overpowered when other players are not using it. Lifting off is the only braking now, for players and AI alike.
 
 ## Multiplayer
 

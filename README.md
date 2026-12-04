@@ -24,13 +24,14 @@ Then open the URL Vite prints (usually `http://localhost:5173`). Build with `npm
 | Action | Keyboard / mouse | Controller |
 | --- | --- | --- |
 | Throttle (analog) | Drag the **throttle lever** up, hold **left mouse**, or hold **W / ↑** | **Right trigger (RT / R2)** — fully analog |
-| Brake (optional) | **S / ↓** | **Left trigger (LT / L2)** |
 | Lane change / enter box (hold) | **Space**, **F**, **right mouse**, or the **LANE CHANGE** button — held at the painted pit-entry line it takes you into the box from any lane | **A / Cross** or **RB / R1** |
 | Horn (hold) | **E** or the **HORN** button | **X / Square** |
 | Ready up (race weekend) | **R** or the **READY** button | — |
 | Camera view (cycle) | **C** or the **VIEW** button — Follow → **Cockpit** → Overview | **Y / Triangle** |
 | Zoom / pan | Mouse wheel, pinch, on-screen **ZOOM + / −** (also zooms the follow view; the cockpit has no zoom), middle-mouse drag to pan | — |
 | Menu | **Esc** | **Start** |
+
+There is no brake: like a real slot car, lifting off shorts the motor and that is how you slow down.
 
 There is always a compact **Controls** card on screen while driving, and a full **Controls** dialog in the menu and HUD. Both are generated from one table in `src/ui/controls.ts`, so they never disagree.
 
@@ -77,7 +78,7 @@ Play single sessions, or run a full **Race Weekend** F1-style:
 
 **Every race start is the full F1 procedure.** Five red lights come on one a second — on the overhead gantry in the 3D world and on the big start panel — and then go out together after a **random hold of up to three seconds**. The grid is live the whole time: throttle works while the lights are on, so anticipating the start is a skill — but a car that moves before the lights go out is **sent to the back of the grid**. AI drivers never jump and react to lights-out with a human-like delay.
 
-Before a session you can add **0–7 AI opponents** and choose **Easy / Medium / Hard**. AI drivers brake for corners, use lane-change points, defend their line, pit when worn and occasionally make mistakes; the difficulty changes their pace, reaction time and error rate.
+Before a session you can add **0–7 AI opponents** and choose **Easy / Medium / Hard**. AI drivers lift off for corners, use lane-change points, defend their line, pit when worn and occasionally make mistakes; the difficulty changes their pace, reaction time and error rate.
 
 Only the host can start or skip sessions and deploy the safety car manually.
 
