@@ -12,13 +12,13 @@ import type { TrackPiece } from '../core/types';
 type EditorMode = 'freehand' | 'pieces';
 
 const HEAD_HINT: Record<EditorMode, string> = {
-  freehand: 'Click empty space to add a point · drag points to move · right-click a point to delete · “Race this track” brings you straight back here afterwards',
+  freehand: 'Click empty space to add a point · drag points to move · right-click or Del removes a point · Shift-drag, right-drag or middle-drag pans · wheel zooms · Ctrl+Z / Ctrl+Y undo and redo · F fits the view',
   pieces: 'Snap set pieces together from the palette · click a piece to select it, then replace it from the palette or press Del · Ctrl+Z undoes · close the loop to race',
 };
 
 /** Touch screens have no right-click, Del key or Ctrl+Z. */
 const HEAD_HINT_TOUCH: Record<EditorMode, string> = {
-  freehand: 'Tap empty space to add a point · drag points to move · long-press a point to delete · “Race this track” brings you straight back here afterwards',
+  freehand: 'Tap empty space to add a point · drag points to move · long-press a point to delete · two fingers pan and pinch to zoom · Undo reverts',
   pieces: 'Snap set pieces together from the palette · tap a piece to select it, then replace it from the palette or use Delete · Undo reverts · close the loop to race',
 };
 
@@ -59,6 +59,20 @@ export class MapEditor {
   private mode: EditorMode = 'freehand';
   private pieceEditor: PieceEditor | null = null;
   private keyHandler: ((e: KeyboardEvent) => void) | null = null;
+  /** Freehand undo/redo: snapshots of the whole map before each edit. */
+  private history: string[] = [];
+  private future: string[] = [];
+  /** The map as it was opened or last saved, to warn before closing with
+   * unsaved changes. */
+  private cleanKey = '';
+  /** Canvas pan in progress (screen position of the last move). */
+  private panning: { pointer: number; last: Vec2 } | null = null;
+  /** Touch points on the canvas, for two-finger pan and pinch zoom. */
+  private touches = new Map<number, Vec2>();
+  private pinch: { dist: number; mid: Vec2 } | null = null;
+  /** How far the current right-button gesture moved: a click deletes, a drag pans. */
+  private panStart: Vec2 | null = null;
+  private panDistance = 0;
 
   constructor(root: HTMLElement, source: MapDefinition | undefined, callbacks: EditorCallbacks) {
     this.callbacks = callbacks;
@@ -133,7 +147,16 @@ export class MapEditor {
           </div>
           <div class="editor-status" id="ed-status"></div>
         </div>
-        <canvas id="ed-canvas"></canvas>
+        <div class="ed-canvas-wrap">
+          <canvas id="ed-canvas"></canvas>
+          <div class="ed-toolbar" role="toolbar" aria-label="View and history">
+            <button class="btn small freehand-only" data-tool="undo" title="Undo (Ctrl+Z)">↶ Undo</button>
+            <button class="btn small freehand-only" data-tool="redo" title="Redo (Ctrl+Y)">↷ Redo</button>
+            <button class="btn small" data-tool="zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button>
+            <button class="btn small" data-tool="zoom-out" title="Zoom out (−)" aria-label="Zoom out">−</button>
+            <button class="btn small" data-tool="fit" title="Fit the whole track (F)">Fit view</button>
+          </div>
+        </div>
       </div>`;
     root.appendChild(this.root);
 
@@ -171,6 +194,100 @@ export class MapEditor {
     this.observer.observe(this.canvas);
     this.keyHandler = (e) => this.onKey(e);
     window.addEventListener('keydown', this.keyHandler);
+    this.cleanKey = this.mapKey();
+  }
+
+  // --- history, dirty state and view ---------------------------------------
+
+  private mapKey(): string {
+    return JSON.stringify(this.map);
+  }
+
+  /** True when there are edits that were not saved. */
+  get dirty(): boolean {
+    return this.mapKey() !== this.cleanKey;
+  }
+
+  /** Remember the map before a freehand edit so it can be undone. */
+  private remember(): void {
+    if (this.pieceEditor) return;
+    const key = this.mapKey();
+    if (this.history[this.history.length - 1] === key) return;
+    this.history.push(key);
+    if (this.history.length > 120) this.history.shift();
+    this.future = [];
+  }
+
+  private undo(): void {
+    if (this.pieceEditor) { this.pieceEditor.undo(); return; }
+    const prev = this.history.pop();
+    if (!prev) { this.setStatus('Nothing to undo', false); return; }
+    this.future.push(this.mapKey());
+    this.restore(prev);
+    this.setStatus('Undone', false);
+  }
+
+  private redo(): void {
+    if (this.pieceEditor) return;
+    const next = this.future.pop();
+    if (!next) { this.setStatus('Nothing to redo', false); return; }
+    this.history.push(this.mapKey());
+    this.restore(next);
+    this.setStatus('Redone', false);
+  }
+
+  private restore(key: string): void {
+    this.map = JSON.parse(key) as MapDefinition;
+    this.selected = -1;
+    this.crossingKey = '';
+    this.syncControls();
+    this.draw();
+  }
+
+  /** Put every side-panel control back in step with the map. */
+  private syncControls(): void {
+    const q = <T extends HTMLElement>(sel: string) => this.root.querySelector(sel) as T;
+    q<HTMLInputElement>('#ed-name').value = this.map.name;
+    q<HTMLInputElement>('#ed-author').value = this.map.author;
+    q<HTMLSelectElement>('#ed-theme').value = this.map.theme;
+    q<HTMLInputElement>('#ed-width').value = String(this.map.width);
+    q<HTMLElement>('#ed-width-v').textContent = `${this.map.width.toFixed(1)} m`;
+    q<HTMLSelectElement>('#ed-lanes').value = String(this.map.laneCount);
+    q<HTMLInputElement>('#ed-bank').value = String(Math.round(this.map.banking ?? 0));
+    this.showBanking();
+    this.syncPitSliders();
+    this.syncLaneSlider();
+  }
+
+  /** Zoom by `factor`, keeping the world point under `at` (screen px) still. */
+  private zoomBy(factor: number, at?: Vec2): void {
+    const anchor = at ?? { x: this.canvas.clientWidth / 2, z: this.canvas.clientHeight / 2 };
+    this.updateTransform();
+    const before = this.toWorld(anchor.x, anchor.z);
+    this.zoom = Math.max(0.4, Math.min(8, this.zoom * factor));
+    this.updateTransform();
+    const after = this.toWorld(anchor.x, anchor.z);
+    this.pan.x += before.x - after.x;
+    this.pan.z += before.z - after.z;
+    this.draw();
+  }
+
+  private panBy(dx: number, dz: number): void {
+    this.pan.x -= dx / this.scale;
+    this.pan.z -= dz / this.scale;
+    this.draw();
+  }
+
+  private fitView(): void {
+    this.zoom = 1;
+    this.pan = { x: 0, z: 0 };
+    this.draw();
+  }
+
+  private pinchState(): { dist: number; mid: Vec2 } | null {
+    const [a, b] = [...this.touches.values()];
+    if (!a || !b) return null;
+    return { dist: Math.hypot(a.x - b.x, a.z - b.z), mid: { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 } };
   }
 
   // --- modes ---------------------------------------------------------------
@@ -267,9 +384,32 @@ export class MapEditor {
   }
 
   private onKey(e: KeyboardEvent): void {
-    if (this.mode !== 'pieces' || !this.pieceEditor) return;
     const target = e.target as HTMLElement | null;
     if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) return;
+    const key = e.key.toLowerCase();
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (key === 'f') { e.preventDefault(); this.fitView(); return; }
+      if (key === '+' || key === '=') { e.preventDefault(); this.zoomBy(1.25); return; }
+      if (key === '-' || key === '_') { e.preventDefault(); this.zoomBy(0.8); return; }
+    }
+    if (this.mode !== 'pieces' || !this.pieceEditor) {
+      if ((e.ctrlKey || e.metaKey) && (key === 'y' || (key === 'z' && e.shiftKey))) {
+        e.preventDefault();
+        this.redo();
+      } else if ((e.ctrlKey || e.metaKey) && key === 'z') {
+        e.preventDefault();
+        this.undo();
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && this.selected >= 0) {
+        e.preventDefault();
+        this.deletePoint(this.selected);
+      } else if (e.key === 'Escape' && this.selected >= 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.selected = -1;
+        this.draw();
+      }
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
       e.preventDefault();
       this.pieceEditor.undo();
@@ -297,6 +437,13 @@ export class MapEditor {
     const pit0 = this.root.querySelector('#ed-pit0') as HTMLInputElement;
     const pit1 = this.root.querySelector('#ed-pit1') as HTMLInputElement;
 
+    // Each control records one undo step when the user starts changing it.
+    const side = this.root.querySelector('.editor-side') as HTMLElement;
+    const snap = (e: Event) => {
+      if ((e.target as HTMLElement).closest('input, select')) this.remember();
+    };
+    side.addEventListener('pointerdown', snap);
+    side.addEventListener('keydown', snap);
     name.oninput = () => { this.map.name = name.value || 'Untitled'; };
     author.oninput = () => { this.map.author = author.value; };
     theme.onchange = () => { this.map.theme = theme.value as Theme; this.draw(); };
@@ -352,13 +499,34 @@ export class MapEditor {
       this.draw();
     };
 
+    this.root.querySelectorAll<HTMLButtonElement>('[data-tool]').forEach((btn) => {
+      btn.onclick = () => {
+        switch (btn.dataset.tool) {
+          case 'undo': this.undo(); break;
+          case 'redo': this.redo(); break;
+          case 'zoom-in': this.zoomBy(1.25); break;
+          case 'zoom-out': this.zoomBy(0.8); break;
+          case 'fit': this.fitView(); break;
+        }
+      };
+    });
+
     this.root.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((btn) => {
       btn.onclick = () => {
         switch (btn.dataset.act) {
-          case 'close': this.callbacks.onClose(); break;
+          case 'close':
+            if (this.dirty && !window.confirm('Close the editor? Changes not saved to the library will be lost.')) break;
+            this.callbacks.onClose();
+            break;
           case 'clear':
             if (this.pieceEditor) this.pieceEditor.clear();
-            else { this.map.points = []; this.selected = -1; this.draw(); }
+            else if (this.map.points.length) {
+              this.remember();
+              this.map.points = [];
+              this.selected = -1;
+              this.setStatus('Cleared all points — Undo brings them back', false);
+              this.draw();
+            }
             break;
           case 'share': void this.share(); break;
           case 'save': this.submit('save'); break;
@@ -400,7 +568,10 @@ export class MapEditor {
 
   private submit(mode: 'save' | 'test' | 'export'): void {
     if (!this.prepare()) return;
-    if (mode === 'save') this.callbacks.onSave(this.map);
+    if (mode === 'save') {
+      this.cleanKey = this.mapKey();
+      this.callbacks.onSave(this.map);
+    }
     else if (mode === 'test') this.callbacks.onTest(this.map);
     else this.callbacks.onExport(this.map);
   }
@@ -528,6 +699,7 @@ export class MapEditor {
   }
 
   private deletePoint(index: number): void {
+    this.remember();
     this.map.points.splice(index, 1);
     this.selected = -1;
     this.draw();
@@ -540,8 +712,30 @@ export class MapEditor {
     };
 
     this.canvas.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || this.activePointer !== null) return;
       const p = local(e);
+      if (e.button === 2) { this.panStart = p; this.panDistance = 0; }
+      if (e.pointerType === 'touch') {
+        this.touches.set(e.pointerId, p);
+        if (this.touches.size === 2) {
+          // A second finger turns the gesture into pan and pinch; undo any
+          // point the first finger added or started dragging.
+          this.cancelLongPress();
+          if (!this.pieceEditor && this.history.length) this.restore(this.history.pop()!);
+          this.dragging = false;
+          this.activePointer = null;
+          this.pinch = this.pinchState();
+          return;
+        }
+      }
+      // Middle or right drag, or Shift + drag, pans the view.
+      if (e.button === 1 || e.button === 2 || (e.button === 0 && e.shiftKey)) {
+        e.preventDefault();
+        this.panning = { pointer: e.pointerId, last: p };
+        try { this.canvas.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+        this.canvas.style.cursor = 'grabbing';
+        return;
+      }
+      if (e.button !== 0 || this.activePointer !== null) return;
       if (this.pieceEditor) {
         const hit = this.pieceEditor.hitTest(this.toWorld(p.x, p.z), Math.max(this.map.width / 2 + 1, 10 / this.scale));
         this.pieceEditor.select(hit === this.pieceEditor.selected ? -1 : hit);
@@ -556,6 +750,7 @@ export class MapEditor {
         const d = Math.hypot(s.x - p.x, s.z - p.z);
         if (d < best) { best = d; nearest = i; }
       });
+      this.remember();
       if (nearest >= 0) {
         this.selected = nearest;
         this.dragging = true;
@@ -603,8 +798,26 @@ export class MapEditor {
     });
 
     this.canvas.addEventListener('pointermove', (e) => {
-      if (!this.dragging || this.selected < 0 || e.pointerId !== this.activePointer) return;
       const p = local(e);
+      if (this.panStart) {
+        this.panDistance = Math.max(this.panDistance, Math.hypot(p.x - this.panStart.x, p.z - this.panStart.z));
+      }
+      if (this.touches.has(e.pointerId)) {
+        this.touches.set(e.pointerId, p);
+        if (this.pinch && this.touches.size === 2) {
+          const next = this.pinchState()!;
+          this.panBy(next.mid.x - this.pinch.mid.x, next.mid.z - this.pinch.mid.z);
+          if (this.pinch.dist > 0) this.zoomBy(next.dist / this.pinch.dist, next.mid);
+          this.pinch = next;
+          return;
+        }
+      }
+      if (this.panning && e.pointerId === this.panning.pointer) {
+        this.panBy(p.x - this.panning.last.x, p.z - this.panning.last.z);
+        this.panning.last = p;
+        return;
+      }
+      if (!this.dragging || this.selected < 0 || e.pointerId !== this.activePointer) return;
       // A real drag cancels a pending long-press delete.
       if (this.longPress && Math.hypot(p.x - this.longPress.start.x, p.z - this.longPress.start.z) > 8) this.cancelLongPress();
       if (this.longPress) return;
@@ -613,6 +826,13 @@ export class MapEditor {
     });
 
     const end = (e: PointerEvent) => {
+      this.touches.delete(e.pointerId);
+      if (this.touches.size < 2) this.pinch = null;
+      if (this.panning && e.pointerId === this.panning.pointer) {
+        this.panning = null;
+        this.canvas.style.cursor = this.mode === 'pieces' ? 'pointer' : '';
+        return;
+      }
       if (e.pointerId !== this.activePointer) return;
       this.cancelLongPress();
       this.dragging = false;
@@ -628,6 +848,8 @@ export class MapEditor {
       // Android also fires contextmenu on a long-press: the touch handler
       // already deleted that point, so do not take a neighbour with it.
       if (performance.now() - this.lastTouchDelete < 1000) return;
+      // A right-drag pans; only a right-click (no movement) deletes.
+      if (this.panDistance > 6) return;
       const p = local(e);
       const idx = this.map.points.findIndex((point) => {
         const s = this.toScreen(point);
@@ -638,8 +860,7 @@ export class MapEditor {
 
     this.canvas.addEventListener('wheel', (e) => {
       e.preventDefault();
-      this.zoom = Math.max(0.5, Math.min(3, this.zoom * (e.deltaY > 0 ? 0.9 : 1.1)));
-      this.draw();
+      this.zoomBy(e.deltaY > 0 ? 0.9 : 1.1, local(e));
     }, { passive: false });
   }
 
@@ -755,6 +976,20 @@ export class MapEditor {
       ctx.lineWidth = 3;
       ctx.strokeStyle = '#4ee36a';
       ctx.stroke();
+      // Arrow showing which way the lap runs.
+      const tail = this.toScreen(model.pointAt(0, 0));
+      const tip = this.toScreen(model.pointAt(Math.min(14, model.length * 0.04), 0));
+      const ang = Math.atan2(tip.z - tail.z, tip.x - tail.x);
+      const head = 8;
+      ctx.beginPath();
+      ctx.moveTo(tail.x, tail.z);
+      ctx.lineTo(tip.x, tip.z);
+      ctx.moveTo(tip.x - Math.cos(ang - 0.5) * head, tip.z - Math.sin(ang - 0.5) * head);
+      ctx.lineTo(tip.x, tip.z);
+      ctx.lineTo(tip.x - Math.cos(ang + 0.5) * head, tip.z - Math.sin(ang + 0.5) * head);
+      ctx.lineWidth = 2.5;
+      ctx.lineCap = 'round';
+      ctx.stroke();
 
       // Crossings: bridges in violet, flat crossings in amber.
       model.crossings.forEach((c, i) => {
@@ -816,7 +1051,9 @@ export class MapEditor {
     ctx.font = '12px system-ui, sans-serif';
     ctx.fillText(this.pieceEditor
       ? `${this.pieceEditor.pieces.length} pieces${model ? ` · ${Math.round(model.length)} m lap` : ' · open chain'}`
-      : `${pts.length} control points`, 12, 20);
+      : `${pts.length} control points${model ? ` · ${Math.round(model.length)} m lap`
+        : pts.length < 4 ? ' · add at least 4 to make a lap' : ''}`, 12, 20);
+    ctx.fillText(`Zoom ${Math.round(this.zoom * 100)}%`, 12, 38);
 
     // Debounced so dragging a point around does not rebuild the check
     // every frame.
