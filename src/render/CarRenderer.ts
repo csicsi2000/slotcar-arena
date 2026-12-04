@@ -25,6 +25,11 @@ interface CarObject {
 const CAR_SCALE = 1.45;
 /** Cars hover this far over the road surface so tyres never z-fight it. */
 const RIDE_HEIGHT = 0.08;
+/** Rough body box (metres, as drawn) for resting a rolled or flipped car on
+ * its side, nose or roof. */
+const BODY_HALF_WIDTH = 0.95;
+const BODY_HALF_LENGTH = 2.1;
+const BODY_HEIGHT = 1.05;
 
 function numberTexture(n: number, accentHex: number): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -838,7 +843,18 @@ export class CarRenderer {
       // On a lane-change branch the car yaws to follow the moulded slot.
       const angle = visual.deslotted ? visual.worldAngle : track.headingAt(visual.s) + (visual.yawOffset ?? 0);
       const y = visual.deslotted ? (visual.worldY ?? 0) : track.surfaceY(visual.s, visual.lateral);
-      obj.group.position.set(pos.x, y + RIDE_HEIGHT, pos.z);
+      // A rolled or pitched body rests on its side, roof or nose, so lift it
+      // by how far its lowest corner would otherwise sink into the surface.
+      const roll = visual.deslotted ? (visual.roll ?? 0) : 0;
+      const pitch = visual.deslotted ? (visual.pitch ?? 0) : 0;
+      const lift = visual.deslotted
+        ? BODY_HALF_WIDTH * Math.abs(Math.sin(roll)) + BODY_HALF_LENGTH * Math.abs(Math.sin(pitch))
+          + BODY_HEIGHT * Math.max(0, -Math.cos(roll) * Math.cos(pitch))
+        : 0;
+      obj.group.position.set(pos.x, y + RIDE_HEIGHT + lift, pos.z);
+      // Yaw, then pitch, then roll about the car's own axes — so a car that
+      // has spun round still rolls over its own side, not the world's.
+      obj.group.rotation.order = 'YZX';
 
       // Oversteer slip: the tail steps out, so the nose points INTO the
       // corner (heading +sign(k)·angle from the tangent — rotation.y is the
@@ -853,15 +869,14 @@ export class CarRenderer {
       obj.group.rotation.y = -angle - slipHeading;
       // Pitch: the body follows the track gradient — nose up on a climb, down
       // on a descent — instead of sitting horizontal on slopes. Off the slot
-      // the free car rocks on its tyres instead.
-      obj.group.rotation.z = visual.deslotted
-        ? Math.sin(time * 6) * 0.1 + (visual.falling ? Math.sin(time * 11) * 0.22 : 0)
-        : track.slopeAt(visual.s);
+      // the free car's pitch comes from the physics (tipping off a deck,
+      // tumbling, bouncing on landing).
+      obj.group.rotation.z = visual.deslotted ? pitch : track.slopeAt(visual.s);
       // Roll: weight transfer banks a drifting car toward the outside of the
       // corner, curvature-signed like the slip yaw above.
       // On banked corners the whole car leans with the road (+lateral is the
       // car's local -Z, so a bank lowering +lateral is a negative X roll).
-      obj.group.rotation.x = !visual.deslotted && sample ? slipHeading * 0.22 - track.bankAt(visual.s) : 0;
+      obj.group.rotation.x = !visual.deslotted && sample ? slipHeading * 0.22 - track.bankAt(visual.s) : roll;
 
       const isLocal = locals.has(visual.id);
       obj.ring.visible = isLocal && !visual.ghost;

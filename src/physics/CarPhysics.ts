@@ -48,8 +48,14 @@ export const PHYSICS = {
   slideDeslotRatio: 1.95,
   /** Sliding friction (m/s²) of a car skating across the table off the slot. */
   offSlotFriction: 9,
-  /** Gravity used when a car drops off an elevated bridge. */
+  /** Gravity used when a car drops off an elevated bridge. Slot cars are
+   * light and the scene is scaled up, so this is stronger than 9.81. */
   gravity: 24,
+  /** How far beyond the road edge the bridge deck reaches (matches the
+   * rendered deck), and how far past that the car's centre must get before
+   * it tips over the edge. */
+  deckOverhang: 0.8,
+  deckTipMargin: 0.35,
   /** A marshal puts a deslotted car back after this many seconds. */
   autoReslotDelay: 1.7,
   /** Seconds added to race time when a car deslots. The marshal delay and the
@@ -763,30 +769,59 @@ function stepDeslotted(car: CarState, dt: number, ctx: PhysicsContext): void {
     car.worldVel.x *= next / speed;
     car.worldVel.z *= next / speed;
   }
+  // In the air nothing scrubs the speed or the spin; on a surface the
+  // friction above does.
+  if (car.falling && speed > 1e-4) {
+    const before = Math.hypot(car.worldVel.x, car.worldVel.z);
+    const keep = speed * Math.exp(-0.15 * dt);
+    if (before > 1e-4) { car.worldVel.x *= keep / before; car.worldVel.z *= keep / before; }
+  }
   car.world = clampToTable({ x: car.world.x + car.worldVel.x * dt, z: car.world.z + car.worldVel.z * dt });
   car.worldAngle = wrapAngle(car.worldAngle + car.spin * dt);
-  car.spin *= Math.exp(-2.6 * dt);
+  if (!car.falling) car.spin *= Math.exp(-2.6 * dt);
 
-  // A car that came off an elevated bridge drops to the table, bounces once
-  // and skids to a halt. Horizontal friction above keeps working meanwhile.
+  // What is under the car: the bridge deck it is skidding on, or the table.
+  const deck = deckBelow(car, ctx.track);
+  const floor = deck ?? 0;
+  if (!car.falling && car.worldY > floor + 0.05) {
+    // Went over the edge of the deck (or off the end of a ramp): it drops.
+    car.falling = true;
+    car.worldVelY = 0;
+    // Tipping over the edge: the side that leaves first drops, so the roof
+    // rolls toward the drop and the nose dips the way it is travelling.
+    const side = sideVelocity(car);
+    const fwd = forwardVelocity(car);
+    car.rollVel = (car.rollVel ?? 0) + Math.sign(side || 1) * (2.2 + Math.abs(side) * 0.12);
+    car.pitchVel = (car.pitchVel ?? 0) - Math.sign(fwd) * Math.min(3, Math.abs(fwd) * 0.08);
+  }
   if (car.falling) {
     car.worldVelY -= PHYSICS.gravity * dt;
     car.worldY += car.worldVelY * dt;
-    if (car.worldY <= 0) {
-      car.worldY = 0;
-      if (car.worldVelY < -7) {
-        car.worldVelY = -car.worldVelY * 0.22;
+    if (car.worldY <= floor) {
+      car.worldY = floor;
+      const impact = -car.worldVelY;
+      if (impact > 7) {
+        // Bounce: plastic body on a hard table. The landing knocks speed off
+        // and turns some of the drop into tumbling.
+        car.worldVelY = impact * 0.22;
         car.worldVel.x *= 0.5;
         car.worldVel.z *= 0.5;
         car.spin *= 0.6;
+        car.rollVel = (car.rollVel ?? 0) * 0.55 + Math.sign(car.rollVel || 1) * impact * 0.08;
+        car.pitchVel = (car.pitchVel ?? 0) * 0.5;
       } else {
         car.worldVelY = 0;
         car.falling = false;
         car.worldVel.x *= 0.35;
         car.worldVel.z *= 0.35;
+        car.rollVel = (car.rollVel ?? 0) * 0.5;
+        car.pitchVel = (car.pitchVel ?? 0) * 0.4;
       }
     }
+  } else {
+    car.worldY = floor;
   }
+  stepBodyPose(car, dt);
 
   // A marshal puts the car back in the slot where it came off — but not while
   // it is still in mid-air.
@@ -794,6 +829,67 @@ function stepDeslotted(car: CarState, dt: number, ctx: PhysicsContext): void {
     placeOnTrack(car, ctx.track, car.s, car.lane);
     ctx.emit(`${car.name} reslotted by the marshal`, 'good');
   }
+}
+
+/** Sideways speed of a free car in its own frame (+ toward its left/+Z side). */
+function sideVelocity(car: CarState): number {
+  return -car.worldVel.x * Math.sin(car.worldAngle) + car.worldVel.z * Math.cos(car.worldAngle);
+}
+
+function forwardVelocity(car: CarState): number {
+  return car.worldVel.x * Math.cos(car.worldAngle) + car.worldVel.z * Math.sin(car.worldAngle);
+}
+
+/**
+ * Height of the elevated road surface under a deslotted car, or null when
+ * the car is over the table. Follows the car along the lap from where it
+ * came off (`slideS`), so on a figure-eight it is the deck it is actually
+ * skidding on, not the road underneath.
+ */
+function deckBelow(car: CarState, track: TrackModel): number | null {
+  let s = car.slideS ?? car.s;
+  for (let i = 0; i < 3; i++) {
+    const sample = track.sampleAt(s);
+    const along = (car.world.x - sample.pos.x) * sample.tangent.x + (car.world.z - sample.pos.z) * sample.tangent.z;
+    if (Math.abs(along) < 0.01) break;
+    s = track.wrapS(s + clamp(along, -20, 20));
+  }
+  car.slideS = s;
+  const sample = track.sampleAt(s);
+  const lateral = (car.world.x - sample.pos.x) * sample.normal.x + (car.world.z - sample.pos.z) * sample.normal.z;
+  const edge = track.map.width / 2 + PHYSICS.deckOverhang + PHYSICS.deckTipMargin;
+  if (Math.abs(lateral) > edge) return null;
+  const y = track.surfaceY(s, clamp(lateral, -track.map.width / 2, track.map.width / 2));
+  // Only a raised road counts as a deck, and only from above: a car on the
+  // table never climbs onto it.
+  if (y < 0.15 || car.worldY < y - 0.6) return null;
+  return y;
+}
+
+/**
+ * Roll and pitch of a free car. In the air it tumbles freely; on a surface a
+ * box-shaped body is stable on its wheels or its roof and unstable on its
+ * side (the sin 2θ term), so a hard enough roll ends with the car upside
+ * down — the marshal flips it back.
+ */
+function stepBodyPose(car: CarState, dt: number): void {
+  let roll = car.roll ?? 0;
+  let pitch = car.pitch ?? 0;
+  let rollVel = car.rollVel ?? 0;
+  let pitchVel = car.pitchVel ?? 0;
+  if (car.falling) {
+    rollVel *= Math.exp(-0.3 * dt);
+    pitchVel *= Math.exp(-0.3 * dt);
+  } else {
+    rollVel += (-22 * Math.sin(2 * roll) - 7 * rollVel) * dt;
+    pitchVel += (-30 * Math.sin(2 * pitch) - 9 * pitchVel) * dt;
+  }
+  roll = wrapAngle(roll + rollVel * dt);
+  pitch = wrapAngle(pitch + pitchVel * dt);
+  car.roll = roll;
+  car.pitch = pitch;
+  car.rollVel = rollVel;
+  car.pitchVel = pitchVel;
 }
 
 /** Put a deslotted car straight back into a given lane at arc length s. */
@@ -813,6 +909,10 @@ export function placeOnTrack(car: CarState, track: TrackModel, s: number, lane: 
   car.worldVelY = 0;
   car.falling = false;
   car.spin = 0;
+  car.roll = 0;
+  car.rollVel = 0;
+  car.pitch = 0;
+  car.pitchVel = 0;
   car.lane = lane;
   car.targetLane = lane;
   car.inPit = track.isPitLane(lane);
@@ -848,11 +948,12 @@ export function deslot(car: CarState, ctx: PhysicsContext, reason: string): void
   const runWide = clamp(Math.abs(k) * speed * 0.5, 0.06, 0.3) * speed;
 
   car.world = track.pointAt(car.s, car.lateral);
-  // On a bridge the car leaves the viaduct at its elevation and falls to the
-  // table instead of instantly teleporting down to floor level.
-  car.worldY = sample.y;
-  car.falling = sample.y > 0.15;
-  car.worldVelY = car.falling ? 1.2 + speed * 0.03 : 0;
+  // On a bridge the car first skids along the deck; it only drops once it
+  // actually goes over the edge (see stepDeslotted).
+  car.worldY = track.surfaceY(car.s, car.lateral);
+  car.falling = false;
+  car.worldVelY = 0;
+  car.slideS = car.s;
   car.worldVel = {
     x: Math.cos(heading) * speed * 0.92 + sample.normal.x * (outward * runWide + latVel * 0.6),
     z: Math.sin(heading) * speed * 0.92 + sample.normal.z * (outward * runWide + latVel * 0.6),
@@ -862,6 +963,14 @@ export function deslot(car: CarState, ctx: PhysicsContext, reason: string): void
   // in a lane change the nose swings toward the target side.
   const turnSign = Math.abs(k) > 2e-3 ? Math.sign(k) : -outward;
   car.spin = turnSign * (1.4 + speed * 0.07) * (0.85 + ctx.random() * 0.3);
+  // The guide pin pops out and the body lurches onto its outside wheels:
+  // the roof leans the way the car is sliding, and a really big moment can
+  // roll it right over.
+  car.roll = 0;
+  car.pitch = 0;
+  const side = sideVelocity(car);
+  car.rollVel = Math.sign(side) * Math.min(9, Math.abs(side) * 0.16 + speed * 0.025) * (0.8 + ctx.random() * 0.4);
+  car.pitchVel = 0;
 
   car.deslotted = true;
   car.deslotTime = 0;

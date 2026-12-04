@@ -939,6 +939,7 @@ export class RaceManager {
       worldY: car.worldY,
       falling: car.falling,
       worldAngle: car.worldAngle,
+      ...(car.deslotted ? { roll: car.roll ?? 0, pitch: car.pitch ?? 0 } : {}),
       gripLoad: car.deslotted ? 0 : gripDemand(this.track, car) / Math.max(0.001, gripAvailable(car)),
       lane: car.lane,
       lap: car.lap,

@@ -200,6 +200,17 @@ export interface CarState {
   falling: boolean;
   worldAngle: number;
   spin: number;
+  /** Body roll (about the car's own nose-to-tail axis, + tips the roof
+   * toward the car's left/+Z side) and pitch (+ = nose up) while deslotted.
+   * A car can end up on its side or its roof until the marshal comes. */
+  roll?: number;
+  rollVel?: number;
+  pitch?: number;
+  pitchVel?: number;
+  /** Where along the lap a deslotted car is skidding (the marshal still puts
+   * it back at `s`), used to keep it on a bridge deck until it goes over
+   * the edge. */
+  slideS?: number;
   lap: number;
   lapStartTime: number;
   lastLap: number;
@@ -277,6 +288,9 @@ export interface CarVisual {
   worldY: number;
   falling: boolean;
   worldAngle: number;
+  /** Deslotted body roll and pitch (radians); absent = upright. */
+  roll?: number;
+  pitch?: number;
   /** Normalised grip demand / available grip (1 = at the deslot threshold). */
   gripLoad: number;
   lane: number;

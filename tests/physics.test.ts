@@ -460,7 +460,29 @@ describe('deslot and recovery', () => {
     expect(Math.abs(track.signedDistance(car.s, 0.3 * track.length))).toBeLessThan(0.01);
   });
 
-  it('falls from a bridge to the table before the marshal reslots it', () => {
+  it('skids along a bridge deck instead of dropping through it', () => {
+    const track = makeTrack({
+      ...testMap(),
+      elevations: [
+        { at: 0, height: 0 }, { at: 0.35, height: 0 }, { at: 0.4, height: 6 },
+        { at: 0.6, height: 6 }, { at: 0.65, height: 0 },
+      ],
+    });
+    const s = 0.5 * track.length;
+    const car = createCar(0, 'P1', 0, track, s, 0);
+    car.speed = 20;
+    const ctx = makeCtx(track, [car]);
+    deslot(car, ctx, 'test');
+    // Straight-line deslot: almost no sideways speed, so it stays on the deck.
+    car.worldVel = { x: track.sampleAt(s).tangent.x * 20, z: track.sampleAt(s).tangent.z * 20 };
+    for (let i = 0; i < 40; i++) {
+      stepCar(car, input(), 0.02, ctx);
+      expect(car.falling).toBe(false);
+      expect(car.worldY).toBeGreaterThan(5);
+    }
+  });
+
+  it('falls off the edge of a bridge, lands on the table and is reslotted', () => {
     const track = makeTrack({
       ...testMap(),
       elevations: [
@@ -474,18 +496,45 @@ describe('deslot and recovery', () => {
     const ctx = makeCtx(track, [car]);
     deslot(car, ctx, 'test');
     expect(car.worldY).toBeCloseTo(track.sampleAt(s).y, 3);
-    expect(car.falling).toBe(true);
+    expect(car.falling).toBe(false);
+    // Flung hard toward the side of the viaduct.
+    const n = track.sampleAt(s).normal;
+    car.worldVel = { x: n.x * 18, z: n.z * 18 };
 
+    let fell = false;
     let landed = false;
-    for (let i = 0; i < 200 && !landed; i++) {
+    let maxRoll = 0;
+    for (let i = 0; i < 300 && !landed; i++) {
       stepCar(car, input(), 0.02, ctx);
       if (car.deslotted) expect(car.worldY).toBeGreaterThanOrEqual(0);
-      if (!car.falling) landed = true;
+      if (car.falling) fell = true;
+      maxRoll = Math.max(maxRoll, Math.abs(car.roll ?? 0));
+      if (fell && !car.falling) landed = true;
     }
+    expect(fell).toBe(true);
     expect(landed).toBe(true);
     expect(car.worldY).toBe(0);
-    for (let i = 0; i < 100 && car.deslotted; i++) stepCar(car, input(), 0.02, ctx);
+    // It tipped over the edge rather than dropping flat.
+    expect(maxRoll).toBeGreaterThan(0.5);
+    for (let i = 0; i < 150 && car.deslotted; i++) stepCar(car, input(), 0.02, ctx);
     expect(car.deslotted).toBe(false);
+    expect(car.roll).toBe(0);
+  });
+
+  it('settles a rolled car on its wheels or its roof, never on its side', () => {
+    const track = makeTrack();
+    const car = createCar(0, 'P1', 0, track, 0.3 * track.length, 0);
+    car.speed = 25;
+    const ctx = makeCtx(track, [car]);
+    deslot(car, ctx, 'test');
+    for (const start of [1.3, 1.9]) {
+      car.roll = start;
+      car.rollVel = 0;
+      car.deslotTime = 0;
+      for (let i = 0; i < 60; i++) stepCar(car, input(), 0.02, ctx);
+      const r = Math.abs(car.roll ?? 0);
+      expect(Math.min(r, Math.abs(Math.PI - r))).toBeLessThan(0.15);
+    }
   });
 
   it('stays off until the marshal reslots it — no early way back', () => {
