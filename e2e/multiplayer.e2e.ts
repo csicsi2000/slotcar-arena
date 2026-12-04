@@ -46,14 +46,14 @@ test('host and guest connect via manual links, then race together', async ({ bro
       { timeout: 20_000 },
     ).toBe(true);
     await expect.poll(
-      () => host.page.evaluate(() => (window as any).__game.peerCars.size as number),
+      () => host.page.evaluate(() => (window as any).__game.net.roster.peerCars.size as number),
       { timeout: 20_000 },
     ).toBe(1);
 
     // ---- The guest readies up in the lobby; the host waits for it ----
     await guest.page.evaluate(() => (window as any).__game.handleAction('lobby-ready'));
     await expect.poll(
-      () => host.page.evaluate(() => (window as any).__game.lobbyReady.size as number),
+      () => host.page.evaluate(() => (window as any).__game.net.roster.lobbyReady.size as number),
       { timeout: 10_000 },
     ).toBe(1);
 

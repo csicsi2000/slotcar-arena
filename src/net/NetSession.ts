@@ -1,0 +1,441 @@
+import type { CarInput, CarSetup, MapDefinition, RaceSnapshot } from '../core/types';
+import { CAR_COLORS } from '../core/types';
+import { cleanName, sanitizeProfile, type PlayerProfile } from '../core/Profile';
+import { P2P, type NetMessage } from './P2P';
+import { Roster } from './Roster';
+
+/** Car id of a guest who joined only to watch. */
+export const SPECTATOR_ID = -1;
+
+export type NetRole = 'solo' | 'host' | 'guest';
+export type ToastKind = 'info' | 'warn' | 'good';
+
+/** The host's `welcome` as a guest receives it. */
+export type WelcomeMessage = Extract<NetMessage, { type: 'welcome' }>;
+
+/**
+ * What the network session needs from the game. The session owns the
+ * transport, the wire protocol and the room roster; everything that touches
+ * the race, the map or the screen goes through here.
+ */
+export interface NetHost {
+  // ----- Feedback -----
+  toast(text: string, kind?: ToastKind): void;
+  /** A line in the network panel's log. */
+  netLog(text: string): void;
+  /** The room's member list changed (network panel). */
+  peersChanged(): void;
+  /** The menu's players panel should show the current drivers. */
+  playersChanged(): void;
+  /** Redraw the menu if it is open. */
+  refreshMenu(): void;
+
+  // ----- Host -----
+  currentMap(): MapDefinition;
+  /** The name guests see for the host ('Party' for a party screen). */
+  hostName(): string;
+  isParty(): boolean;
+  /** The magnet and gearing every car runs when the setup is shared. */
+  roomSetup(): CarSetup;
+  sharedSetup(): boolean;
+  /** A session is under way (late joiners start from the pit lane). */
+  sessionRunning(): boolean;
+  hasCar(carId: number): boolean;
+  /** Put a newly joined guest's car on the grid. */
+  addGuestCar(carId: number, peerId: number, profile: PlayerProfile): void;
+  /** A guest's car is driven by its human again (or parked as a robot). */
+  setCarHuman(carId: number, human: boolean): void;
+  /** A guest changed name / paint / body / setup in their menu. */
+  applyGuestProfile(carId: number, peerId: number, profile: PlayerProfile): void;
+  /** A guest's READY in a gated weekend stage. */
+  setWeekendReady(carId: number, ready: boolean): void;
+  /** The lobby tally for READY toasts. */
+  lobbyInfo(): { readyCount: number; guests: number } | null;
+  /** Every racing guest voted for a rematch and the countdown ran out. */
+  startRematch(): void;
+
+  // ----- Guest -----
+  /** The local driver, sent to the host on connect. */
+  localProfile(): PlayerProfile;
+  onWelcome(msg: WelcomeMessage): void;
+  onMap(map: MapDefinition): void;
+  onSetup(setup: CarSetup, shared: boolean): void;
+  /** A host snapshot arrived at `at` (performance.now()). */
+  onSnapshot(snapshot: RaceSnapshot, at: number): void;
+  /** The host's lobby READY list arrived (already in the roster). */
+  onLobby(nudge: boolean): void;
+}
+
+/** A guest's identity for reconnecting: kept per browser tab. */
+export function netToken(): string {
+  const KEY = 'slotcar.netToken';
+  try {
+    let token = sessionStorage.getItem(KEY);
+    if (!token) {
+      token = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      sessionStorage.setItem(KEY, token);
+    }
+    return token;
+  } catch {
+    return 'tab-' + Math.random().toString(36).slice(2);
+  }
+}
+
+/**
+ * One multiplayer session, host or guest: the P2P transport, the message
+ * handling, connect / disconnect / reconnect, and the host's roster.
+ */
+export class NetSession {
+  readonly roster = new Roster();
+  private _role: NetRole = 'solo';
+  private _p2p: P2P | null = null;
+  /** Bumped whenever the transport is replaced, so async flows can tell
+   * that the session they started in is gone. */
+  private _generation = 0;
+  /** Guest: join without a car, just to watch. */
+  spectatorJoin = false;
+  /** Guest: reconnecting after the host link dropped. */
+  reconnecting = false;
+  private rematchTimer: number | undefined;
+  private lastBroadcast = 0;
+  private lastPing = 0;
+  private lastInputSend = 0;
+  private seq = 0;
+
+  constructor(private readonly host: NetHost) {}
+
+  get role(): NetRole { return this._role; }
+  /** A transport is open (hosting or joined). */
+  get active(): boolean { return this._p2p !== null; }
+  get generation(): number { return this._generation; }
+
+  // ---------- Lifecycle ----------
+
+  /** Open a fresh session as host or guest, dropping any previous one. */
+  start(role: 'host' | 'guest'): void {
+    this._p2p?.close();
+    this._role = role;
+    this.roster.clear();
+    this.reconnecting = false;
+    this._p2p = new P2P({
+      onMessage: (peer, msg) => this.onMessage(peer, msg),
+      onConnected: (peer) => this.onPeerConnected(peer),
+      onDisconnected: (peer) => this.onPeerDisconnected(peer),
+      onLog: (text) => this.host.netLog(text),
+      onHostLost: () => { void this.reconnectToHost(); },
+    });
+    this._p2p.role = role;
+    this._generation++;
+  }
+
+  /** Leave the session and go back to solo. */
+  stop(): void {
+    this._p2p?.close();
+    this._p2p = null;
+    this._generation++;
+    this._role = 'solo';
+    this.spectatorJoin = false;
+    this.reconnecting = false;
+    this.roster.clear();
+  }
+
+  /** Tear the channels down (the tab is closing) without resetting state. */
+  closeTransport(): void {
+    this._p2p?.close();
+  }
+
+  // ---------- Connecting ----------
+
+  /** Host: open a PeerJS room; resolves to its code. */
+  async hostRoom(): Promise<string> {
+    if (!this._p2p) throw new Error('Not in a multiplayer session');
+    return this._p2p.hostRoom();
+  }
+
+  /** Guest: join a PeerJS room by code or link. */
+  async joinRoom(code: string): Promise<void> {
+    await this._p2p?.joinRoom(code);
+  }
+
+  /** Host: a manual invite code ('' without a session). */
+  async createInvite(): Promise<string> {
+    return await this._p2p?.createInvite() ?? '';
+  }
+
+  /** Host: accept a guest's manual reply. */
+  async acceptAnswer(answer: string): Promise<void> {
+    await this._p2p?.acceptAnswer(answer);
+  }
+
+  /** Guest: answer a manual invite ('' without a session). */
+  async answerInvite(offer: string): Promise<string> {
+    return await this._p2p?.answerInvite(offer) ?? '';
+  }
+
+  /** Guest: the host link dropped — try the room again a few times. */
+  private async reconnectToHost(): Promise<void> {
+    const p2p = this._p2p;
+    const code = p2p?.joinedRoom;
+    if (!p2p || this._role !== 'guest' || this.reconnecting) return;
+    if (!code) {
+      this.host.toast('Lost the connection to the host. Ask for a new invite link.', 'warn');
+      return;
+    }
+    this.reconnecting = true;
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      await new Promise((r) => window.setTimeout(r, 1500 + attempt * 1000));
+      if (this._p2p !== p2p || this._role !== 'guest') return;
+      this.host.toast(`Reconnecting to room ${code}… (try ${attempt}/5)`, 'info');
+      try {
+        await p2p.joinRoom(code);
+        this.reconnecting = false;
+        this.host.toast('Reconnected', 'good');
+        return;
+      } catch { /* next attempt */ }
+    }
+    this.reconnecting = false;
+    this.host.toast('Could not reconnect — the host may have left.', 'warn');
+  }
+
+  // ---------- Sending ----------
+
+  /** Host: to every guest (or one). No-op without a session. */
+  send(peerId: number | null, msg: NetMessage): void {
+    this._p2p?.send(peerId, msg);
+  }
+
+  /** Guest: to the host. No-op without a session. */
+  sendToHost(msg: NetMessage): void {
+    this._p2p?.sendToHost(msg);
+  }
+
+  /** Host: a new circuit for every guest. */
+  sendMap(map: MapDefinition): void {
+    if (this._role !== 'guest' && this._p2p) this._p2p.send(null, { type: 'map', map });
+  }
+
+  /** Host: tell every guest who is READY in the lobby. */
+  broadcastLobby(nudge = false): void {
+    if (this._role !== 'host') return;
+    this._p2p?.send(null, { type: 'lobby', ready: [...this.roster.lobbyReady], nudge });
+  }
+
+  /**
+   * Host, every simulated frame: stamp the guests' pings on the snapshot,
+   * send it at 30 Hz and ping every two seconds.
+   */
+  publishSnapshot(snapshot: RaceSnapshot, now: number): void {
+    if (!this._p2p) return;
+    for (const car of snapshot.cars) {
+      const ping = this.roster.pings.get(car.id);
+      if (ping !== undefined) car.ping = ping;
+    }
+    // 33 ms snapshots (30 Hz) feed the guests' interpolation buffers with
+    // fine enough steps that the render delay can stay under ~100 ms.
+    if (now - this.lastBroadcast > 33) {
+      this._p2p.send(null, { type: 'state', snapshot });
+      this.lastBroadcast = now;
+    }
+    if (now - this.lastPing > 2000) {
+      this._p2p.send(null, { type: 'ping', t: now });
+      this.lastPing = now;
+    }
+  }
+
+  /**
+   * Guest, every frame: stream the local input to the host at ~30 Hz.
+   * `read` is only called when a message is due.
+   */
+  streamInput(now: number, read: () => { input: CarInput; qte?: [number, number] }): void {
+    if (this._role !== 'guest' || !this._p2p || now - this.lastInputSend <= 33) return;
+    const { input, qte } = read();
+    this._p2p.sendToHost({
+      type: 'input', seq: ++this.seq, throttle: input.throttle,
+      laneChangeHeld: input.laneChangeHeld, horn: input.horn,
+      ...(qte ? { qte } : {}),
+    });
+    this.lastInputSend = now;
+  }
+
+  /** Host: a new session started — forget the rematch votes. */
+  cancelRematch(): void {
+    this.roster.rematchVotes.clear();
+    window.clearTimeout(this.rematchTimer);
+  }
+
+  // ---------- Peers ----------
+
+  private onPeerConnected(peerId: number): void {
+    if (peerId > 0 && this._p2p) {
+      this._p2p.send(peerId, { type: 'map', map: this.host.currentMap() });
+      this.host.peersChanged();
+      this.host.toast(`Player ${peerId} connected`, 'good');
+    } else if (peerId === -1 && this._p2p) {
+      const profile = this.host.localProfile();
+      this._p2p.sendToHost({
+        type: 'hello', name: profile.name,
+        colorIndex: profile.colorIndex, design: profile.design, setup: profile.setup,
+        token: netToken(), spectator: this.spectatorJoin,
+      });
+      this.host.netLog(this.spectatorJoin ? 'Connected to host — joining as a spectator.' : 'Connected to host — waiting for your car assignment.');
+    }
+  }
+
+  private onPeerDisconnected(peerId: number): void {
+    const left = this.roster.drop(peerId);
+    if (left.kind === 'spectator') {
+      this.host.peersChanged();
+      this.host.playersChanged();
+      this.host.toast(`${left.name} stopped watching`);
+      return;
+    }
+    if (left.wasReady) this.broadcastLobby();
+    // Their car stays on the grid but no longer counts as a waiting human,
+    // otherwise the weekend's READY gate could never complete. They can
+    // reclaim it by reconnecting from the same tab for a while.
+    if (left.carId !== undefined) this.host.setCarHuman(left.carId, false);
+    this.host.peersChanged();
+    this.host.toast(`${left.name} left${left.token && left.carId !== undefined ? ' — their car waits two minutes for them to reconnect' : ''}`, 'warn');
+    this.host.playersChanged();
+  }
+
+  // ---------- Messages ----------
+
+  private onMessage(peerId: number, msg: NetMessage): void {
+    const host = this.host;
+    const roster = this.roster;
+    switch (msg.type) {
+      case 'hello': {
+        if (this._role !== 'host' || !this._p2p || roster.knows(peerId)) return;
+        if (msg.spectator) {
+          const name = cleanName(msg.name) || 'Spectator';
+          roster.addSpectator(peerId, name);
+          this._p2p.send(peerId, { type: 'map', map: host.currentMap() });
+          this._p2p.send(peerId, {
+            type: 'welcome', carId: SPECTATOR_ID, hostName: host.hostName(),
+            spectator: true, party: host.isParty(),
+          });
+          host.playersChanged();
+          host.peersChanged();
+          host.toast(`${name} is watching`, 'good');
+          return;
+        }
+        const reclaimed = roster.reclaimCar(msg.token, peerId, (id) => host.hasCar(id));
+        const carId = reclaimed ?? roster.allocateCarId();
+        // Older clients send only a name; their paint follows the car number.
+        const profile = sanitizeProfile({
+          name: msg.name,
+          colorIndex: msg.colorIndex ?? carId % CAR_COLORS.length,
+          design: msg.design,
+          setup: msg.setup,
+        });
+        roster.admit(peerId, carId, profile, msg.token);
+        // A guest can arrive at any time: between sessions they take the next
+        // grid slot, mid-session they roll out of their pit box.
+        const live = host.sessionRunning();
+        if (reclaimed !== undefined) host.setCarHuman(carId, true);
+        else host.addGuestCar(carId, peerId, profile);
+        // Map first, then the welcome: loading the map resets the guest's
+        // view, and the car id must survive that.
+        this._p2p.send(peerId, { type: 'map', map: host.currentMap() });
+        this._p2p.send(peerId, {
+          type: 'welcome', carId, hostName: host.hostName(),
+          rejoined: reclaimed !== undefined, party: host.isParty(),
+        });
+        this._p2p.send(peerId, { type: 'setup', setup: host.roomSetup(), shared: host.sharedSetup() });
+        host.peersChanged();
+        host.toast(
+          reclaimed !== undefined ? `${profile.name} reconnected — back in their car`
+            : live ? `${profile.name} joined mid-session — out of the pit lane` : `${profile.name} joined as car ${carId + 1}`,
+          'good',
+        );
+        host.playersChanged();
+        break;
+      }
+      case 'profile': {
+        const carId = roster.carOf(peerId);
+        if (carId === undefined) return;
+        const profile = sanitizeProfile(msg);
+        roster.profiles.set(peerId, profile);
+        host.applyGuestProfile(carId, peerId, profile);
+        host.peersChanged();
+        host.playersChanged();
+        break;
+      }
+      case 'welcome':
+        if (this._role === 'guest') host.onWelcome(msg);
+        break;
+      case 'map':
+        if (this._role === 'guest') host.onMap(msg.map);
+        break;
+      case 'setup':
+        if (this._role === 'guest') host.onSetup(msg.setup, msg.shared !== false);
+        break;
+      case 'state':
+        if (this._role === 'guest') host.onSnapshot(msg.snapshot, performance.now());
+        break;
+      case 'input': {
+        const carId = roster.carOf(peerId);
+        if (carId === undefined) return;
+        roster.applyInput(carId, msg);
+        break;
+      }
+      case 'ready': {
+        // Guest READY toggles arrive here; the host owns the weekend state.
+        const carId = roster.carOf(peerId);
+        if (carId === undefined) return;
+        host.setWeekendReady(carId, msg.ready);
+        break;
+      }
+      case 'ping':
+        if (this._role === 'guest') this._p2p?.sendToHost({ type: 'pong', t: msg.t });
+        break;
+      case 'pong':
+        roster.recordPong(peerId, msg.t, performance.now());
+        break;
+      case 'rematch':
+        if (this._role === 'host') this.onRematchVote(peerId, msg.want);
+        break;
+      case 'lobby-ready': {
+        const carId = roster.carOf(peerId);
+        if (this._role !== 'host' || carId === undefined) return;
+        roster.setLobbyReady(carId, msg.ready);
+        const name = roster.profiles.get(peerId)?.name ?? `Player ${carId + 1}`;
+        const info = host.lobbyInfo();
+        if (msg.ready && info) {
+          host.toast(info.readyCount >= info.guests
+            ? `${name} is READY — every guest is set`
+            : `${name} is READY (${info.readyCount}/${info.guests})`, 'good');
+        }
+        this.broadcastLobby();
+        host.refreshMenu();
+        break;
+      }
+      case 'lobby':
+        if (this._role === 'guest') {
+          roster.replaceLobbyReady(Array.isArray(msg.ready) ? msg.ready.filter((n) => Number.isFinite(n)) : []);
+          host.onLobby(!!msg.nudge);
+        }
+        break;
+    }
+  }
+
+  /** Host: when every racing guest asks for a rematch, start one. */
+  private onRematchVote(peerId: number, want: boolean): void {
+    const tally = this.roster.voteRematch(peerId, want);
+    if (!tally) return;
+    // A rematch vote is a READY for the next race as well.
+    this.broadcastLobby();
+    if (!want) return;
+    if (tally.votes < tally.needed) {
+      this.host.toast(`${tally.name} wants a rematch (${tally.votes}/${tally.needed}) — press Race again to start it`, 'info');
+      return;
+    }
+    this.host.toast('Everyone wants a rematch — lights in 4 seconds', 'good');
+    window.clearTimeout(this.rematchTimer);
+    this.rematchTimer = window.setTimeout(() => {
+      if (this._role !== 'host') return;
+      this.host.startRematch();
+    }, 4000);
+  }
+}

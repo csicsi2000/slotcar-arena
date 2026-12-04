@@ -1,0 +1,234 @@
+import { emptyInput, type CarInput } from '../core/types';
+import type { PlayerProfile } from '../core/Profile';
+
+/** How long a dropped guest's car is kept for them to reconnect to. */
+export const RECONNECT_GRACE_MS = 120_000;
+
+/** A car kept on the grid for a guest whose connection dropped. */
+export interface ParkedCar {
+  carId: number;
+  /** Wall-clock time (ms) after which the car can no longer be reclaimed. */
+  until: number;
+}
+
+/** What `drop` found out about a peer that went away. */
+export type DroppedPeer =
+  | { kind: 'spectator'; name: string }
+  | {
+    kind: 'driver';
+    /** Their car, if they had one. */
+    carId?: number;
+    name: string;
+    /** Their reconnect token, if they sent one. */
+    token?: string;
+    /** They were READY in the lobby (so the lobby changed). */
+    wasReady: boolean;
+  };
+
+/** Input fields a guest streams to the host. */
+export interface RemoteInputMessage {
+  throttle: number;
+  laneChangeHeld: boolean;
+  horn?: boolean;
+  qte?: [number, number];
+}
+
+/**
+ * Per-peer bookkeeping of a multiplayer room: which peer drives which car,
+ * their profiles, spectators, reconnect tokens, cars parked for dropped
+ * guests, pings, rematch votes, lobby READY state and the guests' latest
+ * inputs. Plain data — no DOM, no transport — so it can be unit tested.
+ *
+ * The host fills all of it. A guest only mirrors `lobbyReady` from the
+ * host's `lobby` messages.
+ */
+export class Roster {
+  /** Host: peer id → car id of every racing guest. */
+  readonly peerCars = new Map<number, number>();
+  /** Host: each racing guest's name, paint, body and setup. */
+  readonly profiles = new Map<number, PlayerProfile>();
+  /** Host: peer id → name of every guest who joined only to watch. */
+  readonly spectators = new Map<number, string>();
+  /** Host: each guest's reconnect token. */
+  readonly tokens = new Map<number, string>();
+  /** Host: cars of guests who dropped, keyed by their token, kept for a while. */
+  readonly parked = new Map<string, ParkedCar>();
+  /** Host: round-trip time per car id, in ms. */
+  readonly pings = new Map<number, number>();
+  /** Host: peers who voted for a rematch on the results screen. */
+  readonly rematchVotes = new Set<number>();
+  /** Car ids READY in the menu lobby for the next session (host: the
+   * guests' cars; guest: the host's broadcast copy). */
+  readonly lobbyReady = new Set<number>();
+  /** Host: the latest input streamed for each guest car. */
+  readonly remoteInputs = new Map<number, CarInput>();
+  /** Host: the last pit-crew grade sequence number applied per car. */
+  readonly qteSeen = new Map<number, number>();
+  /** Host: the car id the next new guest gets. */
+  private nextCarId = 1;
+
+  /** Forget every peer (a new room, or leaving one). The pit-crew sequence
+   * cursor survives, as it always has: grades are numbered per tab. */
+  clear(): void {
+    this.peerCars.clear();
+    this.profiles.clear();
+    this.spectators.clear();
+    this.tokens.clear();
+    this.parked.clear();
+    this.pings.clear();
+    this.rematchVotes.clear();
+    this.lobbyReady.clear();
+    this.remoteInputs.clear();
+  }
+
+  /** Everyone in the room for the network panel; spectators are marked. */
+  nameList(): string[] {
+    return [
+      ...[...this.profiles.values()].map((p) => p.name),
+      ...[...this.spectators.values()].map((n) => `${n} (watching)`),
+    ];
+  }
+
+  /** The peer already joined, as a driver or a spectator. */
+  knows(peerId: number): boolean {
+    return this.peerCars.has(peerId) || this.spectators.has(peerId);
+  }
+
+  carOf(peerId: number): number | undefined {
+    return this.peerCars.get(peerId);
+  }
+
+  /** After the grid is rebuilt: new guests number on from every car still
+   * held by a connected or parked guest. */
+  resetCarIds(): void {
+    this.nextCarId = Math.max(0, ...this.peerCars.values(), ...[...this.parked.values()].map((p) => p.carId)) + 1;
+  }
+
+  /** A fresh car id for a new guest. */
+  allocateCarId(): number {
+    return this.nextCarId++;
+  }
+
+  addSpectator(peerId: number, name: string): void {
+    this.spectators.set(peerId, name);
+  }
+
+  /** Register a racing guest. */
+  admit(peerId: number, carId: number, profile: PlayerProfile, token?: string): void {
+    this.peerCars.set(peerId, carId);
+    this.profiles.set(peerId, profile);
+    if (token) this.tokens.set(peerId, token);
+  }
+
+  /**
+   * A returning guest's car, if their token still holds one: either a car
+   * still registered under an old peer id (the drop has not been noticed
+   * yet), or a parked car whose grace period has not run out. `hasCar` says
+   * whether the car is still on the grid.
+   */
+  reclaimCar(
+    token: string | undefined, peerId: number, hasCar: (carId: number) => boolean, now = Date.now(),
+  ): number | undefined {
+    if (!token) return undefined;
+    for (const [oldPeer, t] of this.tokens) {
+      if (t !== token || oldPeer === peerId) continue;
+      const carId = this.peerCars.get(oldPeer);
+      this.peerCars.delete(oldPeer);
+      this.profiles.delete(oldPeer);
+      this.tokens.delete(oldPeer);
+      if (carId !== undefined && hasCar(carId)) return carId;
+    }
+    const parked = this.parked.get(token);
+    this.parked.delete(token);
+    if (parked && parked.until > now && hasCar(parked.carId)) return parked.carId;
+    return undefined;
+  }
+
+  /**
+   * A peer went away. A spectator is simply forgotten; a driver's car is
+   * parked under their token for `RECONNECT_GRACE_MS`, so they can reclaim
+   * it by reconnecting from the same tab.
+   */
+  drop(peerId: number, now = Date.now()): DroppedPeer {
+    const watcher = this.spectators.get(peerId);
+    if (watcher !== undefined) {
+      this.spectators.delete(peerId);
+      return { kind: 'spectator', name: watcher };
+    }
+    const carId = this.peerCars.get(peerId);
+    const name = this.profiles.get(peerId)?.name ?? `Player ${peerId}`;
+    const token = this.tokens.get(peerId);
+    this.peerCars.delete(peerId);
+    this.profiles.delete(peerId);
+    this.tokens.delete(peerId);
+    this.rematchVotes.delete(peerId);
+    const wasReady = carId !== undefined && this.lobbyReady.delete(carId);
+    if (carId !== undefined) {
+      this.remoteInputs.delete(carId);
+      this.pings.delete(carId);
+      if (token) this.parked.set(token, { carId, until: now + RECONNECT_GRACE_MS });
+    }
+    return { kind: 'driver', carId, name, token, wasReady };
+  }
+
+  /** The input a guest car is driven by, created released on first use. */
+  remoteInput(carId: number): CarInput {
+    let input = this.remoteInputs.get(carId);
+    if (!input) {
+      input = emptyInput();
+      this.remoteInputs.set(carId, input);
+    }
+    return input;
+  }
+
+  /** Apply a guest's streamed input; a pit-crew grade counts only once. */
+  applyInput(carId: number, msg: RemoteInputMessage): void {
+    const input = this.remoteInput(carId);
+    input.throttle = msg.throttle;
+    input.laneChangeHeld = msg.laneChangeHeld;
+    input.horn = !!msg.horn;
+    if (Array.isArray(msg.qte) && msg.qte[0] !== this.qteSeen.get(carId)) {
+      this.qteSeen.set(carId, msg.qte[0]);
+      input.pitQte = Math.max(0, Math.min(3, Math.round(Number(msg.qte[1]) || 0)));
+    }
+  }
+
+  /** A guest echoed our ping stamped `sentAt`; `now` on the same clock. */
+  recordPong(peerId: number, sentAt: number, now: number): void {
+    const carId = this.peerCars.get(peerId);
+    if (carId !== undefined) this.pings.set(carId, Math.max(0, now - sentAt));
+  }
+
+  setLobbyReady(carId: number, ready: boolean): void {
+    if (ready) this.lobbyReady.add(carId); else this.lobbyReady.delete(carId);
+  }
+
+  /** Guest: take over the host's list of READY cars. */
+  replaceLobbyReady(ids: number[]): void {
+    this.lobbyReady.clear();
+    for (const id of ids) this.lobbyReady.add(id);
+  }
+
+  /** Names of the racing guests not READY yet. */
+  notReadyNames(): string[] {
+    return [...this.peerCars]
+      .filter(([, carId]) => !this.lobbyReady.has(carId))
+      .map(([peerId, carId]) => this.profiles.get(peerId)?.name ?? `Player ${carId + 1}`);
+  }
+
+  /**
+   * A guest's rematch vote, which is also a READY for the next race.
+   * Null when the peer has no car; otherwise the tally after the vote.
+   */
+  voteRematch(peerId: number, want: boolean): { name: string; votes: number; needed: number } | null {
+    const carId = this.peerCars.get(peerId);
+    if (carId === undefined) return null;
+    if (want) this.rematchVotes.add(peerId); else this.rematchVotes.delete(peerId);
+    this.setLobbyReady(carId, want);
+    return {
+      name: this.profiles.get(peerId)?.name ?? 'A guest',
+      votes: this.rematchVotes.size,
+      needed: this.peerCars.size,
+    };
+  }
+}
