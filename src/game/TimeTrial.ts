@@ -1,7 +1,7 @@
 import type { CarSetup, CarVisual } from '../core/types';
 import type { TrackModel } from '../track/TrackModel';
 import {
-  GhostRecorder, ghostTimeAtDistance, ghostVisual, loadBestGhost, loadRivalGhost, saveBestGhost,
+  GhostRecorder, ghostFitsTrack, ghostTimeAtDistance, ghostVisual, loadBestGhost, loadRivalGhost, saveBestGhost,
   type GhostLap,
 } from './Ghost';
 
@@ -24,11 +24,14 @@ export class TimeTrial {
   private lapStart = -1;
   private lap = -1;
 
-  load(mapId: string, mapName: string): void {
+  /** Load the circuit's ghosts. With `trackLength`, ghosts recorded on a
+   * different layout of the same circuit are ignored. */
+  load(mapId: string, mapName: string, trackLength?: number): void {
     this.mapId = mapId;
     this.mapName = mapName;
-    this.best = loadBestGhost(mapId);
-    this.rival = loadRivalGhost(mapId);
+    const fits = (g: GhostLap | null) => (g && (trackLength === undefined || ghostFitsTrack(g, trackLength)) ? g : null);
+    this.best = fits(loadBestGhost(mapId));
+    this.rival = fits(loadRivalGhost(mapId));
     this.reset();
   }
 

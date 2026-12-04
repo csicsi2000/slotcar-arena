@@ -152,6 +152,16 @@ export function sanitizeGhost(raw: unknown): GhostLap | null {
   };
 }
 
+/** True when the ghost was recorded on a lap of this length. A layout
+ * change (a rebuilt built-in circuit, an edited custom track) keeps its id,
+ * so a ghost from the old shape is told apart by the distance it covers. */
+export function ghostFitsTrack(ghost: GhostLap, trackLength: number): boolean {
+  const f = ghost.frames;
+  if (f.length < 4) return false;
+  const span = f[f.length - 2] - f[0];
+  return Math.abs(span - trackLength) <= Math.max(4, trackLength * 0.02);
+}
+
 const OWN_KEY = (mapId: string) => `slotcar.ghost.${mapId}`;
 const RIVAL_KEY = (mapId: string) => `slotcar.ghost-rival.${mapId}`;
 

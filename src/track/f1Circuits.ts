@@ -12,8 +12,18 @@ import { TrackModel } from './TrackModel';
  * bridges.
  */
 
+/**
+ * Every authored corner polygon is stretched by this factor before it is
+ * filleted. Corner radii are kept, so each bend drives exactly as authored
+ * while every straight between them grows — bigger circuits with longer
+ * straights to race down.
+ */
+export const CIRCUIT_SCALE = 1.3;
+
 export function assembleCircuit(spec: CircuitSpec): { map: MapDefinition; corners: CornerInfo[] } {
-  const elements = polygonToElements(spec.points);
+  const elements = polygonToElements(
+    spec.points.map((p) => ({ ...p, x: p.x * CIRCUIT_SCALE, z: p.z * CIRCUIT_SCALE })),
+  );
   const built = buildTrack(elements);
   const f = built.fractions;
   for (const mark of [spec.pitFrom, spec.pitTo, spec.safety]) {

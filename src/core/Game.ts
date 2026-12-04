@@ -290,7 +290,7 @@ export class Game {
     this.netBuffer.clear();
     this.predictor.clear();
     this.resultShown = false;
-    this.timeTrial.load(map.id, map.name);
+    this.timeTrial.load(map.id, map.name, this.track.length);
     this.replayRecorder.clear();
     if (this.role !== 'guest' && this.p2p) this.p2p.send(null, { type: 'map', map });
   }
@@ -1956,7 +1956,7 @@ export class Game {
       // ----- Time trial -----
       case 'timetrial':
         if (this.role !== 'solo') { this.ui.toast('Time trial is a solo mode', 'warn'); return; }
-        this.timeTrial.load(this.map.id, this.map.name);
+        this.timeTrial.load(this.map.id, this.map.name, this.track.length);
         showTimeTrial(this.ui.modalApi, { mapName: this.map.name, best: this.timeTrial.best, rival: this.timeTrial.rival });
         return;
       case 'tt-start':
