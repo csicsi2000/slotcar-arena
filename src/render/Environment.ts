@@ -4,7 +4,7 @@ import type { TrackModel } from '../track/TrackModel';
 import type { PropSpace } from './PropSpace';
 import { batchStatic, keepUnbatched } from './batchStatic';
 import { PropKit, hash01, valueNoise } from './PropKit';
-import { grassTexture } from './paint';
+import { grassTexture, grassTint, grassUv } from './paint';
 import { GROUND_Y, addTree, type TreeKind } from './Scenery';
 
 function glowTexture(): THREE.CanvasTexture {
@@ -90,23 +90,17 @@ export class Environment {
     const geo = new THREE.PlaneGeometry(half * 2, half * 2, segments, segments);
     geo.rotateX(-Math.PI / 2);
     const tex = grassTexture(theme);
-    const tile = 32;
-    tex.repeat.set((half * 2) / tile, (half * 2) / tile);
     const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+    const uv = geo.getAttribute('uv') as THREE.BufferAttribute;
     const colors = new Float32Array(pos.count * 3);
     const c = new THREE.Color();
-    // Relative tints: lusher, darker hollows and drier, yellower rises.
-    const dark = new THREE.Color(0.74, 0.82, 0.72);
-    const light = theme === 'night' ? new THREE.Color(1.08, 1.12, 1.05) : new THREE.Color(1.14, 1.1, 0.88);
-    const white = new THREE.Color(1, 1, 1);
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i) + cx;
       const z = pos.getZ(i) + cz;
-      const n = valueNoise(x / 160, z / 160, 5) * 0.6 + valueNoise(x / 55, z / 55, 6) * 0.4;
-      c.copy(white).lerp(n < 0.5 ? dark : light, Math.min(1, Math.abs(n - 0.5) * 2.4));
-      colors[i * 3] = c.r;
-      colors[i * 3 + 1] = c.g;
-      colors[i * 3 + 2] = c.b;
+      // World-anchored, so banked-turn embankments match the grass exactly.
+      const [u, v] = grassUv(x, z);
+      uv.setXY(i, u, v);
+      grassTint(x, z, theme, c).toArray(colors, i * 3);
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     const mat = new THREE.MeshStandardMaterial({

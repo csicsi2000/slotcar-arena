@@ -6,9 +6,9 @@ import {
 import { PropSpace } from './PropSpace';
 import { batchStatic, keepUnbatched } from './batchStatic';
 import { PropKit, hash01 } from './PropKit';
-import { buildScenery, type SceneryContext } from './Scenery';
+import { GROUND_Y, buildScenery, type SceneryContext } from './Scenery';
 import { buildPitComplex, garageFront } from './PitComplex';
-import { GROUND_COLORS, flatDecal, roadGlyph, roadLetteringTexture, textTexture, type RoadGlyph } from './paint';
+import { flatDecal, grassTexture, grassTint, grassUv, roadGlyph, roadLetteringTexture, textTexture, type RoadGlyph } from './paint';
 
 interface RibbonOptions {
   colorFn?: (s: number) => number;
@@ -236,6 +236,66 @@ function stackDecals(root: THREE.Object3D): void {
   });
 }
 
+/**
+ * The grass bank under the raised side of a banked turn, from the shelf
+ * behind the kerb down to the ground. Zero width where that side is not
+ * raised. Textured and tinted exactly like the ground it runs into.
+ */
+function makeEmbankment(track: TrackModel, side: -1 | 1, theme: Theme): THREE.BufferGeometry {
+  const half = track.map.width / 2;
+  const step = 0.8;
+  const count = Math.max(2, Math.ceil(track.length / step));
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const tint = new THREE.Color();
+  for (let i = 0; i <= count; i++) {
+    const s = track.wrapS((i / count) * track.length);
+    const sample = track.sampleAt(s);
+    const raised = track.bankRaisedSide(s) === side;
+    const top = side * (half + BANK_SHELF);
+    const foot = side * (half + (raised ? track.bankFootprint(s) : BANK_SHELF));
+    // The foot tucks down to the grass (which sits a little below the table)
+    // so no lip shows where the bank meets the ground.
+    const ys = [track.surfaceY(s, top) + 0.003, raised ? track.heightAtS(s) + GROUND_Y : track.surfaceY(s, foot) + 0.003];
+    [top, foot].forEach((lat, k) => {
+      const x = sample.pos.x + sample.normal.x * lat;
+      const z = sample.pos.z + sample.normal.z * lat;
+      positions.push(x, ys[k], z);
+      uvs.push(...grassUv(x, z));
+      grassTint(x, z, theme, tint).toArray(colors, colors.length);
+    });
+  }
+  // Wind the triangles so the slope faces up on either side of the road
+  // (the lap direction and the side decide which way round that is).
+  const flip = facesDown(positions, count);
+  for (let i = 0; i < count; i++) {
+    const a = i * 2;
+    if (flip) indices.push(a, a + 3, a + 1, a, a + 2, a + 3);
+    else indices.push(a, a + 1, a + 3, a, a + 3, a + 2);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+/** True when the strip's (a, a+1, a+3) triangles face downward on average. */
+function facesDown(positions: number[], count: number): boolean {
+  let up = 0;
+  const p = (k: number) => new THREE.Vector3(positions[k * 3], positions[k * 3 + 1], positions[k * 3 + 2]);
+  for (let i = 0; i < count; i++) {
+    const a = i * 2;
+    const n = new THREE.Vector3().crossVectors(p(a + 1).sub(p(a)), p(a + 3).sub(p(a)));
+    up += n.y;
+  }
+  return up < 0;
+}
+
 function checkerTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 64;
@@ -292,25 +352,25 @@ export class TrackRenderer {
     const pitArea = this.pitArea(track);
     const notFlatCrossing = (s: number) => !track.nearFlatCrossing(s);
 
-    // Plastic slot-track shoulder Apron base underneath the road.
-    const apronGeo = makeRibbonGeometry(track, 0, L, -half - 1.25, half + 1.25, 0.005, true);
+    // Plastic slot-track shoulder: an apron strip along each road edge. Two
+    // strips, not one ribbon under the whole road: a ribbon is straight from
+    // edge to edge, and on a banked turn (tilted road, flat beyond its edges)
+    // it would cut up through the inside lanes and cover them.
     const apronMat = standardMaterial(false, 0.85);
     apronMat.color.setHex(theme === 'night' ? 0x0d1018 : 0x1a1f2b);
-    this.add(new THREE.Mesh(apronGeo, apronMat));
+    this.add(new THREE.Mesh(makeRibbonGeometry(track, 0, L, -half - 1.25, -half, 0.005, true), apronMat));
+    this.add(new THREE.Mesh(makeRibbonGeometry(track, 0, L, half, half + 1.25, 0.005, true), apronMat));
 
     // Banked corners raise their outside edge; a grass embankment runs from
     // the shelf behind the kerb down to the ground so the turn sits on a
     // solid bank instead of floating.
     if (track.map.banking) {
-      const turf = new THREE.Color(GROUND_COLORS[theme].dark).getHex();
-      for (const side of [-1, 1] as const) {
-        const top = (s: number) => side * (half + BANK_SHELF);
-        const foot = (s: number) => side * (half + (track.bankRaisedSide(s) === side ? track.bankFootprint(s) : BANK_SHELF));
-        this.add(new THREE.Mesh(
-          makeBetweenRibbon(track, 0, L, side < 0 ? foot : top, side < 0 ? top : foot, 0.003, turf),
-          standardMaterial(true, 1),
-        ));
-      }
+      // Same texture, world-anchored mapping and colour wash as the open
+      // ground, so the bank reads as the grass rising up to the track.
+      const grassTex = grassTexture(theme);
+      const grassMat = new THREE.MeshStandardMaterial({ map: grassTex, vertexColors: true, roughness: 0.96, metalness: 0 });
+      this.disposables.push(grassTex);
+      for (const side of [-1, 1] as const) this.add(new THREE.Mesh(makeEmbankment(track, side, theme), grassMat));
     }
 
     // Textured asphalt road surface. Later passes sit a hair higher so a flat

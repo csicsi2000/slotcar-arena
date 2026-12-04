@@ -3,6 +3,32 @@ import type { Theme } from '../core/types';
 import type { TrackModel } from '../track/TrackModel';
 import { hash01, valueNoise } from './PropKit';
 
+/** Metres per repeat of the grass texture. */
+const GRASS_TILE = 32;
+
+/**
+ * Grass texture coordinates anchored to the world, so the open ground and
+ * any grassy slope built elsewhere (banked-turn embankments) line up with
+ * no seam where they meet.
+ */
+export function grassUv(x: number, z: number): [number, number] {
+  return [x / GRASS_TILE, -z / GRASS_TILE];
+}
+
+/**
+ * The slow colour wash laid over the grass texture (lusher, darker hollows
+ * and drier, yellower rises), as a vertex colour at world (x, z).
+ */
+export function grassTint(x: number, z: number, theme: Theme, out = new THREE.Color()): THREE.Color {
+  const dark = GRASS_DARK;
+  const light = theme === 'night' ? GRASS_LIGHT_NIGHT : GRASS_LIGHT;
+  const n = valueNoise(x / 160, z / 160, 5) * 0.6 + valueNoise(x / 55, z / 55, 6) * 0.4;
+  return out.setRGB(1, 1, 1).lerp(n < 0.5 ? dark : light, Math.min(1, Math.abs(n - 0.5) * 2.4));
+}
+const GRASS_DARK = new THREE.Color(0.74, 0.82, 0.72);
+const GRASS_LIGHT = new THREE.Color(1.14, 1.1, 0.88);
+const GRASS_LIGHT_NIGHT = new THREE.Color(1.08, 1.12, 1.05);
+
 /** A framed text board (billboards, pit signs, painted lane text). */
 export function textTexture(text: string, color: string, background: string, frame = true): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
