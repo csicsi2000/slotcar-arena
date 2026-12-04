@@ -38,12 +38,11 @@ export class GameRenderer {
   private lastCut = -1;
 
   constructor(canvas: HTMLCanvasElement) {
-    // A logarithmic depth buffer keeps millimetre-thin road layers (rails,
-    // painted lines, decals) from z-fighting when the overview and broadcast
-    // cameras look across the circuit from hundreds of metres away.
-    this.renderer = new THREE.WebGLRenderer({
-      canvas, antialias: true, powerPreference: 'high-performance', logarithmicDepthBuffer: true,
-    });
+    // No logarithmic depth buffer: it writes depth from the fragment shader,
+    // which turns off early depth testing and costs phones dearly. Distant
+    // z-fighting is handled by the camera's distance-scaled near plane and by
+    // polygon offsets on the stacked road layers instead.
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
