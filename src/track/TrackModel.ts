@@ -539,6 +539,22 @@ export class TrackModel {
     return entry < exit ? p >= entry && p <= exit : p >= entry || p <= exit;
   }
 
+  /** The tabletop the circuit sits on: the track's bounds plus this margin
+   * on every side. The renderer draws the table and its rim from it and the
+   * physics keeps deslotted cars on it, so the two always agree. */
+  static readonly TABLE_MARGIN = 20;
+
+  private tableCache: { minX: number; maxX: number; minZ: number; maxZ: number } | null = null;
+
+  tableBounds(): { minX: number; maxX: number; minZ: number; maxZ: number } {
+    if (!this.tableCache) {
+      const b = this.bounds();
+      const m = TrackModel.TABLE_MARGIN;
+      this.tableCache = { minX: b.minX - m, maxX: b.maxX + m, minZ: b.minZ - m, maxZ: b.maxZ + m };
+    }
+    return this.tableCache;
+  }
+
   bounds(): { minX: number; maxX: number; minZ: number; maxZ: number } {
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (const s of this.samples) {

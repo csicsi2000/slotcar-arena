@@ -46,8 +46,12 @@ export const PHYSICS = {
   deslotRatio: 2.6,
   /** Ratio that deslots a car that is already sliding hard. */
   slideDeslotRatio: 1.95,
-  /** Sliding friction (m/s²) of a car skating across the table off the slot. */
-  offSlotFriction: 9,
+  /** Sliding friction of a car skating across the table off the slot: a
+   * constant part (m/s²) plus a part growing with speed (1/s). A plastic body
+   * on its side scrubs speed hard, so even a flat-out deslot stops within a
+   * few car lengths instead of skating half way across the table. */
+  offSlotFriction: 16,
+  offSlotDrag: 2.6,
   /** Gravity used when a car drops off an elevated bridge. Slot cars are
    * light and the scene is scaled up, so this is stronger than 9.81. */
   gravity: 24,
@@ -765,7 +769,7 @@ function stepDeslotted(car: CarState, dt: number, ctx: PhysicsContext): void {
   // sliding friction scrubs speed quickly and the spin dies out.
   const speed = Math.hypot(car.worldVel.x, car.worldVel.z);
   if (speed > 1e-4) {
-    const next = Math.max(0, speed - (PHYSICS.offSlotFriction + speed * 1.1) * dt);
+    const next = Math.max(0, speed - (PHYSICS.offSlotFriction + speed * PHYSICS.offSlotDrag) * dt);
     car.worldVel.x *= next / speed;
     car.worldVel.z *= next / speed;
   }
@@ -776,7 +780,8 @@ function stepDeslotted(car: CarState, dt: number, ctx: PhysicsContext): void {
     const keep = speed * Math.exp(-0.15 * dt);
     if (before > 1e-4) { car.worldVel.x *= keep / before; car.worldVel.z *= keep / before; }
   }
-  car.world = clampToTable({ x: car.world.x + car.worldVel.x * dt, z: car.world.z + car.worldVel.z * dt });
+  car.world = { x: car.world.x + car.worldVel.x * dt, z: car.world.z + car.worldVel.z * dt };
+  keepOnTable(car, ctx.track);
   car.worldAngle = wrapAngle(car.worldAngle + car.spin * dt);
   if (!car.falling) car.spin *= Math.exp(-2.6 * dt);
 
@@ -860,9 +865,11 @@ function deckBelow(car: CarState, track: TrackModel): number | null {
   const edge = track.map.width / 2 + PHYSICS.deckOverhang + PHYSICS.deckTipMargin;
   if (Math.abs(lateral) > edge) return null;
   const y = track.surfaceY(s, clamp(lateral, -track.map.width / 2, track.map.width / 2));
-  // Only a raised road counts as a deck, and only from above: a car on the
-  // table never climbs onto it.
-  if (y < 0.15 || car.worldY < y - 0.6) return null;
+  if (y < 0.15) return null;
+  // A car skidding along its own road follows the surface up a ramp or a
+  // climb (the change per step is small); a falling car only lands on a
+  // deck it comes down onto from above.
+  if (car.falling ? car.worldY < y - 0.6 : Math.abs(y - car.worldY) > 1.5) return null;
   return y;
 }
 
@@ -985,6 +992,18 @@ export function deslot(car: CarState, ctx: PhysicsContext, reason: string): void
   ctx.emit(`${car.name} DESLOTTED — ${reason}!`, 'warn');
 }
 
-function clampToTable(p: Vec2): Vec2 {
-  return { x: clamp(p.x, -260, 260), z: clamp(p.z, -260, 260) };
+/**
+ * The table has a raised rim: a car skidding into it stops against it and
+ * bounces back a little instead of sliding off into thin air.
+ */
+function keepOnTable(car: CarState, track: TrackModel): void {
+  const t = track.tableBounds();
+  const pad = PHYSICS.carWidth * 0.6;
+  const hit = (min: number, max: number, v: number): [number, boolean] =>
+    v < min + pad ? [min + pad, true] : v > max - pad ? [max - pad, true] : [v, false];
+  const [x, hitX] = hit(t.minX, t.maxX, car.world.x);
+  const [z, hitZ] = hit(t.minZ, t.maxZ, car.world.z);
+  car.world = { x, z };
+  if (hitX) { car.worldVel.x *= -0.25; car.spin *= 0.5; }
+  if (hitZ) { car.worldVel.z *= -0.25; car.spin *= 0.5; }
 }

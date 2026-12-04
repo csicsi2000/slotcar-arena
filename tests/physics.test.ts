@@ -499,7 +499,7 @@ describe('deslot and recovery', () => {
     expect(car.falling).toBe(false);
     // Flung hard toward the side of the viaduct.
     const n = track.sampleAt(s).normal;
-    car.worldVel = { x: n.x * 18, z: n.z * 18 };
+    car.worldVel = { x: n.x * 28, z: n.z * 28 };
 
     let fell = false;
     let landed = false;
@@ -519,6 +519,49 @@ describe('deslot and recovery', () => {
     for (let i = 0; i < 150 && car.deslotted; i++) stepCar(car, input(), 0.02, ctx);
     expect(car.deslotted).toBe(false);
     expect(car.roll).toBe(0);
+  });
+
+  it('keeps a deslotted car on the table: it stops against the rim', () => {
+    const track = makeTrack();
+    const car = createCar(0, 'P1', 0, track, 0.3 * track.length, 0);
+    car.speed = 20;
+    const ctx = makeCtx(track, [car]);
+    deslot(car, ctx, 'test');
+    const t = track.tableBounds();
+    car.world = { x: t.maxX - 3, z: (t.minZ + t.maxZ) / 2 };
+    car.worldVel = { x: 40, z: 0 };
+    for (let i = 0; i < 30; i++) {
+      stepCar(car, input(), 1 / 60, ctx);
+      expect(car.world.x).toBeLessThanOrEqual(t.maxX);
+    }
+  });
+
+  it('does not snap a car deslotted far from the origin onto an invisible wall', () => {
+    const base = testMap();
+    const track = makeTrack({ ...base, points: base.points.map((p) => ({ x: p.x + 500, z: p.z + 500 })) });
+    const s = 0.3 * track.length;
+    const car = createCar(0, 'P1', 0, track, s, 0);
+    car.speed = 20;
+    const ctx = makeCtx(track, [car]);
+    deslot(car, ctx, 'test');
+    const start = { ...car.world };
+    stepCar(car, input(), 1 / 60, ctx);
+    expect(Math.hypot(car.world.x - start.x, car.world.z - start.z)).toBeLessThan(1);
+  });
+
+  it('stops a flat-out deslot within a few car lengths', () => {
+    const track = makeTrack();
+    const car = createCar(0, 'P1', 0, track, 0.3 * track.length, 0);
+    car.speed = PHYSICS.maxSpeed;
+    const ctx = makeCtx(track, [car]);
+    deslot(car, ctx, 'test');
+    const start = { ...car.world };
+    let travelled = 0;
+    for (let i = 0; i < 120 && car.deslotted; i++) {
+      stepCar(car, input(), 1 / 60, ctx);
+      if (car.deslotted) travelled = Math.hypot(car.world.x - start.x, car.world.z - start.z);
+    }
+    expect(travelled).toBeLessThan(PHYSICS.carLength * 6);
   });
 
   it('settles a rolled car on its wheels or its roof, never on its side', () => {

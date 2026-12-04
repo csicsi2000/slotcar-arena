@@ -67,11 +67,11 @@ export class Environment {
   rebuild(track: TrackModel, theme: Theme, props?: PropSpace): void {
     this.disposeContents();
     this.theme = theme;
-    const bounds = track.bounds();
+    const bounds = track.tableBounds();
     const cx = (bounds.minX + bounds.maxX) / 2;
     const cz = (bounds.minZ + bounds.maxZ) / 2;
-    const sizeX = bounds.maxX - bounds.minX + 40;
-    const sizeZ = bounds.maxZ - bounds.minZ + 40;
+    const sizeX = bounds.maxX - bounds.minX;
+    const sizeZ = bounds.maxZ - bounds.minZ;
 
     const bg = theme === 'night' ? 0x050813 : theme === 'dusk' ? 0x2b2138 : 0xa9cbe0;
     this.scene.background = new THREE.Color(bg);
