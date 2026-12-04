@@ -40,7 +40,7 @@ export function showSettings(api: ModalApi, current: GameSettings): void {
   const settings: GameSettings = JSON.parse(JSON.stringify(current));
   const commit = () => api.emit('settings', JSON.parse(JSON.stringify(settings)));
   const slider = (key: keyof GameSettings['sound'], label: string) => `
-    <label class="setting-row"><span>${label}</span>
+    <label class="setting-row slider-row"><span>${label}</span>
       <input type="range" min="0" max="100" step="5" value="${Math.round(settings.sound[key] * 100)}" data-volume="${key}" />
       <b data-volume-value="${key}">${Math.round(settings.sound[key] * 100)}%</b>
     </label>`;

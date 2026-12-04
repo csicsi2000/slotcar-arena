@@ -190,6 +190,9 @@ input, select, textarea {
   border-radius: 9px; padding: 9px 11px; outline: none;
 }
 input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+/* Range inputs are not text fields: the global padding kept the thumb from
+ * reaching either end of the track. */
+input[type="range"] { padding: 0; border: 0; border-radius: 0; background: transparent; }
 textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12px; resize: vertical; }
 
 /* ---------- HUD ---------- */
@@ -936,7 +939,9 @@ html.mobile-ui .mobile-small.horn-hold { touch-action: none; }
 
 /* ---------- Car setup sliders ---------- */
 .setup-row input[type="range"] { flex: 1; min-width: 80px; accent-color: var(--accent); }
-.setup-end { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+/* Fixed-width end labels so both setup sliders share one track length. */
+.setup-end { flex: none; width: 48px; font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+.setup-end:last-child { text-align: right; }
 .setup-row .row-label { width: 76px; display: flex; align-items: center; gap: 5px; position: relative; }
 .setup-row input[type="range"]:disabled { opacity: .45; cursor: not-allowed; }
 /* Live bonuses/penalties bubble over the slider thumb (--p = position 0..1). */
@@ -991,6 +996,8 @@ html.mobile-ui .mobile-small.horn-hold { touch-action: none; }
 .setting-row { display: flex; align-items: center; gap: 10px; justify-content: space-between; font-size: 13px; padding: 5px 0; }
 .setting-row > span:first-child { color: #cbd5e5; }
 .setting-row input[type="range"] { flex: 1; accent-color: var(--accent); }
+/* Fixed-width names keep every volume slider the same length. */
+.setting-row.slider-row > span:first-child { flex: none; width: 44px; }
 .setting-row b { width: 42px; text-align: right; font-size: 12px; }
 .setting-row input:not([type]), .setting-row select { min-width: 180px; }
 .key-bind { min-width: 110px; }
