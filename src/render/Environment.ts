@@ -2,38 +2,10 @@ import * as THREE from 'three';
 import type { Theme, Vec2 } from '../core/types';
 import type { TrackModel } from '../track/TrackModel';
 import type { PropSpace } from './PropSpace';
-import { batchStatic } from './batchStatic';
-
-/** Subtle tabletop grid: gives a sense of speed and reads well from above. */
-function tableTexture(theme: Theme): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = theme === 'night' ? '#0c111b' : theme === 'dusk' ? '#242332' : '#1e3028';
-  ctx.fillRect(0, 0, 256, 256);
-
-  // Subtle felt / turf grain texture
-  for (let i = 0; i < 1600; i++) {
-    ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.018)' : 'rgba(0,0,0,0.025)';
-    ctx.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
-  }
-
-  ctx.strokeStyle = theme === 'day' ? 'rgba(200, 235, 215, 0.065)' : 'rgba(190, 215, 245, 0.07)';
-  ctx.lineWidth = 2;
-  for (let i = 0; i <= 256; i += 32) {
-    ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 256); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(256, i); ctx.stroke();
-  }
-  ctx.strokeStyle = theme === 'day' ? 'rgba(200, 235, 215, 0.11)' : 'rgba(190, 215, 245, 0.12)';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(1, 1, 254, 254);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
+import { batchStatic, keepUnbatched } from './batchStatic';
+import { PropKit, hash01, valueNoise } from './PropKit';
+import { grassTexture } from './paint';
+import { GROUND_Y, addTree, type TreeKind } from './Scenery';
 
 function glowTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -49,7 +21,24 @@ function glowTexture(): THREE.CanvasTexture {
   return new THREE.CanvasTexture(canvas);
 }
 
-/** Table, sky, lighting and street furniture for a map theme. */
+/** Sky gradient per theme: zenith, horizon (= fog colour) and a glow toward the sun. */
+const SKY: Record<Theme, { zenith: number; horizon: number; glow: number }> = {
+  day: { zenith: 0x3f86d6, horizon: 0xbfdcec, glow: 0xfff6dc },
+  dusk: { zenith: 0x2a2350, horizon: 0xe59a6a, glow: 0xffc27a },
+  night: { zenith: 0x02040c, horizon: 0x0d1630, glow: 0x1b2850 },
+};
+
+/** Far-field woodland colours. */
+const FOREST: Record<Theme, { pine: number[]; leaf: number[] }> = {
+  day: { pine: [0x2b6a3f, 0x2f7244, 0x275f39], leaf: [0x4a8738, 0x579541, 0x427c34, 0x5f9a43] },
+  dusk: { pine: [0x2d5839, 0x33603d], leaf: [0x5e7a35, 0x6c7d37, 0xa86a2c, 0x56702f] },
+  night: { pine: [0x11261c, 0x152e21], leaf: [0x183022, 0x1c3526, 0x152b1e] },
+};
+
+/** Radius of the sky dome; it follows the camera, so it only needs to sit inside the far plane. */
+const DOME_RADIUS = 1000;
+
+/** Ground, sky, lighting, the far landscape and street lamps for a map theme. */
 export class Environment {
   readonly group = new THREE.Group();
   private scene: THREE.Scene;
@@ -72,43 +61,74 @@ export class Environment {
     const cz = (bounds.minZ + bounds.maxZ) / 2;
     const sizeX = bounds.maxX - bounds.minX;
     const sizeZ = bounds.maxZ - bounds.minZ;
+    // Big circuits are seen from further away: the haze moves out with them.
+    const radius = Math.max(sizeX, sizeZ) / 2;
+    const fogNear = theme === 'night' ? Math.max(170, radius * 1.2) : Math.max(260, radius * 1.3);
+    const fogFar = theme === 'night' ? Math.max(420, radius * 3.1) : Math.max(620, radius * 3.4);
 
-    const bg = theme === 'night' ? 0x050813 : theme === 'dusk' ? 0x2b2138 : 0xa9cbe0;
-    this.scene.background = new THREE.Color(bg);
-    this.scene.fog = new THREE.Fog(bg, theme === 'night' ? 170 : 260, theme === 'night' ? 420 : 620);
+    const sky = SKY[theme];
+    this.scene.background = new THREE.Color(sky.horizon);
+    this.scene.fog = new THREE.Fog(sky.horizon, fogNear, fogFar);
 
-    // Layered tabletop underneath the circuit.
-    // Table top sits slightly below the track ribbons to avoid depth fighting.
-    const tableGeo = new THREE.BoxGeometry(sizeX, 1.8, sizeZ);
-    const tableTex = tableTexture(theme);
-    tableTex.repeat.set(Math.max(1, Math.round(sizeX / 20)), Math.max(1, Math.round(sizeZ / 20)));
-    const tableMat = new THREE.MeshStandardMaterial({
-      map: tableTex, color: 0xffffff, roughness: 0.9,
-    });
-    const table = new THREE.Mesh(tableGeo, tableMat);
-    table.position.set(cx, -1.0, cz);
-    table.receiveShadow = true;
-    this.group.add(table);
-    this.disposables.push(tableGeo, tableMat, tableTex);
+    const kit = new PropKit(theme);
+    this.buildGround(cx, cz, radius + fogFar + 150, theme);
+    const sunDir = this.buildLights(cx, cz, sizeX, sizeZ, theme);
+    this.buildSky(theme, sunDir);
+    this.buildLandscape(kit, track, cx, cz, radius, fogFar, theme, props);
 
-    const rimGeo = new THREE.BoxGeometry(sizeX + 3, 1.3, sizeZ + 3);
-    const rimMat = new THREE.MeshStandardMaterial({ color: 0x080a10, roughness: 0.7, metalness: 0.2 });
-    const rim = new THREE.Mesh(rimGeo, rimMat);
-    rim.position.set(cx, -2.1, cz);
-    this.group.add(rim);
-    this.disposables.push(rimGeo, rimMat);
+    this.streetlights = [];
+    if (theme !== 'day') {
+      this.buildStreetlights(track, theme, props);
+    }
+    // Lamp posts, forests and hills share a few looks: one draw call each.
+    this.disposables.push(...batchStatic(this.group), kit);
+  }
 
+  /** Grass to the horizon, with a slow colour wash so the texture repeat never reads. */
+  private buildGround(cx: number, cz: number, half: number, theme: Theme): void {
+    const segments = 96;
+    const geo = new THREE.PlaneGeometry(half * 2, half * 2, segments, segments);
+    geo.rotateX(-Math.PI / 2);
+    const tex = grassTexture(theme);
+    const tile = 32;
+    tex.repeat.set((half * 2) / tile, (half * 2) / tile);
+    const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+    const colors = new Float32Array(pos.count * 3);
+    const c = new THREE.Color();
+    // Relative tints: lusher, darker hollows and drier, yellower rises.
+    const dark = new THREE.Color(0.74, 0.82, 0.72);
+    const light = theme === 'night' ? new THREE.Color(1.08, 1.12, 1.05) : new THREE.Color(1.14, 1.1, 0.88);
+    const white = new THREE.Color(1, 1, 1);
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i) + cx;
+      const z = pos.getZ(i) + cz;
+      const n = valueNoise(x / 160, z / 160, 5) * 0.6 + valueNoise(x / 55, z / 55, 6) * 0.4;
+      c.copy(white).lerp(n < 0.5 ? dark : light, Math.min(1, Math.abs(n - 0.5) * 2.4));
+      colors[i * 3] = c.r;
+      colors[i * 3 + 1] = c.g;
+      colors[i * 3 + 2] = c.b;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const mat = new THREE.MeshStandardMaterial({ map: tex, vertexColors: true, roughness: 0.96, metalness: 0 });
+    const ground = new THREE.Mesh(geo, mat);
+    ground.position.set(cx, GROUND_Y, cz);
+    ground.receiveShadow = true;
+    keepUnbatched(ground);
+    this.group.add(ground);
+    this.disposables.push(geo, mat, tex);
+  }
+
+  private buildLights(cx: number, cz: number, sizeX: number, sizeZ: number, theme: Theme): THREE.Vector3 {
     const hemiColors: Record<Theme, [number, number, number]> = {
-      day: [0xdceeff, 0x30323a, 1.5],
-      dusk: [0xffb987, 0x1d1e2a, 0.95],
-      night: [0x1b2545, 0x04060b, 0.5],
+      day: [0xdceeff, 0x3d5a2c, 1.45],
+      dusk: [0xffb987, 0x2a2a24, 0.95],
+      night: [0x2a3a66, 0x0a120e, 0.75],
     };
-    const [sky, ground, intensity] = hemiColors[theme];
-    const hemi = new THREE.HemisphereLight(sky, ground, intensity);
-    this.group.add(hemi);
+    const [skyColor, ground, intensity] = hemiColors[theme];
+    this.group.add(new THREE.HemisphereLight(skyColor, ground, intensity));
 
     const sunConfig: Record<Theme, { color: number; intensity: number; pos: [number, number, number] }> = {
-      day: { color: 0xffffff, intensity: 2.3, pos: [80, 120, 60] },
+      day: { color: 0xfff4e0, intensity: 2.3, pos: [80, 120, 60] },
       dusk: { color: 0xffa066, intensity: 1.85, pos: [-100, 65, 40] },
       night: { color: 0x8baaff, intensity: 0.45, pos: [60, 130, -50] },
     };
@@ -123,23 +143,215 @@ export class Environment {
     sun.shadow.camera.top = extent;
     sun.shadow.camera.bottom = -extent;
     sun.shadow.camera.near = 1;
-    sun.shadow.camera.far = 400;
+    sun.shadow.camera.far = 400 + extent;
     sun.shadow.bias = -0.0004;
     sun.target.position.set(cx, 0, cz);
     this.group.add(sun, sun.target);
     this.sun = sun;
+    return new THREE.Vector3(...sunCfg.pos).normalize();
+  }
 
-    this.streetlights = [];
-    if (theme !== 'day') {
-      this.buildStreetlights(track, theme, props);
+  /**
+   * A gradient dome that rides with whichever camera renders it, a sun or
+   * moon, and stars at night. Nothing here is fogged: it IS the horizon.
+   */
+  private buildSky(theme: Theme, sunDir: THREE.Vector3): void {
+    const sky = SKY[theme];
+    const geo = new THREE.SphereGeometry(DOME_RADIUS, 48, 24);
+    const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+    const colors = new Float32Array(pos.count * 3);
+    const zenith = new THREE.Color(sky.zenith);
+    const horizon = new THREE.Color(sky.horizon);
+    const glow = new THREE.Color(sky.glow);
+    const flat = new THREE.Vector3(sunDir.x, 0, sunDir.z).normalize();
+    const v = new THREE.Vector3();
+    const c = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) {
+      v.set(pos.getX(i), pos.getY(i), pos.getZ(i)).normalize();
+      const up = Math.max(0, v.y);
+      c.copy(horizon).lerp(zenith, Math.pow(up, 0.55));
+      // Warm glow on the horizon toward the sun.
+      const toward = Math.max(0, new THREE.Vector3(v.x, 0, v.z).normalize().dot(flat));
+      c.lerp(glow, Math.pow(toward, 6) * (1 - up) * (theme === 'day' ? 0.35 : 0.6));
+      colors[i * 3] = c.r;
+      colors[i * 3 + 1] = c.g;
+      colors[i * 3 + 2] = c.b;
     }
-    // Lamp posts share four looks: one draw call each instead of one per part.
-    this.disposables.push(...batchStatic(this.group));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const mat = new THREE.MeshBasicMaterial({
+      vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false,
+    });
+    const dome = new THREE.Mesh(geo, mat);
+    this.followCamera(dome, -2);
+    this.group.add(dome);
+    this.disposables.push(geo, mat);
+
+    // Sun (dusk) or moon (night) as a soft disc on the dome.
+    if (theme !== 'day') {
+      const tex = glowTexture();
+      const spriteMat = new THREE.SpriteMaterial({
+        map: tex, color: theme === 'dusk' ? 0xffb066 : 0xdfe8ff, fog: false,
+        depthWrite: false, transparent: true, blending: THREE.AdditiveBlending,
+      });
+      const disc = new THREE.Sprite(spriteMat);
+      const height = theme === 'dusk' ? 0.08 : 0.45;
+      const dir = new THREE.Vector3(flat.x, height, flat.z).normalize().multiplyScalar(DOME_RADIUS * 0.9);
+      disc.scale.setScalar(theme === 'dusk' ? 260 : 120);
+      this.followCamera(disc, -1, dir);
+      this.group.add(disc);
+      this.disposables.push(tex, spriteMat);
+    }
+
+    if (theme === 'night') {
+      const count = 900;
+      const starPos = new Float32Array(count * 3);
+      for (let i = 0; i < count; i++) {
+        const a = hash01(i, 1) * Math.PI * 2;
+        const y = 0.08 + hash01(i, 2) * 0.92;
+        const r = Math.sqrt(1 - y * y);
+        starPos.set([Math.cos(a) * r * DOME_RADIUS * 0.95, y * DOME_RADIUS * 0.95, Math.sin(a) * r * DOME_RADIUS * 0.95], i * 3);
+      }
+      const starGeo = new THREE.BufferGeometry();
+      starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+      const starMat = new THREE.PointsMaterial({
+        color: 0xdfe8ff, size: 1.6, sizeAttenuation: false, fog: false, depthWrite: false, transparent: true, opacity: 0.85,
+      });
+      const stars = new THREE.Points(starGeo, starMat);
+      this.followCamera(stars, -1);
+      this.group.add(stars);
+      this.disposables.push(starGeo, starMat);
+    }
+  }
+
+  /** Keep a sky object centred on the camera that is about to draw it. */
+  private followCamera(object: THREE.Object3D, renderOrder: number, offset = new THREE.Vector3()): void {
+    object.renderOrder = renderOrder;
+    object.frustumCulled = false;
+    keepUnbatched(object);
+    object.onBeforeRender = (_r, _s, camera) => {
+      object.position.copy(camera.position).add(offset);
+      object.updateMatrixWorld();
+    };
+  }
+
+  /**
+   * Everything past the trackside: woods and copses over the open ground,
+   * a ring of hills (mountains behind them on dusk circuits) and clouds.
+   */
+  private buildLandscape(
+    kit: PropKit, track: TrackModel, cx: number, cz: number, radius: number, fogFar: number,
+    theme: Theme, props?: PropSpace,
+  ): void {
+    const table = track.tableBounds();
+    // Woods: a jittered grid over the open ground, thinned by a noise field
+    // into copses and meadows. Inside the table they are single trees, well
+    // clear of the track and every trackside prop; past it, where the haze
+    // takes over, whole canopies stand in for many trees each.
+    const reach = radius + fogFar * 0.45;
+    const foliage = FOREST[theme];
+    let idx = 0;
+    for (const pass of ['table', 'far'] as const) {
+      const cell = pass === 'table' ? 10 : 17;
+      for (let gx = cx - reach; gx <= cx + reach; gx += cell) {
+        for (let gz = cz - reach; gz <= cz + reach; gz += cell) {
+          idx++;
+          const x = gx + (hash01(idx, 1) - 0.5) * cell * 0.9;
+          const z = gz + (hash01(idx, 2) - 0.5) * cell * 0.9;
+          if (Math.hypot(x - cx, z - cz) > reach) continue;
+          const inside = x > table.minX - 12 && x < table.maxX + 12 && z > table.minZ - 12 && z < table.maxZ + 12;
+          if ((pass === 'table') !== inside) continue;
+          const wood = valueNoise(x / 70, z / 70, 31);
+          if (wood < (inside ? 0.52 : 0.42)) continue;
+          const kindN = valueNoise(x / 120, z / 120, 37);
+          const u = hash01(idx, 4);
+          if (inside) {
+            if (!props || props.blocked({ x, z }, 3, 24)) continue;
+            const kind: TreeKind = kindN < 0.45 ? 'pine' : kindN < 0.75 ? 'broadleaf'
+              : theme === 'dusk' ? 'autumn' : 'poplar';
+            const scale = 1.0 + hash01(idx, 3) * 0.6;
+            props.reserve({ x, z }, 2);
+            if (x > table.minX && x < table.maxX && z > table.minZ && z < table.maxZ) props.solid({ x, z }, 0.4 * scale, 7 * scale);
+            addTree(kit, this.group, x, z, kind, scale, u, theme, false, true);
+          } else if (kindN < 0.42) {
+            // A stand of tall conifers.
+            const h = 11 + u * 9;
+            const cone = kit.cone(1, 1, foliage.pine[Math.floor(u * 3) % foliage.pine.length], 'foliage', 6);
+            cone.position.set(x, GROUND_Y + h / 2 - 0.5, z);
+            cone.scale.set(4 + u * 2, h, 4 + u * 2);
+            this.group.add(cone);
+          } else {
+            // A broadleaf canopy, a few trees wide.
+            const w = 8 + u * 6;
+            const blob = kit.blob(1, foliage.leaf[Math.floor(u * 4) % foliage.leaf.length], 'foliage', 0);
+            blob.position.set(x, GROUND_Y + w * 0.35, z);
+            blob.scale.set(w, w * (0.65 + hash01(idx, 6) * 0.25), w * (0.8 + hash01(idx, 7) * 0.3));
+            blob.rotation.y = u * 6;
+            this.group.add(blob);
+          }
+        }
+      }
+    }
+
+    // Rolling hills around the horizon, half-hidden in the haze.
+    const hillR = radius + fogFar * 0.62;
+    const hillColor = theme === 'night' ? [0x0d1a14, 0x101d18] : theme === 'dusk' ? [0x4e5534, 0x5c5b37, 0x454b30] : [0x4c7f3a, 0x5b8a40, 0x45753a];
+    const hills = 46;
+    for (let i = 0; i < hills; i++) {
+      const a = (i / hills) * Math.PI * 2 + hash01(i, 5) * 0.08;
+      const r = hillR + hash01(i, 6) * fogFar * 0.15;
+      const w = 70 + hash01(i, 7) * 90;
+      const h = 22 + hash01(i, 8) * 40;
+      const hill = kit.blob(1, hillColor[i % hillColor.length], 'foliage', 1);
+      hill.position.set(cx + Math.cos(a) * r, GROUND_Y - h * 0.25, cz + Math.sin(a) * r);
+      hill.scale.set(w, h, w * 0.8);
+      hill.rotation.y = a;
+      this.group.add(hill);
+    }
+    if (theme !== 'night') {
+      const peaks = 22;
+      const rockColor = theme === 'dusk' ? 0x6d5a5e : 0x7d8796;
+      for (let i = 0; i < peaks; i++) {
+        const a = (i / peaks) * Math.PI * 2 + hash01(i, 9) * 0.2;
+        const r = hillR + fogFar * 0.24 + hash01(i, 10) * 40;
+        const h = 90 + hash01(i, 11) * 110;
+        const w = 70 + hash01(i, 12) * 60;
+        const peak = kit.cone(1, 1, rockColor, 'foliage', 5);
+        peak.position.set(cx + Math.cos(a) * r, h / 2 - 2, cz + Math.sin(a) * r);
+        peak.scale.set(w, h, w);
+        peak.rotation.y = hash01(i, 13) * 6;
+        const cap = kit.cone(1, 1, theme === 'dusk' ? 0xf6d6c4 : 0xf4f7fb, 'foliage', 5);
+        cap.position.set(peak.position.x, h * 0.85 - 2, peak.position.z);
+        cap.scale.set(w * 0.3, h * 0.3 + 0.5, w * 0.3);
+        cap.rotation.y = peak.rotation.y;
+        this.group.add(peak, cap);
+      }
+
+      // Puffy clouds, unfogged, drifting at altitude.
+      const clouds = 14;
+      const cloudColor = theme === 'dusk' ? [0xf2b59a, 0xd99a8a] : [0xffffff, 0xeef3f8];
+      for (let i = 0; i < clouds; i++) {
+        const a = hash01(i, 20) * Math.PI * 2;
+        const r = radius * 0.6 + hash01(i, 21) * fogFar * 0.7;
+        const y = 140 + hash01(i, 22) * 90;
+        const puffs = 4 + Math.floor(hash01(i, 23) * 4);
+        for (let k = 0; k < puffs; k++) {
+          const size = 14 + hash01(i, 30 + k) * 14;
+          const puff = kit.blob(size, cloudColor[k % 2], 'sky', 1);
+          puff.position.set(
+            cx + Math.cos(a) * r + (k - puffs / 2) * 16,
+            y + hash01(i, 40 + k) * 8,
+            cz + Math.sin(a) * r + (hash01(i, 50 + k) - 0.5) * 20,
+          );
+          puff.scale.set(1.3, 0.6, 1);
+          this.group.add(puff);
+        }
+      }
+    }
   }
 
   private buildStreetlights(track: TrackModel, theme: Theme, props?: PropSpace): void {
     const spacing = 26;
-    const count = Math.min(20, Math.floor(track.length / spacing));
+    const count = Math.min(24, Math.floor(track.length / spacing));
     const poleGeo = new THREE.CylinderGeometry(0.11, 0.17, 6.2, 10);
     const baseGeo = new THREE.CylinderGeometry(0.28, 0.34, 0.5, 10);
     const armGeo = new THREE.BoxGeometry(0.12, 0.12, 1.9);

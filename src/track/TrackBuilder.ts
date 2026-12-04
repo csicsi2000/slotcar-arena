@@ -113,18 +113,18 @@ function endPose(p: Pose, el: SpecElement): Pose {
   return { x: end.x, z: end.z, h: p.h + a.sign * a.theta };
 }
 
-function straightOffsets(len: number): number[] {
+function straightOffsets(len: number, max = STRAIGHT_MAX): number[] {
   if (len < 4) return [];
   const offs: number[] = [];
   if (len >= 9) {
     const sh = Math.min(SHOULDER, len / 3);
     offs.push(sh);
     const inner = len - 2 * sh;
-    const gaps = Math.max(1, Math.ceil(inner / STRAIGHT_MAX));
+    const gaps = Math.max(1, Math.ceil(inner / max));
     for (let k = 1; k < gaps; k++) offs.push(sh + (inner * k) / gaps);
     offs.push(len - sh);
   } else {
-    const gaps = Math.max(1, Math.ceil(len / STRAIGHT_MAX));
+    const gaps = Math.max(1, Math.ceil(len / max));
     for (let k = 1; k < gaps; k++) offs.push((len * k) / gaps);
   }
   return offs;
@@ -178,7 +178,28 @@ export function buildTrack(elements: SpecElement[]): BuiltTrack {
     0,
   );
 
-  // Final walk: sample points, arc-length windows and named marks.
+  // A big circuit's long straights would blow the map format's point cap at
+  // the usual spacing. Points on a straight are collinear, so spacing them
+  // out leaves the driven line unchanged; every layout that already fits
+  // keeps exactly the points it always had.
+  let walked: { points: Vec2[]; corners: CornerInfo[]; fractions: Record<string, number> } | null = null;
+  for (const straightMax of [STRAIGHT_MAX, 16, 22, 30, 40]) {
+    walked = walk(elements, length, straightMax);
+    if (walked.points.length <= MAX_POINTS) break;
+  }
+  const { points, corners, fractions } = walked!;
+  if (points.length < 4) throw new Error('Spec produced too few points');
+  if (points.length > MAX_POINTS) {
+    throw new Error(`Spec produced ${points.length} control points (format caps at 200)`);
+  }
+  return { points, length, corners, fractions, netTurn: turn };
+}
+
+/** Control points kept clear of the map format's 200-point cap. */
+const MAX_POINTS = 195;
+
+/** Final walk: sample points, arc-length windows and named marks. */
+function walk(elements: SpecElement[], length: number, straightMax: number) {
   const points: Vec2[] = [{ x: 0, z: 0 }];
   const corners: CornerInfo[] = [];
   const fractions: Record<string, number> = {};
@@ -186,7 +207,7 @@ export function buildTrack(elements: SpecElement[]): BuiltTrack {
   let s = 0;
   for (const el of elements) {
     if (el.t === 'straight') {
-      for (const off of straightOffsets(el.len)) {
+      for (const off of straightOffsets(el.len, straightMax)) {
         points.push({ x: p.x + Math.cos(p.h) * off, z: p.z + Math.sin(p.h) * off });
       }
       for (const [name, at] of Object.entries(el.marks ?? {})) {
@@ -221,11 +242,7 @@ export function buildTrack(elements: SpecElement[]): BuiltTrack {
     throw new Error(`Spec end does not meet its start (off by ${Math.hypot(last.x, last.z).toFixed(2)} m)`);
   }
   points.pop();
-  if (points.length < 4) throw new Error('Spec produced too few points');
-  if (points.length > 195) {
-    throw new Error(`Spec produced ${points.length} control points (format caps at 200)`);
-  }
-  return { points, length, corners, fractions, netTurn: turn };
+  return { points, corners, fractions };
 }
 
 /**

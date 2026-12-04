@@ -3,6 +3,9 @@ import { PIT_BRANCH_LENGTH, type Obstacle, type TrackModel } from '../track/Trac
 
 interface Circle { x: number; z: number; r: number }
 
+/** Grid cell for the reserved-circle buckets, metres. */
+const CELL = 16;
+
 /**
  * Keeps track of the ground that is already taken — the road, kerbs, box
  * lane, safety-car lane and every placed prop — so trees, stands, barriers
@@ -11,7 +14,9 @@ interface Circle { x: number; z: number; r: number }
  */
 export class PropSpace {
   private track: TrackModel;
-  private circles: Circle[] = [];
+  /** Reserved circles, bucketed in a coarse grid for quick lookups. */
+  private circles = new Map<string, Circle[]>();
+  private maxCircle = 0;
   /** The solid part of each placed prop, for car collisions (the reserved
    * circles above are generous keep-clear zones, not the prop itself). */
   readonly solids: Obstacle[] = [];
@@ -19,6 +24,8 @@ export class PropSpace {
   private lo: Float32Array;
   private hi: Float32Array;
   private spacing: Float32Array;
+  /** Runs of samples with a bounding circle, so far-away stretches are skipped whole. */
+  private chunks: { from: number; to: number; x: number; z: number; r: number }[] = [];
 
   constructor(track: TrackModel) {
     this.track = track;
@@ -39,6 +46,21 @@ export class PropSpace {
       this.lo[i] = lo;
       this.hi[i] = hi;
     }
+    const CHUNK = 32;
+    for (let from = 0; from < n; from += CHUNK) {
+      const to = Math.min(n, from + CHUNK);
+      let x = 0;
+      let z = 0;
+      for (let i = from; i < to; i++) { x += track.samples[i].pos.x; z += track.samples[i].pos.z; }
+      x /= to - from;
+      z /= to - from;
+      let r = 0;
+      for (let i = from; i < to; i++) {
+        const sp = track.samples[i].pos;
+        r = Math.max(r, Math.hypot(sp.x - x, sp.z - z) + Math.max(this.hi[i], -this.lo[i]) + this.spacing[i]);
+      }
+      this.chunks.push({ from, to, x, z, r });
+    }
   }
 
   /**
@@ -47,21 +69,30 @@ export class PropSpace {
    * `ownS` are skipped, for props that belong to that stretch of track.
    */
   blocked(p: Vec2, r: number, margin = 1.4, ownS?: number, ignoreS = 0): boolean {
-    for (const c of this.circles) {
-      if ((c.x - p.x) ** 2 + (c.z - p.z) ** 2 < (c.r + r) ** 2) return true;
+    const reachC = r + this.maxCircle;
+    for (let gx = Math.floor((p.x - reachC) / CELL); gx <= Math.floor((p.x + reachC) / CELL); gx++) {
+      for (let gz = Math.floor((p.z - reachC) / CELL); gz <= Math.floor((p.z + reachC) / CELL); gz++) {
+        for (const c of this.circles.get(`${gx},${gz}`) ?? []) {
+          if ((c.x - p.x) ** 2 + (c.z - p.z) ** 2 < (c.r + r) ** 2) return true;
+        }
+      }
     }
     const samples = this.track.samples;
-    for (let i = 0; i < samples.length; i++) {
-      const sample = samples[i];
-      const dx = p.x - sample.pos.x;
-      const dz = p.z - sample.pos.z;
-      const reach = r + margin + Math.max(this.hi[i], -this.lo[i]) + this.spacing[i];
-      if (dx * dx + dz * dz > reach * reach) continue;
-      if (ownS !== undefined && Math.abs(this.track.signedDistance(ownS, sample.s)) < ignoreS) continue;
-      const along = dx * sample.tangent.x + dz * sample.tangent.z;
-      if (along < -r || along > this.spacing[i] + r) continue;
-      const lat = dx * sample.normal.x + dz * sample.normal.z;
-      if (lat > this.lo[i] - margin - r && lat < this.hi[i] + margin + r) return true;
+    for (const chunk of this.chunks) {
+      const reachChunk = chunk.r + r + margin;
+      if ((p.x - chunk.x) ** 2 + (p.z - chunk.z) ** 2 > reachChunk * reachChunk) continue;
+      for (let i = chunk.from; i < chunk.to; i++) {
+        const sample = samples[i];
+        const dx = p.x - sample.pos.x;
+        const dz = p.z - sample.pos.z;
+        const reach = r + margin + Math.max(this.hi[i], -this.lo[i]) + this.spacing[i];
+        if (dx * dx + dz * dz > reach * reach) continue;
+        if (ownS !== undefined && Math.abs(this.track.signedDistance(ownS, sample.s)) < ignoreS) continue;
+        const along = dx * sample.tangent.x + dz * sample.tangent.z;
+        if (along < -r || along > this.spacing[i] + r) continue;
+        const lat = dx * sample.normal.x + dz * sample.normal.z;
+        if (lat > this.lo[i] - margin - r && lat < this.hi[i] + margin + r) return true;
+      }
     }
     return false;
   }
@@ -72,7 +103,14 @@ export class PropSpace {
   }
 
   reserve(p: Vec2, r: number): void {
-    this.circles.push({ x: p.x, z: p.z, r });
+    const key = `${Math.floor(p.x / CELL)},${Math.floor(p.z / CELL)}`;
+    let bucket = this.circles.get(key);
+    if (!bucket) {
+      bucket = [];
+      this.circles.set(key, bucket);
+    }
+    bucket.push({ x: p.x, z: p.z, r });
+    this.maxCircle = Math.max(this.maxCircle, r);
   }
 
   /** Try a footprint made of several circles; reserve it when all are free. */

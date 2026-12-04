@@ -50,6 +50,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Make the existing maps bigger so they have longer straights: every built-in corner polygon is stretched 1.3× with the corner radii kept, so the bends drive the same and the straights grow (laps are ~30% longer). Ghosts from the old layouts are ignored.
 - [x] Make the small track preview pictures less blocky: they now draw the real spline-smoothed centreline at road width, with bridges passing over the road below and a chequered start line.
 - [x] Show each track's length in the track list so players know how long a lap is before choosing it.
+- [x] Add bigger circuits with much longer straights: Redline Motorplex (a ~460 m pit straight and a stadium section), Saltflat Superoval (a banked tri-oval with a bus-stop chicane) and Copperhead Coil (a two-turn spiral that bridges back over its own ring road). Each has a near-straight kink behind the line so the whole grid stands on the straight.
 
 ## Track editor
 
@@ -68,6 +69,10 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Angle cars to the track elevation: the body pitches nose-up on climbs and nose-down on descents (and banks through slides) instead of sitting horizontal on slopes.
 - [x] Proper Carrera Digital 124-style slide: the tail hangs out as soon as a corner eats into the grip budget, growing with speed, so a merely-too-fast corner already looks like drifting.
 - [x] Add more car designs so players have more options when customising their car: Rally hatch, Can-Am roadster and Vintage cigar join the four originals, and the body is chosen independently of the paint.
+- [x] Replace the gridded tabletop with a living landscape: grass to the horizon, a sky dome (stars and moon at night, a low sun at dusk), hills and mountains, woods and meadows, clouds and hot-air balloons.
+- [x] Remove the placeholder scenery: several tree species (autumn colours at dusk), shrubs and rocks, covered grandstands full of fans, spectator banks along the straights, marshal posts at the sharp bends, a TV camera tower, a paddock fan zone, and gravel traps behind the kerbs. Built from shared vertex-coloured parts, so draw calls went down, not up.
+- [x] Paint a proper starting grid: a box per slot with the grid number, POLE on the first.
+- [x] Give the pit lane real buildings and a clear pit box: a continuous garage row in team colours with hospitality suites and a race-control tower, a lit PIT STOP gantry, red-and-yellow service boxes with BOX lettering, PIT IN / PIT OUT, a crew waiting at the box and a proper pit wall.
 
 ## HUD & camera
 

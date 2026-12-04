@@ -492,6 +492,106 @@ const TRIPLE_KNOT: CircuitSpec = {
   })(),
 };
 
+/*
+ * The big circuits: laid out on a much larger table, with straights two to
+ * three times as long as the older layouts. Each puts a near-straight kink
+ * just behind the line, so the whole starting grid stands on the main
+ * straight instead of in the last corner.
+ */
+
+const REDLINE: CircuitSpec = {
+  id: 'builtin_redline_motorplex',
+  name: 'Redline Motorplex',
+  description: 'A modern grand-prix park built for top speed: a huge pit straight, the Turn 1–2 stop, the long right-hander, a chicane, then the back straight before the tight stadium section winds you round to the line.',
+  theme: 'day',
+  width: 7.0,
+  pitFrom: 'red_pit0',
+  pitTo: 'red_pit1',
+  safety: 'red_safety',
+  points: [
+    W(215, 130, 16, 'Turn 1', { red_pit0: 0.16, red_pit1: 0.74, red_safety: 0.94 }),
+    W(248, 92, 16, 'Turn 2'),
+    W(255, -10, 40, 'Long right'),
+    W(205, -62, 18, 'Turn 4'),
+    W(95, -55, 14, 'Chicane (in)'),
+    W(72, -72, 14, 'Chicane (out)'),
+    W(-165, -102, 26, 'Back straight end'),
+    W(-238, -62, 16, 'Stadium entry'),
+    W(-205, -12, 14, 'Stadium 1'),
+    W(-130, -2, 14, 'Stadium 2'),
+    W(-110, 50, 14, 'Stadium 3'),
+    W(-172, 72, 16, 'Stadium exit'),
+    W(-245, 126, 22, 'Last corner'),
+    W(-150, 132, 90, 'Pit straight kink'),
+  ],
+};
+
+/** A point `t` of the way from a to b, pushed `side` units to the left of a→b. */
+function along(a: [number, number], b: [number, number], t: number, side: number): [number, number] {
+  const dx = b[0] - a[0];
+  const dz = b[1] - a[1];
+  const len = Math.hypot(dx, dz);
+  return [a[0] + dx * t - (dz / len) * side, a[1] + dz * t + (dx / len) * side];
+}
+
+const SALTFLAT: CircuitSpec = (() => {
+  const t3: [number, number] = [270, 0];
+  const t4: [number, number] = [-200, -190];
+  const back = (t: number, side: number) => {
+    const [x, z] = along(t3, t4, t, side);
+    return { x, z };
+  };
+  const len = Math.hypot(t4[0] - t3[0], t4[1] - t3[1]);
+  const c1 = back(0.5 - 20 / len, 0);
+  const c2 = back(0.5 - 6 / len, 9);
+  const c3 = back(0.5 + 6 / len, 9);
+  const c4 = back(0.5 + 20 / len, 0);
+  return {
+    id: 'builtin_saltflat_superoval',
+    name: 'Saltflat Superoval',
+    description: 'A banked tri-oval out on the salt: three enormous straights joined by sweeping banked turns, a dogleg past the grandstands and one vicious bus-stop chicane halfway down the back stretch to keep you honest.',
+    theme: 'dusk',
+    width: 7.4,
+    banking: 18,
+    pitFrom: 'salt_pit0',
+    pitTo: 'salt_pit1',
+    safety: 'salt_safety',
+    points: [
+      W(-200, 190, 55, 'Turn 1', { salt_pit0: 0.12, salt_pit1: 0.7, salt_safety: 0.94 }),
+      W(t3[0], t3[1], 50, 'The Point'),
+      W(c1.x, c1.z, 10, 'Bus stop (in)'),
+      W(c2.x, c2.z, 10, 'Bus stop'),
+      W(c3.x, c3.z, 10, 'Bus stop'),
+      W(c4.x, c4.z, 10, 'Bus stop (out)'),
+      W(t4[0], t4[1], 55, 'Turn 4'),
+      W(-224, 0, 150, 'Tri-oval dogleg'),
+    ],
+  };
+})();
+
+const COPPERHEAD: CircuitSpec = {
+  id: 'builtin_copperhead_coil',
+  name: 'Copperhead Coil',
+  description: 'The snake that eats its own tail: one huge lap of the outer ring, a spiral into the inner coil, then a bridge back out over the ring road. Two full turns per lap and two very long straights to pass on.',
+  theme: 'night',
+  width: 6.8,
+  bridges: true,
+  pitFrom: 'coil_pit0',
+  pitTo: 'coil_pit1',
+  safety: 'coil_safety',
+  points: [
+    W(169, -108, 26, 'Turn 1', { coil_pit0: 0.16, coil_pit1: 0.74, coil_safety: 0.94 }),
+    W(173, 108, 26, 'Turn 2'),
+    W(-169, 108, 24, 'Turn 3'),
+    W(-169, -54, 22, 'Coil entry'),
+    W(90, -58, 20, 'Inner coil 1'),
+    W(90, 45, 18, 'Inner coil 2'),
+    W(-86, 45, 16, 'Inner coil 3'),
+    W(-115, -108, 22, 'Over the ring'),
+    W(-43, -109.5, 90, 'Start kink'),
+  ],
+};
+
 export const F1_SPECS: CircuitSpec[] = [PINEWOOD, ARDENWALD, PORT_LUMIERE, KUROGANE, LAGOA_VERDE, HAWKSMOOR, DUSTBOWL];
-export const ORIGINAL_SPECS: CircuitSpec[] = [NEON_CITY, ALPINE, SUNSET, TRIPLE_KNOT];
+export const ORIGINAL_SPECS: CircuitSpec[] = [NEON_CITY, ALPINE, SUNSET, TRIPLE_KNOT, REDLINE, SALTFLAT, COPPERHEAD];
 export const ALL_SPECS: CircuitSpec[] = [...F1_SPECS, ...ORIGINAL_SPECS];

@@ -1,11 +1,14 @@
 import * as THREE from 'three';
-import { CAR_COLORS } from '../core/types';
-import type { Theme, Vec2 } from '../core/types';
+import type { Theme } from '../core/types';
 import {
   branchProfile, LANE_CHANGE_LENGTH, PIT_BRANCH_LENGTH, PIT_LINE_SWITCH_LENGTH, SAFETY_LANE_LENGTH, type TrackModel,
 } from '../track/TrackModel';
 import { PropSpace } from './PropSpace';
 import { batchStatic, keepUnbatched } from './batchStatic';
+import { PropKit, hash01 } from './PropKit';
+import { buildScenery, type SceneryContext } from './Scenery';
+import { buildPitComplex, garageFront } from './PitComplex';
+import { flatDecal, roadGlyph, roadLetteringTexture, textTexture, type RoadGlyph } from './paint';
 
 interface RibbonOptions {
   colorFn?: (s: number) => number;
@@ -108,47 +111,6 @@ function glowMaterial(opacity = 0.9): THREE.MeshBasicMaterial {
     vertexColors: true, side: THREE.DoubleSide, transparent: opacity < 1,
     opacity, depthWrite: false,
   });
-}
-
-function textTexture(text: string, color: string, background: string): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 160;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = background;
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 8;
-  ctx.strokeRect(5, 5, canvas.width - 10, canvas.height - 10);
-  ctx.fillStyle = color;
-  ctx.font = 'bold 72px Rajdhani, Inter, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 4, canvas.width - 36);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-/** Flat track-side decal: local X follows the tangent, local Y the normal. */
-function flatDecal(
-  track: TrackModel, s: number, lateral: number, along: number, across: number,
-  texture: THREE.Texture, opacity = 1,
-): THREE.Mesh {
-  const p = track.pointAt(s, lateral);
-  const mesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(along, across),
-    new THREE.MeshBasicMaterial({
-      map: texture, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false,
-    }),
-  );
-  mesh.position.set(p.x, track.surfaceY(s, lateral) + 0.07, p.z);
-  const yaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -track.headingAt(s));
-  // Lean with the banked road (rotation about the tangent).
-  const bank = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -track.bankAt(s));
-  const flat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
-  mesh.quaternion.copy(yaw).multiply(bank).multiply(flat);
-  return mesh;
 }
 
 
@@ -399,13 +361,7 @@ export class TrackRenderer {
       if (track.sampleAt(0.8).y < 0.15) this.props.solid(leg, 0.45, 6);
     }
 
-    for (let i = 0; i < 8; i++) {
-      const s = track.wrapS(L - 7 - i * 7.5);
-      const decal = this.gridDecal(track, s, track.laneOffset(i % track.map.laneCount));
-      this.group.add(decal);
-      this.disposables.push(decal.geometry, decal.material as THREE.Material);
-    }
-
+    this.buildGrid(track);
     this.buildPitLane(track, theme);
     this.buildSafetyLane(track);
 
@@ -433,12 +389,100 @@ export class TrackRenderer {
       this.buildBridge(track, half, flat, elevated);
     }
 
+    this.buildGravelTraps(track, half, pitArea);
     this.buildCornerBarriers(track, half);
-    this.buildScenery(track, theme);
+    const kit = new PropKit(theme);
+    const scenery: SceneryContext = {
+      track, theme, props: this.props, group: this.group, kit, disposables: this.disposables,
+    };
+    buildPitComplex(scenery);
+    buildScenery(scenery);
 
     // Hundreds of trackside meshes share a handful of looks: bake them into
     // one mesh per look so phones issue a few dozen draw calls, not ~1000.
-    this.disposables.push(...batchStatic(this.group));
+    this.disposables.push(...batchStatic(this.group), kit);
+  }
+
+  /** Lettering painted on the road: one atlas, one material for all of it. */
+  private letteringMaterial: THREE.MeshBasicMaterial | null = null;
+
+  private paint(track: TrackModel, s: number, lateral: number, size: number, glyph: RoadGlyph, color = 0xffffff): void {
+    if (!this.letteringMaterial) {
+      const tex = roadLetteringTexture();
+      this.letteringMaterial = new THREE.MeshBasicMaterial({
+        map: tex, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      });
+      this.disposables.push(tex, this.letteringMaterial);
+    }
+    // Coloured lettering clones the material (same texture), one per colour.
+    let mat: THREE.Material = this.letteringMaterial;
+    if (color !== 0xffffff) {
+      const tinted = this.letteringMaterial.clone();
+      tinted.color.setHex(color);
+      this.disposables.push(tinted);
+      mat = tinted;
+    }
+    const mesh = roadGlyph(track, s, lateral, size, glyph, mat, 0.055);
+    this.group.add(mesh);
+    this.disposables.push(mesh.geometry);
+  }
+
+  /**
+   * The starting grid: a painted box per slot, staggered across the lanes
+   * like the cars line up — a bright front bar, two side legs, the slot
+   * number ahead of the car, and POLE on the first box.
+   */
+  private buildGrid(track: TrackModel): void {
+    const L = track.length;
+    const lanes = track.map.laneCount;
+    const w = track.laneWidth * 0.86;
+    for (let i = 0; i < 8; i++) {
+      // Same spacing and lanes as RaceManager.resetCarsToGrid.
+      const s = track.wrapS(L - 7 - i * 7.5);
+      const lat = track.laneOffset(i % lanes);
+      const frontS = track.wrapS(s + 2.45);
+      const white = () => 0xf4f6fb;
+      // Front bar across the slot.
+      this.add(new THREE.Mesh(
+        makeRibbonGeometry(track, frontS, 0.3, lat - w / 2, lat + w / 2, 0.05, false, { colorFn: white }),
+        glowMaterial(0.95),
+      ));
+      // Side legs reaching back along the car.
+      for (const side of [-1, 1]) {
+        const edge = lat + side * (w / 2 - 0.12);
+        this.add(new THREE.Mesh(
+          makeRibbonGeometry(track, track.wrapS(frontS - 1.7), 1.7, edge - 0.12, edge + 0.12, 0.05, false, { colorFn: white }),
+          glowMaterial(0.95),
+        ));
+      }
+      this.paint(track, track.wrapS(s + 3.75), lat, 1.6, (i === 0 ? 'POLE' : String(i + 1)) as RoadGlyph, i === 0 ? 0xffd23b : 0xffffff);
+    }
+  }
+
+  /**
+   * Gravel run-off on the outside of the sharper bends, between the kerb and
+   * the tyre wall, so a car that flies off lands in the sand.
+   */
+  private buildGravelTraps(track: TrackModel, half: number, pitArea: (s: number) => boolean): void {
+    const L = track.length;
+    const sand = (s: number) => {
+      const u = hash01(Math.floor(s * 2.3), 5);
+      return u < 0.33 ? 0xc8a874 : u < 0.66 ? 0xbf9f6a : 0xd2b27c;
+    };
+    for (const outside of [-1, 1]) {
+      const include = (s: number, y: number) => {
+        const k = track.curvatureAt(s);
+        if (y > 0.15 || Math.abs(k) < 0.028 || (k > 0 ? 1 : -1) !== outside) return false;
+        if (outside > 0 ? pitArea(s) : track.inSafetyLane(s)) return false;
+        return !track.nearFlatCrossing(s, 10);
+      };
+      const inner = outside * (half + 0.78);
+      const outer = outside * (half + 5.4);
+      this.add(new THREE.Mesh(
+        makeRibbonGeometry(track, 0, L, Math.min(inner, outer), Math.max(inner, outer), -0.03, true, { colorFn: sand, include }),
+        standardMaterial(true, 1),
+      ));
+    }
   }
 
   /** The box lane's footprint: entry branch, lane and exit branch. */
@@ -619,24 +663,47 @@ export class TrackRenderer {
         glowMaterial(0.95),
       ));
     }
-    // Box markings where cars stop for service, one per box line.
+    // The service box on each line: a solid red pad with a thick yellow
+    // frame, BOX painted on the approach and the stop bar at its head, so
+    // the stopping point is unmistakable from any camera.
+    const boxLen = 6.4;
+    const boxStart = track.wrapS(track.pitBoxS - boxLen / 2);
+    const yellow = () => 0xffd23b;
     for (const lat of [pitLat, pitLat2]) {
+      const hw = 1.2;
       this.add(new THREE.Mesh(
-        makeRibbonGeometry(track, track.wrapS(track.pitBoxS - 2.6), 5.2, lat - 1.2, lat + 1.2, 0.044, false, {
-          colorFn: (s) => (Math.floor(s / 0.9) % 2 ? 0xffd23b : 0x232733),
-        }),
-        glowMaterial(0.55),
+        makeRibbonGeometry(track, boxStart, boxLen, lat - hw, lat + hw, 0.043, false, { colorFn: () => 0xb8202f }),
+        glowMaterial(0.88),
       ));
+      for (const edge of [lat - hw, lat + hw]) {
+        this.add(new THREE.Mesh(
+          makeRibbonGeometry(track, boxStart, boxLen, edge - 0.14, edge + 0.14, 0.049, false, { colorFn: yellow }),
+          glowMaterial(0.97),
+        ));
+      }
+      for (const [at, len] of [[boxStart, 0.28], [track.wrapS(boxStart + boxLen - 0.45), 0.45]] as [number, number][]) {
+        this.add(new THREE.Mesh(
+          makeRibbonGeometry(track, at, len, lat - hw - 0.14, lat + hw + 0.14, 0.05, false, {
+            colorFn: at === boxStart ? yellow : () => 0xf4f6fb,
+          }),
+          glowMaterial(0.97),
+        ));
+      }
+      this.paint(track, track.wrapS(boxStart - 2.2), lat, 2.4, 'BOX', 0xffd23b);
     }
+    // Arrows of the lane's purpose at both ends.
+    this.paint(track, track.wrapS(start + PIT_BRANCH_LENGTH + 5), (pitLat + pitLat2) / 2, 4.2, 'PIT IN');
+    this.paint(track, track.wrapS(track.pitExitS - 5), (pitLat + pitLat2) / 2, 4.2, 'PIT OUT');
+    // Concrete apron between the box lane and the garage fronts.
+    const front = garageFront(track);
+    this.add(new THREE.Mesh(
+      makeBetweenRibbon(track, track.wrapS(start + PIT_BRANCH_LENGTH), body - PIT_BRANCH_LENGTH, () => pitLat2 + 1.5, () => front + 0.3, 0.012, 0x8b919c),
+      standardMaterial(true),
+    ));
 
-    const boxTex = textTexture('BOX LANE', '#ffd23b', 'rgba(12,16,24,0.82)');
-    const boxDecal = flatDecal(track, track.wrapS(start + PIT_BRANCH_LENGTH + 6), (pitLat + pitLat2) / 2, 7, 2.7, boxTex, 0.92);
-    this.group.add(boxDecal);
-    this.disposables.push(boxDecal.geometry, boxDecal.material as THREE.Material, boxTex);
     const wallStart = track.wrapS(start + PIT_BRANCH_LENGTH + 2);
     const wallLength = body - PIT_BRANCH_LENGTH - 4;
-    if (wallLength > 4) this.buildPitWall(track, wallStart, wallLength, half + 0.45, 0.65);
-    this.buildPitBoxes(track, theme);
+    if (wallLength > 4) this.buildPitWall(track, wallStart, wallLength, half + 0.45, 0.8);
   }
 
   /**
@@ -791,106 +858,56 @@ export class TrackRenderer {
       if (Math.abs(sample.curvature) < 0.025) continue;
       // Outside of the turn: the curve bends toward -normal when k > 0.
       const outside = sample.curvature > 0 ? 1 : -1;
-      const p = track.pointAt(s, outside * (half + 1.45));
+      // Behind the gravel where there is any, else just off the kerb.
+      const lat = outside * (half + (Math.abs(sample.curvature) >= 0.028 ? 5.95 : 1.45));
+      const p = track.pointAt(s, lat);
       if (this.props.blocked(p, 0.45, 0.45)) continue;
       this.props.reserve(p, 0.45);
       if (sample.y < 0.15) this.props.solid(p, 0.45, 0.7);
       const stack = new THREE.Mesh(tyreGeo, idx % 2 === 0 ? redMat : whiteMat);
-      stack.position.set(p.x, track.surfaceY(s, outside * (half + 1.45)) + 0.34, p.z);
+      stack.position.set(p.x, track.surfaceY(s, lat) + 0.24, p.z);
       stack.castShadow = true;
       this.group.add(stack);
       idx++;
     }
   }
 
+  /**
+   * The pit wall between the racing line and the box lane: a solid
+   * concrete barrier with a red-and-white capping and a lit timing strip.
+   */
   private buildPitWall(track: TrackModel, startS: number, length: number, lateral: number, height: number): void {
-    const positions: number[] = [];
-    const indices: number[] = [];
-    const count = Math.max(2, Math.ceil(length / 2));
-    for (let i = 0; i <= count; i++) {
-      const s = track.wrapS(startS + (i / count) * length);
-      const p = track.pointAt(s, lateral);
-      const y = track.surfaceY(s, lateral);
-      positions.push(p.x, y + 0.02, p.z, p.x, y + height, p.z);
-      if (i < count) {
-        const a = i * 2;
-        indices.push(a, a + 1, a + 3, a, a + 3, a + 2);
+    const thick = 0.32;
+    const faces: [number, number, number, number, (s: number) => number][] = [
+      // [latA, latB, yA, yB, colour] — inner face, top cap, outer face.
+      [lateral - thick / 2, lateral - thick / 2, 0.02, height, () => 0xc9ced8],
+      [lateral - thick / 2, lateral + thick / 2, height, height, (s) => (Math.floor(s / 2) % 2 ? 0xe63953 : 0xf3f4f7)],
+      [lateral + thick / 2, lateral + thick / 2, height, 0.02, () => 0xb4bac6],
+    ];
+    for (const [latA, latB, yA, yB, color] of faces) {
+      const positions: number[] = [];
+      const colors: number[] = [];
+      const indices: number[] = [];
+      const c = new THREE.Color();
+      const count = Math.max(2, Math.ceil(length / 1));
+      for (let i = 0; i <= count; i++) {
+        const s = track.wrapS(startS + (i / count) * length);
+        const a = track.pointAt(s, latA);
+        const b = track.pointAt(s, latB);
+        positions.push(a.x, track.surfaceY(s, latA) + yA, a.z, b.x, track.surfaceY(s, latB) + yB, b.z);
+        c.setHex(color(s));
+        colors.push(c.r, c.g, c.b, c.r, c.g, c.b);
+        if (i < count) {
+          const k = i * 2;
+          indices.push(k, k + 1, k + 3, k, k + 3, k + 2);
+        }
       }
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geo.setIndex(indices);
-    geo.computeVertexNormals();
-    const mat = new THREE.MeshStandardMaterial({ color: 0xb8c0cf, roughness: 0.8, side: THREE.DoubleSide });
-    this.add(new THREE.Mesh(geo, mat));
-  }
-
-  private buildPitBoxes(track: TrackModel, theme: Theme): void {
-    const body = track.forwardDistance(track.pitEntryS, track.pitExitS) - PIT_BRANCH_LENGTH;
-    const count = Math.max(1, Math.floor(body / 7));
-    const boxGeo = new THREE.BoxGeometry(5.6, 2.5, 3.4);
-    const roofGeo = new THREE.BoxGeometry(6.2, 0.25, 4.2);
-    const glassBandGeo = new THREE.BoxGeometry(5.2, 0.45, 0.08);
-    const doorGeo = new THREE.BoxGeometry(4.0, 1.65, 0.14);
-    const gantryPoleGeo = new THREE.CylinderGeometry(0.08, 0.08, 2.4, 8);
-    const gantryArmGeo = new THREE.BoxGeometry(0.14, 0.14, 2.1);
-
-    const boxMat = new THREE.MeshStandardMaterial({ color: theme === 'night' ? 0x1d2331 : 0x394157, roughness: 0.8 });
-    const roofMat = new THREE.MeshStandardMaterial({ color: 0x222836, roughness: 0.6, metalness: 0.3 });
-    const glassMat = new THREE.MeshBasicMaterial({ color: theme === 'night' ? 0x7ce2ff : 0x9ab3d4 });
-    const metalMat = new THREE.MeshStandardMaterial({ color: 0x9aa5b8, roughness: 0.4, metalness: 0.7 });
-    const doorMats = [0xff3b5c, 0x3ba7ff, 0xffd23b, 0x4ee36a].map((c) =>
-      new THREE.MeshStandardMaterial({ color: c, roughness: 0.45, metalness: 0.2 }));
-    this.disposables.push(
-      boxGeo, roofGeo, glassBandGeo, doorGeo, gantryPoleGeo, gantryArmGeo,
-      boxMat, roofMat, glassMat, metalMat, ...doorMats,
-    );
-
-    for (let i = 0; i < count; i++) {
-      const s = track.wrapS(track.pitEntryS + PIT_BRANCH_LENGTH + 3.5 + i * (body - 1) / count);
-      const p = track.pointAt(s, track.pitOffset2 + 3.6);
-      // Garages sit on the table; never on another part of the track.
-      const footprint = [-2, 0, 2].map((dx) => {
-        const q = track.pointAt(track.wrapS(s + dx), track.pitOffset2 + 3.6);
-        return { x: q.x, z: q.z, r: 1.9 };
-      });
-      if (footprint.some((c) => this.props.blocked(c, c.r, 0.2, s, 14))) continue;
-      footprint.forEach((c) => this.props.reserve(c, c.r));
-      if (track.sampleAt(s).y < 0.15) {
-        for (const dx of [-1.6, 0, 1.6]) this.props.solid(track.pointAt(track.wrapS(s + dx), track.pitOffset2 + 3.6), 1.7, 2.6);
-      }
-      const y = track.sampleAt(s).y;
-      const angle = track.headingAt(s);
-      const group = new THREE.Group();
-      group.position.set(p.x, y, p.z);
-      group.rotation.y = -angle;
-
-      const garage = new THREE.Mesh(boxGeo, boxMat);
-      garage.position.set(0, 1.25, 0);
-      garage.castShadow = true;
-      group.add(garage);
-
-      const roof = new THREE.Mesh(roofGeo, roofMat);
-      roof.position.set(0, 2.6, 0.35);
-      roof.castShadow = true;
-      group.add(roof);
-
-      const door = new THREE.Mesh(doorGeo, doorMats[i % doorMats.length]);
-      door.position.set(0, 0.88, 1.68);
-      group.add(door);
-
-      const windowBand = new THREE.Mesh(glassBandGeo, glassMat);
-      windowBand.position.set(0, 2.08, 1.68);
-      group.add(windowBand);
-
-      // Overhead pit service boom arm reaching out toward the pit lane
-      const pole = new THREE.Mesh(gantryPoleGeo, metalMat);
-      pole.position.set(2.2, 1.2, 1.75);
-      const arm = new THREE.Mesh(gantryArmGeo, doorMats[i % doorMats.length]);
-      arm.position.set(2.2, 2.35, 2.65);
-      group.add(pole, arm);
-
-      this.group.add(group);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+      geo.setIndex(indices);
+      geo.computeVertexNormals();
+      this.add(new THREE.Mesh(geo, standardMaterial(true, 0.8)));
     }
   }
 
@@ -961,239 +978,6 @@ export class TrackRenderer {
         this.group.add(crossBeam);
       }
     }
-  }
-
-  private buildScenery(track: TrackModel, theme: Theme): void {
-    // Multi-tiered pine and broadleaf trees
-    const coneLowGeo = new THREE.ConeGeometry(2.0, 3.2, 8);
-    const coneMidGeo = new THREE.ConeGeometry(1.5, 2.7, 8);
-    const coneTopGeo = new THREE.ConeGeometry(1.0, 2.1, 8);
-    const crownGeo = new THREE.DodecahedronGeometry(1.9, 1);
-    const trunkGeo = new THREE.CylinderGeometry(0.26, 0.38, 1.7, 7);
-    const treeMatA = new THREE.MeshStandardMaterial({ color: theme === 'night' ? 0x13261d : 0x2d6e46, roughness: 0.95 });
-    const treeMatB = new THREE.MeshStandardMaterial({ color: theme === 'night' ? 0x1a3023 : 0x3b8050, roughness: 0.95 });
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x3d2c1e, roughness: 1 });
-    this.disposables.push(coneLowGeo, coneMidGeo, coneTopGeo, crownGeo, trunkGeo, treeMatA, treeMatB, trunkMat);
-
-    const L = track.length;
-    const half = track.map.width / 2;
-
-    // Tiered Grandstands with canopy roofs and colorful crowd rows.
-    const baseGeo = new THREE.BoxGeometry(26, 1.2, 6.4);
-    const backWallGeo = new THREE.BoxGeometry(26, 5.2, 0.45);
-    const roofGeo = new THREE.BoxGeometry(26.8, 0.3, 7.2);
-    const pillarGeo = new THREE.CylinderGeometry(0.16, 0.16, 5.2, 8);
-    const tierGeo = new THREE.BoxGeometry(25.2, 0.6, 1.3);
-    const crowdDotGeo = new THREE.BoxGeometry(0.55, 0.65, 0.45);
-
-    const standMat = new THREE.MeshStandardMaterial({ color: 0x3b4459, roughness: 0.85 });
-    const roofMat = new THREE.MeshStandardMaterial({ color: 0xdbe3f0, roughness: 0.4, metalness: 0.3 });
-    const tierMats = [0x2a3242, 0x323b4e, 0x262e3d, 0x364054].map((c) =>
-      new THREE.MeshStandardMaterial({ color: c, roughness: 0.85 }));
-    const crowdMats = CAR_COLORS.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.5 }));
-
-    this.disposables.push(
-      baseGeo, backWallGeo, roofGeo, pillarGeo, tierGeo, crowdDotGeo,
-      standMat, roofMat, ...tierMats, ...crowdMats,
-    );
-
-    /** A stand is 26 m long: test it as a row of circles parallel to the track. */
-    const standFootprint = (s: number, lateral: number, sign: number) => {
-      const center = track.pointAt(s, lateral);
-      const heading = track.headingAt(s);
-      const tx = Math.cos(heading), tz = Math.sin(heading);
-      const n = track.sampleAt(s).normal;
-      return [-10.5, -5.25, 0, 5.25, 10.5].map((d) => ({
-        x: center.x + tx * d + n.x * sign * 0.6, z: center.z + tz * d + n.z * sign * 0.6, r: 3.9,
-      }));
-    };
-
-    for (const frac of [0.07, 0.54]) {
-      let placed = false;
-      for (const shift of [0, 12, -12, 24, -24, 40, -40]) {
-        for (const side of [-1, 1]) {
-          for (const dist of [12.5, 16, 21]) {
-            const s = track.wrapS(frac * L + shift);
-            if (track.sampleAt(s).y > 0.6) continue;
-            const lateral = side * (half + dist);
-            const footprint = standFootprint(s, lateral, side);
-            if (!this.props.tryPlace(footprint)) continue;
-            for (const c of footprint) this.props.solid(c, 3.2, 4);
-            const p = track.pointAt(s, lateral);
-            const stand = new THREE.Group();
-            stand.position.set(p.x, 0, p.z);
-            // The stand faces the track: its seating rises away from the road.
-            stand.rotation.y = -track.headingAt(s) + (side > 0 ? Math.PI : 0);
-            this.buildGrandstand(stand, baseGeo, backWallGeo, roofGeo, pillarGeo, tierGeo, crowdDotGeo, standMat, roofMat, tierMats, crowdMats);
-            this.group.add(stand);
-            placed = true;
-            break;
-          }
-          if (placed) break;
-        }
-        if (placed) break;
-      }
-    }
-
-    // Trackside sponsor billboards on key curves
-    const boardGeo = new THREE.BoxGeometry(7.5, 1.8, 0.24);
-    const legGeo = new THREE.CylinderGeometry(0.12, 0.12, 1.8, 6);
-    const legMat = new THREE.MeshStandardMaterial({ color: 0x262d3d, roughness: 0.7 });
-    const slogans: [string, string, string][] = [
-      ['TURBO SLOT', '#2ee6ff', '#0c1626'],
-      ['GRID GP', '#ffd23b', '#1c1408'],
-      ['APEX GRIP', '#ff3b5c', '#1f0b12'],
-    ];
-    this.disposables.push(boardGeo, legGeo, legMat);
-
-    slogans.forEach(([label, fg, bg], i) => {
-      for (const shift of [0, 10, -10, 20, -20, 35]) {
-        const s = track.wrapS(((i + 0.28) / slogans.length) * L + shift);
-        if (track.sampleAt(s).y > 0.5) continue;
-        const lateral = half + 7.2;
-        const center = track.pointAt(s, lateral);
-        const heading = track.headingAt(s);
-        const footprint = [-2.6, 0, 2.6].map((d) => ({
-          x: center.x + Math.cos(heading) * d, z: center.z + Math.sin(heading) * d, r: 1.4,
-        }));
-        if (!this.props.tryPlace(footprint)) continue;
-        for (const d of [-3.3, -2.2, -1.1, 0, 1.1, 2.2, 3.3]) {
-          this.props.solid({ x: center.x + Math.cos(heading) * d, z: center.z + Math.sin(heading) * d }, 0.55, 2.6);
-        }
-        const tex = textTexture(label, fg, bg);
-        const mat = new THREE.MeshBasicMaterial({ map: tex });
-        this.disposables.push(tex, mat);
-
-        const boardGroup = new THREE.Group();
-        boardGroup.position.set(center.x, 0, center.z);
-        boardGroup.rotation.y = -heading;
-
-        const board = new THREE.Mesh(boardGeo, mat);
-        board.position.set(0, 1.65, 0);
-        board.castShadow = true;
-        const legL = new THREE.Mesh(legGeo, legMat);
-        legL.position.set(-2.6, 0.9, 0);
-        const legR = new THREE.Mesh(legGeo, legMat);
-        legR.position.set(2.6, 0.9, 0);
-        boardGroup.add(board, legL, legR);
-        this.group.add(boardGroup);
-        break;
-      }
-    });
-
-    // Trees fill the remaining space, never on the track or another prop.
-    for (let s = 0; s < L; s += 12) {
-      const idx = Math.floor(s / 12);
-      const scale = 0.85 + (idx % 4) * 0.12;
-      const radius = 2.1 * scale;
-      const first = idx % 2 === 0 ? -1 : 1;
-      let spot: Vec2 | null = null;
-      for (const side of [first, -first]) {
-        for (const extra of [8.5, 11, 14, 18]) {
-          const p = track.pointAt(s, side * (half + extra + (idx % 3) * 1.4));
-          if (!this.props.blocked(p, radius, 1.4)) { spot = p; break; }
-        }
-        if (spot) break;
-      }
-      if (!spot) continue;
-      this.props.reserve(spot, radius);
-      this.props.solid(spot, 0.4 * scale, 7 * scale);
-
-      const treeGroup = new THREE.Group();
-      treeGroup.position.set(spot.x, 0, spot.z);
-      treeGroup.scale.setScalar(scale);
-
-      const trunk = new THREE.Mesh(trunkGeo, trunkMat);
-      trunk.position.y = 0.85;
-      trunk.castShadow = true;
-      treeGroup.add(trunk);
-
-      if (idx % 3 === 0) {
-        const crown = new THREE.Mesh(crownGeo, treeMatB);
-        crown.position.y = 2.85;
-        crown.castShadow = true;
-        treeGroup.add(crown);
-      } else {
-        const low = new THREE.Mesh(coneLowGeo, treeMatA);
-        low.position.y = 2.4;
-        low.castShadow = true;
-        const mid = new THREE.Mesh(coneMidGeo, treeMatB);
-        mid.position.y = 3.7;
-        mid.castShadow = true;
-        const top = new THREE.Mesh(coneTopGeo, treeMatA);
-        top.position.y = 4.9;
-        top.castShadow = true;
-        treeGroup.add(low, mid, top);
-      }
-      this.group.add(treeGroup);
-    }
-  }
-
-  private buildGrandstand(
-    stand: THREE.Group,
-    baseGeo: THREE.BufferGeometry, backWallGeo: THREE.BufferGeometry, roofGeo: THREE.BufferGeometry,
-    pillarGeo: THREE.BufferGeometry, tierGeo: THREE.BufferGeometry, crowdDotGeo: THREE.BufferGeometry,
-    standMat: THREE.Material, roofMat: THREE.Material, tierMats: THREE.Material[], crowdMats: THREE.Material[],
-  ): void {
-    const base = new THREE.Mesh(baseGeo, standMat);
-    base.position.set(0, 0.6, 0);
-    base.castShadow = true;
-    stand.add(base);
-
-    const back = new THREE.Mesh(backWallGeo, standMat);
-    back.position.set(0, 2.8, 2.95);
-    back.castShadow = true;
-    stand.add(back);
-
-    const roof = new THREE.Mesh(roofGeo, roofMat);
-    roof.position.set(0, 5.4, 0.2);
-    roof.rotation.x = -0.08;
-    roof.castShadow = true;
-    stand.add(roof);
-
-    for (const x of [-12.2, 0, 12.2]) {
-      const post = new THREE.Mesh(pillarGeo, roofMat);
-      post.position.set(x, 2.7, 2.6);
-      stand.add(post);
-    }
-
-    for (let t = 0; t < 4; t++) {
-      const tier = new THREE.Mesh(tierGeo, tierMats[t]);
-      const ty = 1.35 + t * 0.68;
-      const tz = -1.9 + t * 1.25;
-      tier.position.set(0, ty, tz);
-      stand.add(tier);
-      for (let sx = -11; sx <= 11; sx += 1.4) {
-        if (((sx * 7 + t * 3) & 3) === 0) continue;
-        const fan = new THREE.Mesh(crowdDotGeo, crowdMats[Math.abs(Math.round(sx + t * 3)) % crowdMats.length]);
-        fan.position.set(sx, ty + 0.55, tz);
-        stand.add(fan);
-      }
-    }
-  }
-
-  private gridDecal(track: TrackModel, s: number, lateral: number): THREE.Mesh {
-    const sample = track.sampleAt(s);
-    const w = track.laneWidth * 0.78;
-    const l = 4.4;
-    const corners: [number, number][] = [
-      [-w / 2, -l / 2], [w / 2, -l / 2], [w / 2, l / 2], [-w / 2, l / 2],
-    ];
-    const positions: number[] = [];
-    for (const [lat, along] of corners) {
-      positions.push(
-        sample.pos.x + sample.normal.x * (lateral + lat) + sample.tangent.x * along,
-        track.surfaceY(sample.s, lateral + lat) + 0.028,
-        sample.pos.z + sample.normal.z * (lateral + lat) + sample.tangent.z * along,
-      );
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geo.setIndex([0, 1, 2, 0, 2, 3]);
-    geo.computeVertexNormals();
-    return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
-      color: 0xffffff, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false,
-    }));
   }
 
   dispose(): void {
