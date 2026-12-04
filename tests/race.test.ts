@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { emptyInput } from '../src/core/types';
 import { RaceManager } from '../src/game/RaceManager';
 import { AIDriver } from '../src/game/AIDriver';
-import { PHYSICS } from '../src/physics/CarPhysics';
+import { DRAFT, PHYSICS } from '../src/physics/CarPhysics';
 import { disableDeslots, makeTrack } from './helpers';
 
 describe('RaceManager', () => {
@@ -87,6 +87,29 @@ describe('RaceManager', () => {
     expect(race.session.results[0].carId).toBe(1);
   });
 
+  it.each([6, 10, 14, 20, 30, 45])('an AI driver gets past a stalled car %i m ahead instead of queueing behind it for good', (start) => {
+    disableDeslots();
+    const track = makeTrack();
+    const race = new RaceManager(track);
+    const gone = race.addCar(0, 'Disconnected', 0, true);
+    const ai = race.addCar(1, 'AI', 1, true);
+    const driver = new AIDriver(1, 'medium');
+    race.startSession('practice');
+    race.update(4, new Map());
+    // The stalled car sits in the AI's lane, a little way up the road.
+    const lane = ai.lane;
+    gone.lane = lane; gone.targetLane = lane; gone.lateral = track.laneOffset(lane);
+    gone.s = track.wrapS(ai.s + start); gone.prevS = gone.s; gone.speed = 0;
+    let passed = false;
+    for (let frame = 0; frame < 60 * 60 && !passed; frame++) {
+      race.update(1 / 60, new Map([[1, driver.update(ai, track, race.cars, 1 / 60, race.session)]]));
+      // Ahead of the stalled car, by lap distance.
+      passed = ai.lap * track.length + ai.s > gone.lap * track.length + gone.s + PHYSICS.carLength;
+    }
+    expect(passed).toBe(true);
+    expect(ai.penalties.length).toBe(0);
+  });
+
   it('runs a full race simulation without cars passing in the same lane', () => {
     disableDeslots();
     const track = makeTrack();
@@ -102,7 +125,9 @@ describe('RaceManager', () => {
       for (const car of race.cars) {
         expect(Number.isFinite(car.s)).toBe(true);
         expect(car.speed).toBeGreaterThanOrEqual(0);
-        expect(car.speed).toBeLessThanOrEqual(PHYSICS.maxSpeed + 1e-6);
+        // A tow (slipstream or a bumper-to-bumper tandem) legitimately lifts
+        // the top speed a little above the free-air maximum.
+        expect(car.speed).toBeLessThanOrEqual(PHYSICS.maxSpeed * (1 + Math.max(DRAFT.topSpeed, DRAFT.tandemTopSpeed)) + 1e-6);
       }
       for (let i = 0; i < race.cars.length; i++) {
         for (let j = i + 1; j < race.cars.length; j++) {

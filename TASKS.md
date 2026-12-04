@@ -10,7 +10,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Automatically reslot the player's car after it falls out (instead of requiring manual recovery).
 - [x] Remove manual reslotting entirely — a deslotted car can only wait for the marshal, so coming off always costs the same fixed time.
 - [x] Overall: give the game the feel of real slot-car racing.
-- [x] Make the cars decelerate faster: the lift-off motor brake is up from 22 to 38 m/s², so releasing the throttle scrubs speed much harder (top speed is unchanged).
+- [x] Make the cars decelerate faster: tried a stronger lift-off motor brake (up to 38 m/s²) and went back to the original 22 m/s², which felt right.
 - [x] Raise cornering speed, acceleration and deceleration a bit further.
 - [x] Make deslotting on a bridge look like the car falls off the track.
 - [x] Fix the curvature jitter on the default circuits that deslotted cars on flat track; smoothing now works in metres, not samples.
@@ -18,6 +18,8 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Make the car slide the correct way in corners — tail out, nose into the turn — with the slip angle growing with speed like a real slot car.
 - [x] Fix the jitter that occurs at the start of the race track: the closing segment of the lap now interpolates into sample 0 instead of freezing the car and snapping it over the line.
 - [x] Make deslotting look realistic, especially on bridges: a deslotted car skids along the bridge deck and only drops once it goes over the edge, tipping toward the drop; roll and pitch are simulated (free tumble in the air, a bounce on landing) so a car can end up on its side or roof until the marshal reslots it, and the old sine wobble is gone. Guests see the same tumble.
+
+- [x] Let drivers push a stalled car (driver disconnected or stuck) out of the way: after 1.5 s off the throttle a pushed car freewheels, the AI shoves it along and pulls out past it at the next lane change, and none of that counts as an incident.
 
 ## Lane switching
 

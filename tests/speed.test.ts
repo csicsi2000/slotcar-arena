@@ -7,7 +7,7 @@ describe('speed tuning', () => {
   it('uses the faster acceleration, lift-off braking and cornering tuning', () => {
     expect(PHYSICS.acceleration).toBeGreaterThan(30);
     expect(PHYSICS).not.toHaveProperty('brakeForce');
-    expect(PHYSICS.motorBrake).toBeGreaterThan(30);
+    expect(PHYSICS.motorBrake).toBeGreaterThan(20);
     expect(PHYSICS.grip).toBeGreaterThan(5);
   });
 

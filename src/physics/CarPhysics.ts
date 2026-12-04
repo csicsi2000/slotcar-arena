@@ -12,7 +12,13 @@ export const PHYSICS = {
   quadraticDrag: 0.0034,
   /** Electric motor brake when the controller is released. A real slot-car
    * controller shorts the motor on lift-off, so the car scrubs speed hard. */
-  motorBrake: 38,
+  motorBrake: 22,
+  /** A car whose controller has been released this long counts as stalled
+   * (driver disconnected, AFK or stuck): pushed from behind it freewheels
+   * like a car with its controller unplugged, so rivals can shove it out of
+   * the way instead of being blocked behind it. A racer lifting for a
+   * corner is never off the throttle this long. */
+  stallTime: 1.5,
   /** Throttle below which the motor brake starts to engage. */
   motorBrakeBand: 0.18,
   /** Speed drops back toward what the controller voltage allows (back-EMF). */
@@ -471,7 +477,11 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   }
 
   // Releasing the controller shorts the motor — the classic slot-car brake.
-  const brakeAmount = 1 - smoothstep(throttle / PHYSICS.motorBrakeBand);
+  // A stalled car being pushed freewheels instead (see PHYSICS.stallTime).
+  car.idleFor = throttle < 0.05 ? (car.idleFor ?? 0) + dt : 0;
+  car.pushedFor = Math.max(0, (car.pushedFor ?? 0) - dt);
+  const freewheel = car.pushedFor > 0 && car.idleFor > PHYSICS.stallTime;
+  const brakeAmount = freewheel ? 0 : 1 - smoothstep(throttle / PHYSICS.motorBrakeBand);
   const aero = PHYSICS.quadraticDrag * (1 - DRAFT.dragCut * (car.draft ?? 0));
   car.speed -= (PHYSICS.coastDrag + aero * car.speed * car.speed
     + PHYSICS.motorBrake * brakeAmount * Math.min(1, car.speed / 4)) * dt;
@@ -697,6 +707,7 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
       const leader = bAhead ? b : a;
       const trailer = bAhead ? a : b;
       const overlap = PHYSICS.carLength - gap;
+      leader.pushedFor = 0.25;
       // Judge the hit by the speeds the cars actually arrived with.
       const closing = trailer.speed - leader.speed;
       const impactSpeed = Math.max(trailer.speed, leader.speed);
@@ -713,7 +724,10 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
         // the gap every frame, so the trailer's motor ends up driving both
         // cars while the leader's own drag resists.
         const share = (1 + PHYSICS.pushRestitution) / 2 * closing;
-        leader.speed += share;
+        // The push is applied after both cars were speed-limited this frame,
+        // so cap it here too: a shove never lifts a car past the top speed.
+        const leaderTop = PHYSICS.maxSpeed * setupFactors(leader.setup).topSpeed * draftBoost(leader);
+        leader.speed = Math.min(leader.speed + share, Math.max(leader.speed, leaderTop));
         trailer.speed -= share;
       }
 
@@ -725,6 +739,9 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
       trailer.worldAngle = track.headingAt(trailer.s) + laneYaw(track, trailer);
 
       if (trailer.contactCooldown > 0 || leader.contactCooldown > 0) continue;
+      // Shoving a stalled car (driver disconnected or stuck) out of the way
+      // is not a racing incident, even while switching lanes to get past it.
+      if ((leader.idleFor ?? 0) > PHYSICS.stallTime) continue;
       // The speed-limited box lane has no racing incidents: cars sorting
       // themselves between the two box lines just queue.
       if (trailer.inPit && leader.inPit) continue;

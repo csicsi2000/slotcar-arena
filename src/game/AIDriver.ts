@@ -201,7 +201,11 @@ export class AIDriver {
     }
     // Pulling out of the lane while still on the leader's bumper is contact
     // during a lane change (+5 s): drop back a few metres before the marker.
-    if (this.laneIntent && ahead && ahead.car.lane === car.lane && ahead.car.laneT <= 0) {
+    // A stalled car ahead (driver gone) is not waited for: holding back from
+    // a car that never moves would leave this one parked short of the marker
+    // for good, so it pushes the wreck along instead.
+    const stalled = (ahead?.car.idleFor ?? 0) > PHYSICS.stallTime && (ahead?.car.speed ?? 0) < 6;
+    if (this.laneIntent && ahead && !stalled && ahead.car.lane === car.lane && ahead.car.laneT <= 0) {
       const zone = this.nextZone(car, track);
       const needGap = PHYSICS.carLength + 3;
       if (zone && zone.distance < car.speed * 1.4 + 12 && ahead.gap < needGap + 2) {
@@ -437,9 +441,11 @@ export class AIDriver {
     if (!zone) return false;
     const reach = Math.max(4, car.speed * 0.3 + 3);
     if (zone.distance > reach) return false;
-    // Never pull out while touching the car in front.
+    // Never pull out while touching the car in front — unless it is a
+    // stalled car being shoved along: that is the way past it.
     for (const other of this.lastCars) {
       if (other.id === car.id || other.deslotted || other.lane !== car.lane || other.laneT > 0) continue;
+      if ((other.idleFor ?? 0) > PHYSICS.stallTime) continue;
       const gap = track.forwardDistance(car.s, other.s);
       if (gap > 0 && gap < PHYSICS.carLength + 3 && car.speed > other.speed - 1) return false;
     }

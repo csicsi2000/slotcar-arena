@@ -229,6 +229,10 @@ export interface CarState {
   gripPenalty: number;
   /** 0..1 slip amount; 1 means fully sliding. */
   slide: number;
+  /** Seconds the controller has been released (0 while driving). */
+  idleFor?: number;
+  /** Seconds left of being pushed from behind (refreshed every contact). */
+  pushedFor?: number;
   /** Seconds since the car deslotted, used for automatic AI recovery. */
   deslotTime: number;
   /** Count of deslots, used by the safety-car director. */

@@ -288,6 +288,42 @@ describe('slot-car feel', () => {
 });
 
 describe('car-to-car contact', () => {
+  /** Push a car from behind for `seconds`; returns the pushed car. */
+  function pushStalled(stalledFor: number, seconds: number) {
+    disableDeslots();
+    const track = makeTrack();
+    const start = 0.3 * track.length;
+    const stalled = createCar(0, 'Gone', 0, track, start, 0);
+    const pusher = createCar(1, 'P1', 0, track, track.wrapS(start - PHYSICS.carLength - 0.5), 0);
+    const ctx = makeCtx(track, [stalled, pusher]);
+    // The stalled car has had no throttle for a while (driver disconnected).
+    for (let t = 0; t < stalledFor; t += 1 / 60) stepCar(stalled, input(), 1 / 60, ctx);
+    for (let t = 0; t < seconds; t += 1 / 60) {
+      stepCar(stalled, input(), 1 / 60, ctx);
+      stepCar(pusher, input({ throttle: 1 }), 1 / 60, ctx);
+      resolveCarContacts([stalled, pusher], ctx);
+    }
+    return { stalled, pusher, track, start };
+  }
+
+  it('lets a driver push a disconnected car out of the way at a decent pace', () => {
+    const { stalled, pusher, track, start } = pushStalled(3, 5);
+    expect(track.forwardDistance(start, stalled.s)).toBeGreaterThan(60);
+    expect(stalled.speed).toBeGreaterThan(15);
+    // Still in the slot, still in its lane, never overtaken.
+    expect(stalled.deslotted).toBe(false);
+    expect(stalled.lane).toBe(0);
+    expect(track.forwardDistance(pusher.s, stalled.s)).toBeLessThan(track.length / 2);
+  });
+
+  it('keeps the motor brake on a racer who only just lifted', () => {
+    // Off the throttle for a moment (a corner): the car still brakes, so it
+    // is much harder to shove than a stalled one.
+    const live = pushStalled(0, 1).stalled.speed;
+    const stalled = pushStalled(3, 1).stalled.speed;
+    expect(stalled).toBeGreaterThan(live * 1.3);
+  });
+
   it('never lets a faster car pass a slower car in the same lane', () => {
     const track = makeTrack();
     const rear = createCar(0, 'Rear', 0, track, 50, 0);
