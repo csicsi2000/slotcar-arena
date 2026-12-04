@@ -5,6 +5,7 @@ import {
   branchProfile, LANE_CHANGE_LENGTH, PIT_BRANCH_LENGTH, PIT_LINE_SWITCH_LENGTH, SAFETY_LANE_LENGTH, type TrackModel,
 } from '../track/TrackModel';
 import { PropSpace } from './PropSpace';
+import { batchStatic, keepUnbatched } from './batchStatic';
 
 interface RibbonOptions {
   colorFn?: (s: number) => number;
@@ -430,6 +431,10 @@ export class TrackRenderer {
 
     this.buildCornerBarriers(track, half);
     this.buildScenery(track, theme);
+
+    // Hundreds of trackside meshes share a handful of looks: bake them into
+    // one mesh per look so phones issue a few dozen draw calls, not ~1000.
+    this.disposables.push(...batchStatic(this.group));
   }
 
   /** The box lane's footprint: entry branch, lane and exit branch. */
@@ -741,6 +746,7 @@ export class TrackRenderer {
       const redMat = new THREE.MeshBasicMaterial({ color: DARK_RED });
       const redLens = new THREE.Mesh(lensGeo, redMat);
       redLens.position.set(-0.4, height - 0.38, z);
+      keepUnbatched(redLens);
       const greenLens = new THREE.Mesh(lensGeo, greenLightMat);
       greenLens.position.set(-0.4, height - 0.62, z);
       gantry.add(redLens, greenLens);

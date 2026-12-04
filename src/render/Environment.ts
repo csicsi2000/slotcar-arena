@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Theme, Vec2 } from '../core/types';
 import type { TrackModel } from '../track/TrackModel';
 import type { PropSpace } from './PropSpace';
+import { batchStatic } from './batchStatic';
 
 /** Subtle tabletop grid: gives a sense of speed and reads well from above. */
 function tableTexture(theme: Theme): THREE.CanvasTexture {
@@ -132,6 +133,8 @@ export class Environment {
     if (theme !== 'day') {
       this.buildStreetlights(track, theme, props);
     }
+    // Lamp posts share four looks: one draw call each instead of one per part.
+    this.disposables.push(...batchStatic(this.group));
   }
 
   private buildStreetlights(track: TrackModel, theme: Theme, props?: PropSpace): void {
