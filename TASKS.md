@@ -10,6 +10,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Automatically reslot the player's car after it falls out (instead of requiring manual recovery).
 - [x] Remove manual reslotting entirely — a deslotted car can only wait for the marshal, so coming off always costs the same fixed time.
 - [x] Overall: give the game the feel of real slot-car racing.
+- [ ] Make the cars decelerate faster.
 - [x] Raise cornering speed, acceleration and deceleration a bit further.
 - [x] Make deslotting on a bridge look like the car falls off the track.
 - [x] Fix the curvature jitter on the default circuits that deslotted cars on flat track; smoothing now works in metres, not samples.
@@ -43,6 +44,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Validate custom tracks live in the editor: overlapping sections, impossible corners, tiny laps and crossed pit/safety lanes block saving and racing.
 - [x] Make "Race this track" a round trip: a Back-to-editor button on the HUD and menu reopens the draft exactly as raced.
 - [x] Extend the track list with more complex circuits: Hawksmoor Airfield, the Dustbowl Ring and Canyon Knot (a trefoil with three bridges).
+- [ ] Make the existing maps bigger so they have longer straights.
 
 ## Sound
 
@@ -69,6 +71,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 ## Controls & input
 
 - [x] Clean up the controls and remove whatever is no longer needed: one controls table feeds the HUD card, the dialog and the menu hint; the stale P/B pit keys and the dead lane/pit/chat/command network messages are gone.
+- [ ] Remove the brake control: it is overpowered when other players are not using it.
 
 ## Multiplayer
 
@@ -114,3 +117,23 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Browser smoke test (`npm run test:e2e`, Playwright in installed Chrome): boot, quick race, two tabs connecting.
 - [ ] Mobile performance on a real phone. Desktop measurements with an 8-car field on night Port Lumière at phone size: about 1000 draw calls on high or medium and 478 on low. Batching trackside objects (instancing) would help weaker phones.
 - [ ] Split the network code out of Game.ts into its own module.
+
+## Environment & track generation
+
+- [ ] Fix the generated train tracks that cross the airfield or the mountains: they are placed through terrain they should avoid.
+- [ ] Fix the bad gaps in the airfield runways.
+- [ ] Fix the enemy airfield runway, which is clipping (intersecting geometry).
+
+## Aircraft & bombers
+
+- [ ] Remove the weird fire effects on the enemy bomber that can be hijacked.
+- [ ] Bring the enemy bomber up to parity with the main plane: check which features are missing and add them.
+- [ ] Fix the plane's ground steering so it works correctly.
+- [ ] Make the plane's brakes much stronger.
+
+## Ground combat
+
+- [ ] Overhaul ground combat: it is still lacking, with many bugs and inconsistencies.
+- [ ] Fix the inconsistencies in enemy bases and airfields (layout, behaviour and movement).
+- [ ] Fix the weird mesh positions on cars, which sometimes revert to a T-pose.
+- [ ] Fix the player mesh bugging out and glitching after a revive.
