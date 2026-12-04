@@ -174,7 +174,8 @@ button, input, select, textarea { font: inherit; }
 .host-pick h3 { font-size: 20px; margin-top: 3px; }
 .host-pick .meta { margin-top: 6px; }
 .host-pick svg { flex: none; }
-.map-thumb { width: 62px; height: 44px; flex: none; opacity: 0.9; filter: drop-shadow(0 2px 6px rgba(0,0,0,.45)); }
+.map-thumb { width: 92px; height: 66px; flex: none; filter: drop-shadow(0 2px 6px rgba(0,0,0,.45)); }
+.badge.length { background: rgba(78,227,106,.16); color: #a8f0b8; font-variant-numeric: tabular-nums; }
 .map-card h3 { font-size: 18px; }
 .map-card .meta { font-size: 11px; color: var(--muted); margin-top: 5px; text-transform: uppercase; letter-spacing: .08em; }
 .map-card .desc { font-size: 12px; color: #a9b5c9; margin-top: 8px; line-height: 1.4; }

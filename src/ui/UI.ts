@@ -11,6 +11,7 @@ import {
 import { PlayerTwoHud, ReplayBar, type ModalApi } from './Panels';
 import { PitQteDial } from './PitQteDial';
 import { CarPreview } from '../render/CarPreview';
+import { mapLengthLabel, mapPreviewSvg } from './MapThumb';
 import { bindStatsTabs, resultTabs, statsTabsHtml } from './ResultsStats';
 import { BroadcastHud } from './BroadcastHud';
 import { qrSvg } from './qr';
@@ -262,27 +263,6 @@ export interface WeekendReadyInfo {
   humans: number;
   youReady: boolean;
   autoIn: number | null;
-}
-
-function mapPreviewSvg(map: MapDefinition): string {
-  const pts = map.points;
-  if (pts.length < 2) return '';
-  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-  for (const p of pts) {
-    minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
-    minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z);
-  }
-  const pad = 16;
-  const w = Math.max(20, maxX - minX + pad * 2);
-  const h = Math.max(20, maxZ - minZ + pad * 2);
-  const vx = minX - pad;
-  const vz = minZ - pad;
-  const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.z.toFixed(1)}`).join(' ') + ' Z';
-  return `<svg class="map-thumb" viewBox="${vx.toFixed(1)} ${vz.toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)}" preserveAspectRatio="xMidYMid meet">
-    <path d="${d}" fill="none" stroke="rgba(46,230,255,0.25)" stroke-width="${Math.max(4, w * 0.045).toFixed(1)}" stroke-linejoin="round" />
-    <path d="${d}" fill="none" stroke="rgba(232,238,248,0.85)" stroke-width="${Math.max(1.5, w * 0.016).toFixed(1)}" stroke-linejoin="round" />
-    <circle cx="${pts[0].x.toFixed(1)}" cy="${pts[0].z.toFixed(1)}" r="${Math.max(2.5, w * 0.025).toFixed(1)}" fill="#4ee36a" />
-  </svg>`;
 }
 
 /** All DOM overlays: menu, HUD, modals and toasts. */
@@ -934,7 +914,8 @@ export class UI {
     if (data.role === 'guest' && !maps.some((m) => m.id === data.activeMap.id)) maps.unshift(data.activeMap);
     const cards = maps.map((map) => {
       const isCustom = !map.id.startsWith('builtin_');
-      const badges = `<span class="badge ${map.theme}">${map.theme}</span><span class="badge">${map.laneCount} lanes</span>${isCustom ? '<span class="badge custom">custom</span>' : ''}`;
+      const lapLength = mapLengthLabel(map);
+      const badges = `<span class="badge ${map.theme}">${map.theme}</span><span class="badge">${map.laneCount} lanes</span>${lapLength ? `<span class="badge length" title="Lap length">${lapLength}</span>` : ''}${isCustom ? '<span class="badge custom">custom</span>' : ''}`;
       return `<div class="map-card ${map.id === data.activeMapId ? 'active' : ''}" data-map="${esc(map.id)}">
         <div class="map-card-top">
           <div>
@@ -973,7 +954,7 @@ export class UI {
             <div class="host-pick-text">
               <span class="option-label">Host's circuit</span>
               <h3>${esc(hostPick.name)}</h3>
-              <div class="meta"><span class="badge ${hostPick.theme}">${hostPick.theme}</span><span class="badge">${hostPick.laneCount} lanes</span></div>
+              <div class="meta"><span class="badge ${hostPick.theme}">${hostPick.theme}</span><span class="badge">${hostPick.laneCount} lanes</span>${mapLengthLabel(hostPick) ? `<span class="badge length">${mapLengthLabel(hostPick)}</span>` : ''}</div>
             </div>
             ${mapPreviewSvg(hostPick)}
           </div>
