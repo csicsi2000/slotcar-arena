@@ -17,6 +17,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Make deslotting more forgiving: brief grip spikes are forgiven, slide recovers faster, and contact penalties cool off instead of sticking for the rest of the race.
 - [x] Make the car slide the correct way in corners — tail out, nose into the turn — with the slip angle growing with speed like a real slot car.
 - [x] Fix the jitter that occurs at the start of the race track: the closing segment of the lap now interpolates into sample 0 instead of freezing the car and snapping it over the line.
+- [x] Make deslotting look realistic, especially on bridges: a deslotted car skids along the bridge deck and only drops once it goes over the edge, tipping toward the drop; roll and pitch are simulated (free tumble in the air, a bounce on landing) so a car can end up on its side or roof until the marshal reslots it, and the old sine wobble is gone. Guests see the same tumble.
 
 ## Lane switching
 
@@ -122,5 +123,5 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] AI: corner speed and braking planned from the track, racecraft (follow, set up, pass, defend), and a fuel and tyre strategy. Hard is now about 25% faster than before and Easy, Medium and Hard finish in that order.
 - [x] Code health: input moved to Input.ts and settings to Settings.ts; new screens in ui/Panels.ts.
 - [x] Browser smoke test (`npm run test:e2e`, Playwright in installed Chrome): boot, quick race, two tabs connecting.
-- [ ] Mobile performance on a real phone. Desktop measurements with an 8-car field on night Port Lumière at phone size: about 1000 draw calls on high or medium and 478 on low. Batching trackside objects (instancing) would help weaker phones.
-- [ ] Split the network code out of Game.ts into its own module.
+- [ ] Mobile performance on a real phone. *Static trackside meshes are now merged per material (`src/render/batchStatic.ts`): night Port Lumière's track scenery went from ~716 objects / 320 shadow casters to 80 / 13, and in-game it is ~142 draw calls with 8 cars. Still to do: measure on a real phone; the cars are now the biggest share.* Desktop measurements with an 8-car field on night Port Lumière at phone size: about 1000 draw calls on high or medium and 478 on low. Batching trackside objects (instancing) would help weaker phones.
+- [x] Split the network code out of Game.ts into its own module: `src/net/NetSession.ts` (transport, messages, reconnect, snapshot/input streams) and `src/net/Roster.ts` (the host's per-peer bookkeeping, unit-tested).

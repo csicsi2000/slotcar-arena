@@ -207,6 +207,12 @@ export class SnapshotBuffer {
         worldY: lerp(av.worldY, bv.worldY, f),
         worldAngle: av.worldAngle + wrapAngle(bv.worldAngle - av.worldAngle) * f,
         yawOffset: av.yawOffset + wrapAngle(bv.yawOffset - av.yawOffset) * f,
+        // A tumbling deslotted car: interpolate its roll and pitch the short
+        // way round, so a car rolling onto its roof turns smoothly.
+        ...(bv.roll !== undefined || bv.pitch !== undefined ? {
+          roll: (av.roll ?? 0) + wrapAngle((bv.roll ?? 0) - (av.roll ?? 0)) * f,
+          pitch: (av.pitch ?? 0) + wrapAngle((bv.pitch ?? 0) - (av.pitch ?? 0)) * f,
+        } : {}),
         world: {
           x: lerp(av.world.x, bv.world.x, f),
           z: lerp(av.world.z, bv.world.z, f),

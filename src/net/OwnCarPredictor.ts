@@ -149,6 +149,7 @@ export class OwnCarPredictor {
       worldY: car.worldY,
       falling: car.falling,
       worldAngle: car.worldAngle,
+      ...(car.deslotted ? { roll: car.roll ?? 0, pitch: car.pitch ?? 0 } : {}),
       slide: car.slide,
       gripLoad: car.deslotted ? 0 : gripDemand(track, car) / Math.max(0.001, gripAvailable(car)),
       fuel: car.fuel,
