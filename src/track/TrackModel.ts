@@ -23,6 +23,8 @@ export const MIN_LANE_WIDTH = 2.6;
 export const BANK_SHELF = 1.3;
 /** Fall of the grass embankment below that shelf, metres per metre. */
 export const BANK_SLOPE = 0.7;
+/** Bank angle (radians) below which road counts as flat for placing lanes. */
+const BANK_FLAT = 0.002;
 
 /** The road width a map is actually built with: its own, or wider if its
  * lanes would otherwise be too narrow for cars to run side by side. */
@@ -130,15 +132,24 @@ export class TrackModel {
     this.laneChangeZones = (map.laneChanges ?? [])
       .map((z) => ({ s: this.wrapS(z.at * this.length), dir: z.dir }))
       .sort((a, b) => a.s - b.s);
-    this.pitEntryS = map.pit.start * this.length;
-    this.pitExitS = map.pit.end * this.length;
+    // The box lane and the safety-car lane run beside the road on flat
+    // ground; on a banked stretch they would clash with the tilted road and
+    // its embankment, so both slide (or the box lane shortens) onto flat road.
+    const pitFrom = map.pit.start * this.length;
+    const pit = this.clearOfBanking(
+      pitFrom,
+      this.forwardDistance(pitFrom, map.pit.end * this.length) + PIT_BRANCH_LENGTH,
+      PIT_BRANCH_LENGTH * 2 + 24,
+    );
+    this.pitEntryS = pit.start;
+    this.pitExitS = this.wrapS(pit.start + pit.length - PIT_BRANCH_LENGTH);
     const pitLength = this.forwardDistance(this.pitEntryS, this.pitExitS);
     this.pitBoxS = this.wrapS(this.pitEntryS + PIT_BRANCH_LENGTH + (pitLength - PIT_BRANCH_LENGTH) * 0.5);
     this.pitSwitchS = this.wrapS(this.pitEntryS + PIT_BRANCH_LENGTH + 2);
     // The safety car parks in its own lane on the inside of the track, a
     // little after its entry branch; the lane is long enough to accelerate.
     const spot = (map.safetySpot ?? map.pit.start + 0.01) * this.length;
-    this.safetyLaneStartS = this.wrapS(spot - PIT_BRANCH_LENGTH - 6);
+    this.safetyLaneStartS = this.clearOfBanking(spot - PIT_BRANCH_LENGTH - 6, SAFETY_LANE_LENGTH).start;
     this.safetyLaneEndS = this.wrapS(this.safetyLaneStartS + SAFETY_LANE_LENGTH);
     this.safetySpotS = this.wrapS(this.safetyLaneStartS + PIT_BRANCH_LENGTH + 6);
   }
@@ -367,6 +378,42 @@ export class TrackModel {
       source = out;
     }
     this.banks = source;
+  }
+
+  /**
+   * Place a stretch [start, start + length) clear of banked road, with a few
+   * metres to spare at each end. It stays put if it already is clear. Else,
+   * in order of preference: slide it a little (up to 40 m either way), then
+   * also shorten it toward `minLength`, and only then slide it anywhere on
+   * the lap. Failing all that the stretch stays where it was.
+   */
+  private clearOfBanking(start: number, length: number, minLength = length): { start: number; length: number } {
+    const original = { start: this.wrapS(start), length };
+    if (!this.map.banking || !this.banks.some((b) => Math.abs(b) > BANK_FLAT)) return original;
+    const margin = 6;
+    const flat = (a: number, len: number) => {
+      for (let d = -margin; d <= len + margin; d += 1) {
+        if (Math.abs(this.bankAt(this.wrapS(a + d))) > BANK_FLAT) return false;
+      }
+      return true;
+    };
+    const lengths: number[] = [length];
+    while (lengths[lengths.length - 1] > minLength) lengths.push(Math.max(minLength, lengths[lengths.length - 1] * 0.9));
+    const search = (len: number, reach: number) => {
+      for (let shift = 0; shift <= reach; shift += 1) {
+        for (const d of shift === 0 ? [0] : [shift, -shift]) {
+          if (flat(start + d, len)) return { start: this.wrapS(start + d), length: len };
+        }
+      }
+      return null;
+    };
+    for (const reach of [40, this.length / 2]) {
+      for (const len of lengths) {
+        const found = search(len, reach);
+        if (found) return found;
+      }
+    }
+    return original;
   }
 
   /** Signed bank angle at s, in radians (0 on a flat track). */

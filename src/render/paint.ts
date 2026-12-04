@@ -192,20 +192,22 @@ export function grassTexture(theme: Theme): THREE.CanvasTexture {
     blob(hash01(i, 7) * size, hash01(i, 8) * size, 8 + hash01(i, 9) * 10,
       theme === 'night' ? '#1d2420' : '#7d6b45', 0.18);
   }
-  // Blades: short strokes in light and dark.
+  // Blades: short strokes in light and dark, each pointing its own way.
+  // Seen from above grass has no grain; strokes all drawn the same way read
+  // as streaks, worst on a slope facing the camera (banked-turn embankments).
   ctx.lineWidth = 1.2;
   for (let i = 0; i < 9000; i++) {
     const x = hash01(i, 11) * size;
     const y = hash01(i, 12) * size;
-    const len = 2 + hash01(i, 13) * 4;
-    const lean = (hash01(i, 14) - 0.5) * 2;
+    const len = 1.5 + hash01(i, 13) * 2.5;
+    const angle = hash01(i, 14) * Math.PI * 2;
     const light = hash01(i, 15) > 0.5;
     ctx.strokeStyle = theme === 'night'
       ? (light ? 'rgba(120,170,150,0.10)' : 'rgba(0,0,0,0.18)')
       : (light ? 'rgba(220,240,170,0.13)' : 'rgba(10,40,10,0.16)');
     ctx.beginPath();
     ctx.moveTo(x, y);
-    ctx.lineTo(x + lean, y - len);
+    ctx.lineTo(x + Math.cos(angle) * len, y + Math.sin(angle) * len);
     ctx.stroke();
   }
   // Faint large-scale variation inside the tile.

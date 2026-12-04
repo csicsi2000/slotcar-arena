@@ -3,8 +3,8 @@ import { BASE_GRIP, DEFAULT_SETUP, sanitizeSetup, setupFactors, type CarInput } 
 import { AIDriver } from '../src/game/AIDriver';
 import { raceConsumption, RaceManager } from '../src/game/RaceManager';
 import { createCar, gripAvailable, PHYSICS, stepCar } from '../src/physics/CarPhysics';
-import { TrackModel } from '../src/track/TrackModel';
-import { getBuiltinMap } from '../src/track/builtinMaps';
+import { PIT_BRANCH_LENGTH, SAFETY_LANE_LENGTH, TrackModel } from '../src/track/TrackModel';
+import { BUILTIN_MAPS, getBuiltinMap } from '../src/track/builtinMaps';
 import { makeCtx, makeTrack, testMap } from './helpers';
 
 beforeEach(() => { PHYSICS.grip = BASE_GRIP; });
@@ -114,6 +114,25 @@ describe('banked corners', () => {
     let max = 0;
     for (let s = 0; s < track.length; s += 1) max = Math.max(max, Math.abs(track.bankAt(s)));
     expect(max).toBeGreaterThan((20 * Math.PI) / 180);
+  });
+});
+
+describe('lanes beside banked turns', () => {
+  it('keeps the box lane and the safety-car lane on flat road', () => {
+    const banked = BUILTIN_MAPS.filter((m) => m.banking);
+    expect(banked.length).toBeGreaterThan(0);
+    for (const map of banked) {
+      const track = new TrackModel(map);
+      const flatOver = (from: number, length: number) => {
+        for (let d = 0; d <= length; d += 1) {
+          if (Math.abs(track.bankAt(track.wrapS(from + d))) > 0.002) return false;
+        }
+        return true;
+      };
+      const pitLength = track.forwardDistance(track.pitEntryS, track.pitExitS) + PIT_BRANCH_LENGTH;
+      expect(flatOver(track.pitEntryS, pitLength), `${map.name} box lane`).toBe(true);
+      expect(flatOver(track.safetyLaneStartS, SAFETY_LANE_LENGTH), `${map.name} safety lane`).toBe(true);
+    }
   });
 });
 
