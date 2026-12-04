@@ -45,6 +45,12 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Make "Race this track" a round trip: a Back-to-editor button on the HUD and menu reopens the draft exactly as raced.
 - [x] Extend the track list with more complex circuits: Hawksmoor Airfield, the Dustbowl Ring and Canyon Knot (a trefoil with three bridges).
 - [ ] Make the existing maps bigger so they have longer straights.
+- [ ] Make the small track preview pictures less blocky: draw them to look more like the real track layout.
+- [ ] Show each track's length in the track list so players know how long a lap is before choosing it.
+
+## Track editor
+
+- [ ] Fix the map editor so it is better and more usable overall.
 
 ## Sound
 
