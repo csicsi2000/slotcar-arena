@@ -782,6 +782,7 @@ function stepDeslotted(car: CarState, dt: number, ctx: PhysicsContext): void {
   }
   car.world = { x: car.world.x + car.worldVel.x * dt, z: car.world.z + car.worldVel.z * dt };
   keepOnTable(car, ctx.track);
+  hitObstacles(car, ctx);
   car.worldAngle = wrapAngle(car.worldAngle + car.spin * dt);
   if (!car.falling) car.spin *= Math.exp(-2.6 * dt);
 
@@ -990,6 +991,66 @@ export function deslot(car: CarState, ctx: PhysicsContext, reason: string): void
   car.pitRequest = false;
   ctx.addPenalty(car, PHYSICS.deslotPenalty, reason);
   ctx.emit(`${car.name} DESLOTTED — ${reason}!`, 'warn');
+}
+
+/**
+ * Trees, tyre stacks, stands and posts are solid. The car is a capsule (its
+ * length along the heading, rounded by half its width); on contact it is
+ * pushed clear, loses most of its speed into the prop, and an off-centre hit
+ * spins it round (and a hard one tips it), like a real car glancing off.
+ */
+export function hitObstacles(car: CarState, ctx: PhysicsContext): void {
+  const obstacles = ctx.track.obstacles;
+  if (!obstacles.length) return;
+  const halfW = PHYSICS.carWidth / 2;
+  const halfL = PHYSICS.carLength / 2 - halfW;
+  const fx = Math.cos(car.worldAngle);
+  const fz = Math.sin(car.worldAngle);
+  for (const o of obstacles) {
+    // Over the top of it (still high above after leaving a bridge).
+    if (car.worldY > o.h) continue;
+    const dx = o.x - car.world.x;
+    const dz = o.z - car.world.z;
+    const reach = o.r + halfW + halfL;
+    if (dx * dx + dz * dz > reach * reach) continue;
+    // Closest point of the car's spine to the obstacle's centre.
+    const along = clamp(dx * fx + dz * fz, -halfL, halfL);
+    const px = car.world.x + fx * along;
+    const pz = car.world.z + fz * along;
+    let nx = px - o.x;
+    let nz = pz - o.z;
+    const dist = Math.hypot(nx, nz);
+    const minDist = o.r + halfW;
+    if (dist >= minDist) continue;
+    if (dist > 1e-6) { nx /= dist; nz /= dist; } else { nx = -fx; nz = -fz; }
+    // Push the car out along the contact normal.
+    const depth = minDist - dist;
+    car.world = { x: car.world.x + nx * depth, z: car.world.z + nz * depth };
+    // Velocity into the prop bounces back weakly; sliding along it scrubs.
+    const vn = car.worldVel.x * nx + car.worldVel.z * nz;
+    if (vn >= 0) continue;
+    const impact = -vn;
+    const tx = -nz;
+    const tz = nx;
+    const vt = car.worldVel.x * tx + car.worldVel.z * tz;
+    const bounce = 0.25;
+    const scrub = 0.55;
+    car.worldVel = {
+      x: nx * impact * bounce + tx * vt * scrub,
+      z: nz * impact * bounce + tz * vt * scrub,
+    };
+    // Hitting it off-centre turns the car about the contact point.
+    // Torque of the contact impulse about the car's centre (r × J, with
+    // heading measured the same way round as atan2(z, x)).
+    car.spin += along * impact * (fx * nz - fz * nx) * 0.45;
+    car.spin = clamp(car.spin, -14, 14);
+    // A big hit trips the car over the prop: the wheels stop against it
+    // and the roof carries on toward it.
+    if (impact > 8) {
+      const side = -(nx * -fz + nz * fx);
+      car.rollVel = (car.rollVel ?? 0) + Math.sign(side || 1) * Math.min(6, (impact - 8) * 0.25);
+    }
+  }
 }
 
 /**

@@ -162,6 +162,7 @@ export class Environment {
       if (props) {
         if (props.blocked(pos, 0.4, 0.3)) continue;
         props.reserve(pos, 0.5);
+        props.solid(pos, 0.3, 6.2);
       } else if (track.inPitZone(s)) continue;
       const lampPos = track.pointAt(s, lateral - 1.6);
       this.streetlights.push({ x: lampPos.x, y: y + 5.9, z: lampPos.z });

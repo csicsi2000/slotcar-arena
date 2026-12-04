@@ -33,8 +33,24 @@ export function branchSlope(t: number): number {
  * A closed Catmull-Rom centreline with arc-length lookup, curvature, elevation
  * and lane-change markers. Everything downstream works in metres along it.
  */
+/** A solid trackside object a deslotted car can hit: a vertical cylinder
+ * standing on the table (x, z centre, radius r, height h). */
+export interface Obstacle {
+  x: number;
+  z: number;
+  r: number;
+  h: number;
+}
+
 export class TrackModel {
   readonly map: MapDefinition;
+  /**
+   * Solid trackside props (tree trunks, tyre stacks, garages, stands,
+   * billboards, lamp posts…). The renderer places the props and fills this
+   * in when it loads the track; placement is deterministic, so every client
+   * gets the same list. Empty when nothing has been rendered (tests, tools).
+   */
+  obstacles: Obstacle[] = [];
   readonly samples: TrackSample[] = [];
   readonly length: number;
   readonly laneWidth: number;

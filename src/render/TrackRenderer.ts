@@ -393,7 +393,11 @@ export class TrackRenderer {
     this.buildStartGantry(track, half, theme);
     const gantryReach = Math.max(half + 1.65, track.inSafetyLane(0.8) ? Math.abs(track.safetyOffset) + 2.1 : 0,
       track.inPitZone(0.8) ? track.pitOffset2 + 2.1 : 0);
-    for (const side of [-1, 1]) this.props.reserve(track.pointAt(0.8, side * gantryReach), 0.9);
+    for (const side of [-1, 1]) {
+      const leg = track.pointAt(0.8, side * gantryReach);
+      this.props.reserve(leg, 0.9);
+      if (track.sampleAt(0.8).y < 0.15) this.props.solid(leg, 0.45, 6);
+    }
 
     for (let i = 0; i < 8; i++) {
       const s = track.wrapS(L - 7 - i * 7.5);
@@ -790,6 +794,7 @@ export class TrackRenderer {
       const p = track.pointAt(s, outside * (half + 1.45));
       if (this.props.blocked(p, 0.45, 0.45)) continue;
       this.props.reserve(p, 0.45);
+      if (sample.y < 0.15) this.props.solid(p, 0.45, 0.7);
       const stack = new THREE.Mesh(tyreGeo, idx % 2 === 0 ? redMat : whiteMat);
       stack.position.set(p.x, track.surfaceY(s, outside * (half + 1.45)) + 0.34, p.z);
       stack.castShadow = true;
@@ -851,6 +856,9 @@ export class TrackRenderer {
       });
       if (footprint.some((c) => this.props.blocked(c, c.r, 0.2, s, 14))) continue;
       footprint.forEach((c) => this.props.reserve(c, c.r));
+      if (track.sampleAt(s).y < 0.15) {
+        for (const dx of [-1.6, 0, 1.6]) this.props.solid(track.pointAt(track.wrapS(s + dx), track.pitOffset2 + 3.6), 1.7, 2.6);
+      }
       const y = track.sampleAt(s).y;
       const angle = track.headingAt(s);
       const group = new THREE.Group();
@@ -1008,7 +1016,9 @@ export class TrackRenderer {
             const s = track.wrapS(frac * L + shift);
             if (track.sampleAt(s).y > 0.6) continue;
             const lateral = side * (half + dist);
-            if (!this.props.tryPlace(standFootprint(s, lateral, side))) continue;
+            const footprint = standFootprint(s, lateral, side);
+            if (!this.props.tryPlace(footprint)) continue;
+            for (const c of footprint) this.props.solid(c, 3.2, 4);
             const p = track.pointAt(s, lateral);
             const stand = new THREE.Group();
             stand.position.set(p.x, 0, p.z);
@@ -1047,6 +1057,9 @@ export class TrackRenderer {
           x: center.x + Math.cos(heading) * d, z: center.z + Math.sin(heading) * d, r: 1.4,
         }));
         if (!this.props.tryPlace(footprint)) continue;
+        for (const d of [-3.3, -2.2, -1.1, 0, 1.1, 2.2, 3.3]) {
+          this.props.solid({ x: center.x + Math.cos(heading) * d, z: center.z + Math.sin(heading) * d }, 0.55, 2.6);
+        }
         const tex = textTexture(label, fg, bg);
         const mat = new THREE.MeshBasicMaterial({ map: tex });
         this.disposables.push(tex, mat);
@@ -1084,6 +1097,7 @@ export class TrackRenderer {
       }
       if (!spot) continue;
       this.props.reserve(spot, radius);
+      this.props.solid(spot, 0.4 * scale, 7 * scale);
 
       const treeGroup = new THREE.Group();
       treeGroup.position.set(spot.x, 0, spot.z);

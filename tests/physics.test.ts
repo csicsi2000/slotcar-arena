@@ -564,6 +564,66 @@ describe('deslot and recovery', () => {
     expect(travelled).toBeLessThan(PHYSICS.carLength * 6);
   });
 
+  it('stops against a tree instead of passing through it', () => {
+    const track = makeTrack();
+    const car = createCar(0, 'P1', 0, track, 0.3 * track.length, 0);
+    car.speed = 20;
+    const ctx = makeCtx(track, [car]);
+    deslot(car, ctx, 'test');
+    // A trunk straight ahead of the skidding car.
+    const ahead = { x: car.world.x + Math.cos(car.worldAngle) * 6, z: car.world.z + Math.sin(car.worldAngle) * 6 };
+    track.obstacles = [{ ...ahead, r: 0.4, h: 6 }];
+    car.worldVel = { x: Math.cos(car.worldAngle) * 30, z: Math.sin(car.worldAngle) * 30 };
+    car.spin = 0;
+    const clear = 0.4 + PHYSICS.carWidth / 2 - 1e-6;
+    for (let i = 0; i < 60; i++) {
+      stepCar(car, input(), 1 / 60, ctx);
+      if (!car.deslotted) break;
+      // The car's spine never gets inside the trunk plus half the car's width.
+      const fx = Math.cos(car.worldAngle), fz = Math.sin(car.worldAngle);
+      const halfL = PHYSICS.carLength / 2 - PHYSICS.carWidth / 2;
+      const dx = ahead.x - car.world.x, dz = ahead.z - car.world.z;
+      const along = Math.max(-halfL, Math.min(halfL, dx * fx + dz * fz));
+      expect(Math.hypot(car.world.x + fx * along - ahead.x, car.world.z + fz * along - ahead.z)).toBeGreaterThanOrEqual(clear - 0.05);
+    }
+    track.obstacles = [];
+  });
+
+  it('spins a car that glances off a prop with its nose', () => {
+    const track = makeTrack();
+    const car = createCar(0, 'P1', 0, track, 0.3 * track.length, 0);
+    car.speed = 20;
+    const ctx = makeCtx(track, [car]);
+    deslot(car, ctx, 'test');
+    const fx = Math.cos(car.worldAngle), fz = Math.sin(car.worldAngle);
+    // Slightly off to one side of the nose's path.
+    track.obstacles = [{ x: car.world.x + fx * 5 - fz * 1.1, z: car.world.z + fz * 5 + fx * 1.1, r: 0.5, h: 6 }];
+    car.worldVel = { x: fx * 25, z: fz * 25 };
+    car.spin = 0;
+    car.worldY = 0;
+    let maxSpin = 0;
+    for (let i = 0; i < 30 && car.deslotted; i++) {
+      stepCar(car, input(), 1 / 60, ctx);
+      maxSpin = Math.max(maxSpin, Math.abs(car.spin));
+    }
+    expect(maxSpin).toBeGreaterThan(1);
+    track.obstacles = [];
+  });
+
+  it('flies over a prop that is lower than the car', () => {
+    const track = makeTrack();
+    const car = createCar(0, 'P1', 0, track, 0.3 * track.length, 0);
+    const ctx = makeCtx(track, [car]);
+    deslot(car, ctx, 'test');
+    track.obstacles = [{ x: car.world.x, z: car.world.z, r: 1, h: 0.7 }];
+    car.worldY = 3;
+    car.falling = true;
+    const before = { ...car.world };
+    stepCar(car, input(), 1 / 60, ctx);
+    expect(Math.hypot(car.world.x - before.x, car.world.z - before.z)).toBeLessThan(1);
+    track.obstacles = [];
+  });
+
   it('settles a rolled car on its wheels or its roof, never on its side', () => {
     const track = makeTrack();
     const car = createCar(0, 'P1', 0, track, 0.3 * track.length, 0);

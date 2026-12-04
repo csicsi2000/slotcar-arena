@@ -1,5 +1,5 @@
 import type { Vec2 } from '../core/types';
-import { PIT_BRANCH_LENGTH, type TrackModel } from '../track/TrackModel';
+import { PIT_BRANCH_LENGTH, type Obstacle, type TrackModel } from '../track/TrackModel';
 
 interface Circle { x: number; z: number; r: number }
 
@@ -12,6 +12,9 @@ interface Circle { x: number; z: number; r: number }
 export class PropSpace {
   private track: TrackModel;
   private circles: Circle[] = [];
+  /** The solid part of each placed prop, for car collisions (the reserved
+   * circles above are generous keep-clear zones, not the prop itself). */
+  readonly solids: Obstacle[] = [];
   /** Per-sample lateral extent [lo, hi] of everything track-related. */
   private lo: Float32Array;
   private hi: Float32Array;
@@ -61,6 +64,11 @@ export class PropSpace {
       if (lat > this.lo[i] - margin - r && lat < this.hi[i] + margin + r) return true;
     }
     return false;
+  }
+
+  /** Record the solid core of a prop standing on the table. */
+  solid(p: Vec2, r: number, h: number): void {
+    this.solids.push({ x: p.x, z: p.z, r, h });
   }
 
   reserve(p: Vec2, r: number): void {

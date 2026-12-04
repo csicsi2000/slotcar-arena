@@ -122,3 +122,19 @@ describe('static scenery batching', () => {
     });
   }
 });
+
+describe('trackside obstacles', () => {
+  for (const map of BUILTIN_MAPS) {
+    it(`registers solid props clear of the road on ${map.name}`, () => {
+      const { tr } = build(map.id);
+      const solids = tr.props.solids;
+      expect(solids.length).toBeGreaterThan(20);
+      const track = new TrackModel(map);
+      for (const o of solids) {
+        const p = track.project(o);
+        // Nothing solid stands on a table-level road a car is driving on.
+        if (track.surfaceY(p.s, 0) < 0.15) expect(Math.abs(p.lateral) - o.r).toBeGreaterThan(map.width / 2);
+      }
+    });
+  }
+});

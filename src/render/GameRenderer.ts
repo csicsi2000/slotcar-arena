@@ -78,6 +78,9 @@ export class GameRenderer {
     this.trackRenderer = new TrackRenderer(track, track.map.theme);
     this.scene.add(this.trackRenderer.group);
     this.environment.rebuild(track, track.map.theme, this.trackRenderer.props);
+    // The props are placed now: hand their solid cores to the physics so
+    // deslotted cars hit trees and stands instead of passing through.
+    track.obstacles = [...this.trackRenderer.props.solids];
     for (const camera of this.cameras) camera.setTrack(track);
     this.smokeCarry.clear();
   }
