@@ -448,8 +448,8 @@ export class UI {
             <svg viewBox="0 0 24 24"><path d="M5 21V4"/><path d="M5 4h12l-2.5 4L17 12H5"/></svg>
           </div>
           <div class="consumable-info">
-            <div class="consumable-label">JOKER</div>
-            <div class="consumable-value" id="hud-joker">TO DO</div>
+            <div class="consumable-label">JOKER LAP</div>
+            <div class="consumable-value" id="hud-joker">1 PIT TO GO</div>
             <div class="consumable-bar"><div id="hud-joker-bar"></div></div>
           </div>
         </div>
@@ -686,7 +686,7 @@ export class UI {
   }
 
   /** Reflect keyboard/gamepad input on the on-screen controls. */
-  setDriverFeedback(throttle: number, laneHeld: boolean, brake: boolean, horn = false): void {
+  setDriverFeedback(throttle: number, laneHeld: boolean, horn = false): void {
     this.hud.querySelectorAll<HTMLElement>('.horn-hold').forEach((btn) => btn.classList.toggle('active', horn));
     const next = Math.max(0, Math.min(1, throttle));
     if (Math.abs(next - this.appliedThrottle) > 0.005) {
@@ -695,7 +695,6 @@ export class UI {
     }
     this.hud.querySelectorAll<HTMLElement>('.lane-hold').forEach((btn) => {
       btn.classList.toggle('active', laneHeld);
-      btn.classList.toggle('braking', brake);
     });
   }
 
@@ -1283,7 +1282,7 @@ export class UI {
     const jokerCalled = joker === 'todo' && data.pitRequest && !data.inPit;
     if (joker) {
       const jokerEl = $('hud-joker');
-      jokerEl.textContent = joker === 'done' ? 'DONE' : 'TO DO';
+      jokerEl.textContent = joker === 'done' ? 'PIT DONE' : '1 PIT TO GO';
       jokerEl.style.color = joker === 'done' ? 'var(--green)' : jokerCalled ? 'var(--red)' : 'var(--amber)';
       const jokerBar = $('hud-joker-bar');
       jokerBar.style.width = joker === 'done' ? '100%' : '0%';
@@ -1298,7 +1297,7 @@ export class UI {
     const alert = $('hud-pit-alert');
     alert.style.display = needsPit || jokerCalled ? '' : 'none';
     if (jokerCalled) {
-      $('hud-pit-alert-detail').textContent = 'Joker not served — you are called in this lap!';
+      $('hud-pit-alert-detail').textContent = '1 pit to go — you are called in this lap!';
     } else if (needsPit) {
       $('hud-pit-alert-detail').textContent = lowFuel && wornTyres
         ? 'Fuel and tyres are gone — pit NOW!'
@@ -1315,12 +1314,12 @@ export class UI {
     pit.textContent = data.pitTimer > 0
       ? 'PIT STOP — hit the crew dial to leave'
       : data.pitLineHint ? 'BOX LANE — press lane change for box line 2'
-      : jokerCalled ? 'JOKER — the car turns into the box by itself'
+      : jokerCalled ? '1 PIT TO GO — the car turns into the box by itself'
       : data.pitRequest ? 'BOX THIS LAP — hold lane change at the pit line'
         : data.inPit ? 'BOX LANE — speed limited'
           : needsPit ? 'BOX, BOX — hold lane change at the pit line'
             : joker === 'todo' && data.session.phase === 'running'
-              ? 'JOKER TO SERVE — hold lane change at the pit line on any lap' : '';
+              ? '1 PIT TO GO — hold lane change at the pit line on any lap' : '';
     pit.classList.toggle('urgent', needsPit || jokerCalled);
     $('hud-net').textContent = data.netStatus;
 
@@ -1375,7 +1374,7 @@ export class UI {
         <span class="pos">${s.position}</span>
         <span class="dot" style="background:${hex(CAR_COLORS[s.colorIndex % CAR_COLORS.length])}"></span>
         <span class="nm">${esc(s.name)}${s.prefix === 'me' ? ' (you)' : ''}</span>
-        ${s.jokerDone !== undefined ? `<span class="jk ${s.jokerDone ? 'done' : ''}" title="${s.jokerDone ? 'Joker served' : 'Joker still to serve'}">J</span>` : ''}
+        ${s.jokerDone !== undefined ? `<span class="jk ${s.jokerDone ? 'done' : ''}" title="${s.jokerDone ? 'Joker lap: pit done' : 'Joker lap: 1 pit to go'}">J</span>` : ''}
         <span class="lap">L${data.totalLaps > 0 ? Math.min(Math.max(1, s.lap), data.totalLaps) : Math.max(1, s.lap)}${data.totalLaps > 0 && data.session.type === 'race' ? `/${data.totalLaps}` : ''} · ${formatTime(s.bestLap)}${s.ping !== undefined ? ` · <span class="ping ${s.ping > 150 ? 'bad' : ''}">${Math.round(s.ping)}ms</span>` : ''}</span>
       </div>`).join('');
 
@@ -1709,7 +1708,7 @@ export class UI {
     const modal = this.openModal(`
       <div class="modal-head"><h2>Controls</h2><button class="btn ghost small" data-modal="close">Close</button></div>
       ${keysNote ? `<p class="hint"><b>Your keys:</b> ${esc(keysNote)} — change them under Settings.</p>` : ''}
-      <p class="hint">The on-screen throttle gives full power while held; switch it to Slide under Settings for analog control by finger height. The gamepad trigger is always analog. Like a real slot car you mostly slow down by lifting off; the brake is optional.</p>
+      <p class="hint">The on-screen throttle gives full power while held; switch it to Slide under Settings for analog control by finger height. The gamepad trigger is always analog. Like a real slot car there is no brake: lifting off is how you slow down.</p>
       <table class="controls-table">
         <thead><tr><th>Action</th><th>Keyboard / mouse</th><th>Controller</th></tr></thead>
         <tbody>

@@ -31,7 +31,7 @@ const dot = (colorIndex: number) => `<span class="dot" style="display:inline-blo
 // ---------- Settings ----------
 
 const ACTION_NAMES: Record<KeyAction, string> = {
-  throttle: 'Throttle', brake: 'Brake', lane: 'Lane change / box', horn: 'Horn',
+  throttle: 'Throttle', lane: 'Lane change / box', horn: 'Horn',
 };
 
 /** Volumes, graphics quality and key bindings. Every change is emitted as
@@ -158,10 +158,10 @@ function tutorialPages(keys: KeyBindings): TutorialPage[] {
       body: touch
         ? `<p>A slot car follows its slot: you never steer. Your one job is speed. Hold the big <b>THROTTLE</b> pedal at the bottom left for full power; let go to lift off. (Prefer analog power by finger height? Pick <b>Slide</b> under Settings.)</p>
         <p>Lift <b>before</b> a corner, not in it. Listen for the tyres: a <b>screech</b> means the car is sliding at its grip limit — that is the real cue. The amber “LIFT OFF” warning comes on early, as a reminder that a corner is coming.</p>
-        <p>There is no brake pedal on a touch screen — like a real slot car, lifting off is all you need.</p>`
+        <p>There is no brake — like a real slot car, lifting off shorts the motor and that is all the braking you get.</p>`
         : `<p>A slot car follows its slot: you never steer. Your one job is speed. Hold ${k('throttle')}, the left mouse button, the right trigger or the on-screen pedal. The trigger is analog and gives part throttle; the on-screen pedal is full power while held (or analog — Settings).</p>
         <p>Lift <b>before</b> a corner, not in it. Listen for the tyres: a <b>screech</b> means the car is sliding at its grip limit — that is the real cue. The amber “LIFT OFF” warning comes on early, as a reminder that a corner is coming.</p>
-        <p>${k('brake')} brakes, but most of the time lifting off is enough.</p>`,
+        <p>There is no brake — like a real slot car, lifting off shorts the motor and that is all the braking you get.</p>`,
     },
     {
       title: 'Deslots and the marshal',
@@ -425,7 +425,7 @@ export class PlayerTwoHud {
     const tyres = Math.round(Math.max(0, 1 - d.wear) * 100);
     const color = (v: number, warn: number, bad: number) => (v < bad ? 'var(--red)' : v < warn ? 'var(--amber)' : 'var(--green)');
     const status = d.deslotted ? 'DESLOTTED'
-      : d.joker === 'todo' && d.pitRequest && !d.inPit ? 'JOKER — CALLED IN'
+      : d.joker === 'todo' && d.pitRequest && !d.inPit ? '1 PIT TO GO — CALLED IN'
         : d.pitRequest ? 'BOX THIS LAP' : d.inPit ? 'BOX LANE'
           : !d.joker && (fuel < 22 || tyres < 35) ? 'BOX, BOX!' : '';
     this.el.innerHTML = `
@@ -433,7 +433,7 @@ export class PlayerTwoHud {
       <div class="p2-speed">${Math.round(d.speed * 3.6)}<small> km/h</small></div>
       <div class="p2-row">P${d.position}/${d.carCount} · Lap ${d.lap}/${d.totalLaps || '—'} · Best ${formatTime(d.bestLap)}</div>
       ${d.joker
-        ? `<div class="p2-row">Joker <b style="color:${d.joker === 'done' ? 'var(--green)' : 'var(--amber)'}">${d.joker === 'done' ? 'DONE' : 'TO DO'}</b></div>`
+        ? `<div class="p2-row">Joker lap <b style="color:${d.joker === 'done' ? 'var(--green)' : 'var(--amber)'}">${d.joker === 'done' ? 'PIT DONE' : '1 PIT TO GO'}</b></div>`
         : `<div class="p2-row">Fuel <b style="color:${color(fuel, 45, 22)}">${fuel}%</b> · Tyres <b style="color:${color(tyres, 65, 35)}">${tyres}%</b></div>`}
       ${status ? `<div class="p2-status">${status}</div>` : ''}`;
   }

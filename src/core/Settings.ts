@@ -3,7 +3,7 @@ import type { SoundLevels } from '../audio/SoundManager';
 
 /** Things a driver does with a key. Player 2 has their own set for the
  * shared-keyboard split screen. */
-export type KeyAction = 'throttle' | 'brake' | 'lane' | 'horn';
+export type KeyAction = 'throttle' | 'lane' | 'horn';
 
 export type KeyBindings = Record<KeyAction, string[]>;
 
@@ -37,7 +37,6 @@ export const SETTINGS_KEY = 'slotcar.settings';
 /** Key names are KeyboardEvent.key, lower-cased (' ' is the space bar). */
 export const DEFAULT_KEYS: KeyBindings = {
   throttle: ['w', 'arrowup'],
-  brake: ['s', 'arrowdown'],
   lane: [' ', 'f'],
   horn: ['e'],
 };
@@ -46,7 +45,6 @@ export const DEFAULT_KEYS: KeyBindings = {
  * player 1 keeps every one of their own keys that player 2 does not use. */
 export const DEFAULT_KEYS_P2: KeyBindings = {
   throttle: ['arrowup'],
-  brake: ['arrowdown'],
   lane: ['arrowleft', 'enter'],
   horn: ['arrowright'],
 };
@@ -77,7 +75,7 @@ function defaultQuality(): GraphicsQuality {
 
 function cloneKeys(keys: KeyBindings): KeyBindings {
   return {
-    throttle: [...keys.throttle], brake: [...keys.brake], lane: [...keys.lane], horn: [...keys.horn],
+    throttle: [...keys.throttle], lane: [...keys.lane], horn: [...keys.horn],
   };
 }
 

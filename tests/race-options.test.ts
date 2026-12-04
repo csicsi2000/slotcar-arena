@@ -128,7 +128,7 @@ describe('car setup', () => {
       const ctx = makeCtx(track, [car]);
       let at1s = 0;
       for (let i = 0; i < 60 * 30; i++) {
-        stepCar(car, { throttle: 1, brake: false, laneChangeHeld: false, pitToggle: false, horn: false }, 1 / 60, ctx);
+        stepCar(car, { throttle: 1, laneChangeHeld: false, pitToggle: false, horn: false }, 1 / 60, ctx);
         if (i === 59) at1s = car.speed;
       }
       PHYSICS.grip = BASE_GRIP;

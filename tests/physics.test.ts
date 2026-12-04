@@ -496,7 +496,7 @@ describe('deslot and recovery', () => {
     deslot(car, ctx, 'test');
     // Nothing the player tries shortens the wait; there is no manual reslot.
     for (let i = 0; i < 70; i++) {
-      stepCar(car, input({ throttle: 1, laneChangeHeld: true, brake: true }), 0.02, ctx);
+      stepCar(car, input({ throttle: 1, laneChangeHeld: true }), 0.02, ctx);
     }
     expect(car.deslotted).toBe(true);
     // The marshal then puts it back exactly where it came off.
@@ -536,7 +536,7 @@ describe('deslot and recovery', () => {
     expect(car.slide).toBeGreaterThan(0);
     // Lifting off recovers the slide quickly.
     car.speed = track.cornerSpeedLimit(bendS) * 0.8;
-    for (let i = 0; i < 30; i++) stepCar(car, input({ brake: true }), 1 / 60, ctx);
+    for (let i = 0; i < 30; i++) stepCar(car, input(), 1 / 60, ctx);
     expect(car.deslotted).toBe(false);
     expect(car.slide).toBeLessThan(0.5);
   });

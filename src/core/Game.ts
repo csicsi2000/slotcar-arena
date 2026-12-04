@@ -504,7 +504,7 @@ export class Game {
       const input = active ? this.localInput() : emptyInput();
       this.p2p.sendToHost({
         type: 'input', seq: ++this.seq, throttle: input.throttle,
-        brake: input.brake, laneChangeHeld: input.laneChangeHeld, horn: input.horn,
+        laneChangeHeld: input.laneChangeHeld, horn: input.horn,
         ...(this.qteGrade !== QTE_NONE ? { qte: [this.qteSeq, this.qteGrade] as [number, number] } : {}),
       });
       this.lastInputSend = now;
@@ -665,7 +665,7 @@ export class Game {
   /** Player 1's controls, also mirrored on the on-screen driver widgets. */
   private localInput(): CarInput {
     const input = this.input.input(0);
-    this.ui.setDriverFeedback(input.throttle, input.laneChangeHeld, input.brake, input.horn);
+    this.ui.setDriverFeedback(input.throttle, input.laneChangeHeld, input.horn);
     return input;
   }
 
@@ -1450,7 +1450,6 @@ export class Game {
         if (carId === undefined) return;
         const input = this.remoteInput(carId);
         input.throttle = msg.throttle;
-        input.brake = msg.brake;
         input.laneChangeHeld = msg.laneChangeHeld;
         input.horn = !!msg.horn;
         if (Array.isArray(msg.qte) && msg.qte[0] !== this.qteSeen.get(carId)) {
@@ -1823,7 +1822,7 @@ export class Game {
         const k = this.settings.keys;
         this.ui.showControls(
           this.input.anyGamepad,
-          `throttle ${keysLabel(k.throttle)}, brake ${keysLabel(k.brake)}, lane change ${keysLabel(k.lane)}, horn ${keysLabel(k.horn)}`,
+          `throttle ${keysLabel(k.throttle)}, lane change ${keysLabel(k.lane)}, horn ${keysLabel(k.horn)}`,
         );
         return;
       }

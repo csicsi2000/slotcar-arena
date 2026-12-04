@@ -7,13 +7,12 @@ import { branchProfile, branchSlope, PIT_BRANCH_LENGTH, type TrackModel } from '
 export const PHYSICS = {
   maxSpeed: 66,
   acceleration: 32,
-  brakeForce: 50,
   /** Rolling resistance and gearing drag, always present. */
   coastDrag: 5.4,
   quadraticDrag: 0.0034,
   /** Electric motor brake when the controller is released. A real slot-car
    * controller shorts the motor on lift-off, so the car scrubs speed hard. */
-  motorBrake: 22,
+  motorBrake: 38,
   /** Throttle below which the motor brake starts to engage. */
   motorBrakeBand: 0.18,
   /** Speed drops back toward what the controller voltage allows (back-EMF). */
@@ -460,7 +459,6 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
     car.speed += PHYSICS.acceleration * tune.accel * throttle * (1 - 0.45 * car.speed / topSpeed) * dt;
     if (car.speed > voltageSpeed) car.speed -= (car.speed - voltageSpeed) * PHYSICS.backEmf * dt;
   }
-  if (ctx.canDrive && input.brake) car.speed -= PHYSICS.brakeForce * dt;
 
   // Releasing the controller shorts the motor — the classic slot-car brake.
   const brakeAmount = 1 - smoothstep(throttle / PHYSICS.motorBrakeBand);

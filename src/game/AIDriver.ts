@@ -15,8 +15,6 @@ export interface AIProfile {
   topSpeed: number;
   /** Seconds of lookahead lost to reaction: braking starts this late. */
   reaction: number;
-  /** Uses the brake pedal (not just lifting off) for the big stops. */
-  brakes: boolean;
   /** Chance per second of a mistake (a hesitation or an overcooked corner). */
   mistakeRate: number;
   /** Willingness to try a pass, and to block a car attacking from behind. */
@@ -34,15 +32,15 @@ export interface AIProfile {
 
 export const AI_PROFILES: Record<Difficulty, AIProfile> = {
   easy: {
-    gripUse: 0.78, topSpeed: 0.82, reaction: 0.34, brakes: false,
+    gripUse: 0.78, topSpeed: 0.82, reaction: 0.34,
     mistakeRate: 0.05, aggression: 0.15, launch: [0.35, 0.85], talentSpread: 0.08, formSwing: 0.06,
   },
   medium: {
-    gripUse: 0.98, topSpeed: 0.93, reaction: 0.2, brakes: true,
+    gripUse: 0.98, topSpeed: 0.93, reaction: 0.2,
     mistakeRate: 0.018, aggression: 0.5, launch: [0.2, 0.5], talentSpread: 0.07, formSwing: 0.05,
   },
   hard: {
-    gripUse: 1.32, topSpeed: 1, reaction: 0.08, brakes: true,
+    gripUse: 1.32, topSpeed: 1, reaction: 0.08,
     mistakeRate: 0.003, aggression: 0.9, launch: [0.12, 0.26], talentSpread: 0.06, formSwing: 0.035,
   },
 };
@@ -215,7 +213,6 @@ export class AIDriver {
     // ---- Pedals ----
     if (car.speed > target + 0.6) {
       input.throttle = 0;
-      input.brake = p.brakes && car.speed > target + 3;
     } else {
       // Controller voltage sets a free-running speed: hold the target and
       // add a little to accelerate toward it.
@@ -226,7 +223,6 @@ export class AIDriver {
     const ratio = gripDemand(track, car) / gripAvailable(car);
     if (ratio > Math.max(1.15, p.gripUse * 1.25)) {
       input.throttle = 0;
-      input.brake = p.brakes;
     }
 
     input.laneChangeHeld = this.holdLaneChange(car, track);
@@ -293,7 +289,7 @@ export class AIDriver {
   /**
    * The fastest speed from which every corner ahead can still be made:
    * for each point within braking range, the corner speed there plus what
-   * lifting (and braking) can scrub off over the distance to it, minus the
+   * lifting can scrub off over the distance to it, minus the
    * reaction distance this driver loses before acting.
    */
   plannedSpeed(car: CarState, track: TrackModel): number {
@@ -302,7 +298,7 @@ export class AIDriver {
     let target = PHYSICS.maxSpeed * setupFactors(car.setup).topSpeed * p.topSpeed
       * this.straightPace * (1 - (1 - this.form) * 0.5);
     if (car.inPit) return Math.min(target, PHYSICS.pitSpeed);
-    const decel = (liftDecel(car.speed) + (p.brakes ? PHYSICS.brakeForce * 0.85 : 0)) * 0.85;
+    const decel = liftDecel(car.speed) * 0.85;
     const reactDist = car.speed * p.reaction * this.reactionScale;
     const range = Math.min(PLAN_MAX, reactDist + (car.speed * car.speed) / (2 * decel) + 12);
     // A lane change under way, or wanted at a marker in range, loads the

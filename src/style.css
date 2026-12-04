@@ -556,7 +556,6 @@ html.mobile-ui .lap-big.final, html.mobile-ui .lap-big.finished { font-size: 22p
 .lane-button small { display: block; font-size: 9px; letter-spacing: .1em; color: #b08a4c; }
 .lane-button.active { background: var(--amber); color: #1a1205; transform: scale(.96); }
 .lane-button.active small { color: #3a2a0c; }
-.lane-button.braking { border-color: rgba(255,59,92,.7); box-shadow: 0 0 18px rgba(255,59,92,.35); }
 
 /* Always-visible control reminder next to the on-screen pedals. */
 .controls-card {

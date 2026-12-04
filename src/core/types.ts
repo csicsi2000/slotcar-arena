@@ -94,7 +94,6 @@ export interface Projection {
 export interface CarInput {
   /** Analog throttle from 0 (coasting) to 1 (full power). */
   throttle: number;
-  brake: boolean;
   /** Hold to switch lanes at the next lane-change point (Carrera style).
    * Works for the pit ("box") lane too — it is just another lane. */
   laneChangeHeld: boolean;
@@ -111,7 +110,7 @@ export interface CarInput {
 
 export function emptyInput(): CarInput {
   return {
-    throttle: 0, brake: false, laneChangeHeld: false, pitToggle: false, horn: false, pitQte: 0,
+    throttle: 0, laneChangeHeld: false, pitToggle: false, horn: false, pitQte: 0,
   };
 }
 
@@ -341,7 +340,7 @@ export type RaceMode = 'classic' | 'joker';
 
 export const RACE_MODE_OPTIONS: { id: RaceMode; label: string; hint: string }[] = [
   { id: 'classic', label: 'Classic', hint: 'Fuel burns and tyres wear: stop when you need to.' },
-  { id: 'joker', label: 'Joker lap', hint: 'No fuel or tyre wear, but everyone must make one pit stop. Skip it and you are sent in on the last lap.' },
+  { id: 'joker', label: 'Joker lap', hint: 'No fuel or tyre wear, but everyone has 1 pit to go: make one stop. Skip it and you are sent in on the last lap.' },
 ];
 
 /** Race distance: a number of laps, or a timed race in minutes. */

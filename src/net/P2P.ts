@@ -40,7 +40,7 @@ export type NetMessage =
   | { type: 'rematch'; want: boolean }
   | { type: 'map'; map: MapDefinition }
   | {
-    type: 'input'; seq: number; throttle: number; brake: boolean; laneChangeHeld: boolean;
+    type: 'input'; seq: number; throttle: number; laneChangeHeld: boolean;
     horn?: boolean;
     /** Latest pit-crew quick-time grade: [sequence number, grade]. */
     qte?: [number, number];

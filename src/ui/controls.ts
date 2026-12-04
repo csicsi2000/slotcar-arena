@@ -13,7 +13,6 @@ export interface ControlBinding {
 
 export const CONTROLS: ControlBinding[] = [
   { action: 'Throttle (analog)', keyboard: 'Throttle lever, hold left mouse, W / ↑', controller: 'Right trigger (RT / R2)', card: 'Lever / W / RT' },
-  { action: 'Brake (optional)', keyboard: 'S / ↓', controller: 'Left trigger (LT / L2)', card: 'S / LT' },
   { action: 'Lane change / enter box (hold)', keyboard: 'Space, F, right mouse or the LANE CHANGE button — at the pit-entry line it takes you into the box', controller: 'A / Cross or RB / R1', card: 'Space / F / RMB / A' },
   { action: 'Horn (hold)', keyboard: 'E or the HORN button', controller: 'X / Square', card: 'E / X' },
   { action: 'Ready up (race weekend)', keyboard: 'R or the READY button', controller: '—' },

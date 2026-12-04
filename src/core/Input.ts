@@ -19,7 +19,6 @@ export interface InputHooks {
 
 interface PadState {
   throttle: number;
-  brake: boolean;
   lane: boolean;
   horn: boolean;
 }
@@ -87,7 +86,7 @@ export class InputController {
     const taken = new Set(Object.values(s.keys2).flat());
     const own = (list: string[]) => list.filter((k) => !taken.has(k));
     return {
-      throttle: own(s.keys.throttle), brake: own(s.keys.brake),
+      throttle: own(s.keys.throttle),
       lane: own(s.keys.lane), horn: own(s.keys.horn),
     };
   }
@@ -103,7 +102,6 @@ export class InputController {
     input.throttle = Math.max(
       mouse && this.pointerDown ? 1 : 0, down(k.throttle) ? 1 : 0, screen.throttle, pad?.throttle ?? 0,
     );
-    input.brake = down(k.brake) || !!pad?.brake;
     input.laneChangeHeld = (mouse && this.rightDown) || screen.lane || down(k.lane) || !!pad?.lane;
     input.horn = screen.horn || down(k.horn) || !!pad?.horn;
     return input;
@@ -144,7 +142,6 @@ export class InputController {
       const pressed = (i: number) => !!pad.buttons[i]?.pressed;
       this.pads[player] = {
         throttle: clamp(Math.max(value(PAD.RT), -pad.axes[1] > 0.15 ? -pad.axes[1] : 0), 0, 1),
-        brake: value(PAD.LT) > 0.15,
         lane: pressed(PAD.A) || pressed(PAD.RB),
         horn: pressed(PAD.X),
       };

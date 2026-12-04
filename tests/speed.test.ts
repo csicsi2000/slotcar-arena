@@ -4,10 +4,10 @@ import { createCar, PHYSICS, stepCar } from '../src/physics/CarPhysics';
 import { makeCtx, makeTrack } from './helpers';
 
 describe('speed tuning', () => {
-  it('uses the faster acceleration, braking and cornering tuning', () => {
+  it('uses the faster acceleration, lift-off braking and cornering tuning', () => {
     expect(PHYSICS.acceleration).toBeGreaterThan(30);
-    expect(PHYSICS.brakeForce).toBeGreaterThan(45);
-    expect(PHYSICS.motorBrake).toBeGreaterThan(20);
+    expect(PHYSICS).not.toHaveProperty('brakeForce');
+    expect(PHYSICS.motorBrake).toBeGreaterThan(30);
     expect(PHYSICS.grip).toBeGreaterThan(5);
   });
 
