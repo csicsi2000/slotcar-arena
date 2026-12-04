@@ -11,6 +11,9 @@ interface CarObject {
   wheels: THREE.Mesh[];
   brakeGlows: THREE.Mesh[];
   sparks: THREE.Mesh[];
+  /** Night headlights: two glowing bulbs, a road pool and a local-only spot. */
+  headlights: THREE.Object3D;
+  spot: THREE.SpotLight;
   label: THREE.Sprite;
   labelKey: string;
   /** colour|style the body was built for — rebuilt when the driver changes it. */
@@ -95,6 +98,57 @@ function nameTexture(name: string, accentHex: number, local: boolean): THREE.Can
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
+}
+
+/** Soft round glow used for the headlight bulbs at night. */
+function headGlowTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, 'rgba(255,250,225,1)');
+  grad.addColorStop(0.35, 'rgba(255,240,190,0.75)');
+  grad.addColorStop(1, 'rgba(255,220,140,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(canvas);
+}
+
+/**
+ * The pair of light pools a car throws down the road ahead: two elongated
+ * warm gradients fading out with distance, drawn left (at the lamps) to
+ * right (far ahead) so the texture maps straight onto a flat plane.
+ */
+function headlightPoolTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, 256, 128);
+  const pool = (x: number, y: number) => {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(2.7, 1);
+    const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, 40);
+    grad.addColorStop(0, 'rgba(255,246,210,0.85)');
+    grad.addColorStop(0.42, 'rgba(255,228,150,0.35)');
+    grad.addColorStop(1, 'rgba(255,214,120,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, 40, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+  pool(62, 40);
+  pool(62, 88);
+  const wash = ctx.createLinearGradient(0, 0, 256, 0);
+  wash.addColorStop(0, 'rgba(255,236,180,0.18)');
+  wash.addColorStop(0.55, 'rgba(255,228,160,0.06)');
+  wash.addColorStop(1, 'rgba(255,220,150,0)');
+  ctx.fillStyle = wash;
+  ctx.fillRect(0, 26, 256, 76);
+  return new THREE.CanvasTexture(canvas);
 }
 
 export function extrudeProfile(pts: [number, number][], width: number, bevel = 0.05): THREE.ExtrudeGeometry {
@@ -314,11 +368,24 @@ function makeGhost(group: THREE.Group): void {
 export class CarRenderer {
   readonly group = new THREE.Group();
   private cars = new Map<number, CarObject>();
+  /** Night maps switch on every car's lamps and road-light pools. */
+  private night = false;
+
+  /** Toggle the night lighting rig (headlight bulbs, road pools, spot light). */
+  setNight(night: boolean): void {
+    if (this.night === night) return;
+    this.night = night;
+    for (const obj of this.cars.values()) {
+      obj.headlights.visible = night;
+      obj.spot.visible = night;
+    }
+  }
 
   /** A stand-alone model of a car for the menu's garage preview: the same
    * body the race draws, without the race-only bits (ring, tag, sparks). */
   buildModel(colorIndex: number, style: number): { group: THREE.Group; dispose(): void } {
     const obj = this.build(colorIndex, style);
+    obj.headlights.visible = false;
     for (const node of [obj.ring, obj.alert, obj.label, ...obj.sparks, ...obj.brakeGlows]) node.visible = false;
     return { group: obj.group, dispose: () => obj.disposables.forEach((d) => d.dispose()) };
   }
@@ -684,6 +751,43 @@ export class CarRenderer {
       brakeGlows.push(glow);
     }
 
+    // Night lamps: a soft glow at each headlight, a warm pool thrown down the
+    // road, and a single spot light that actually lifts the tarmac ahead of
+    // the local driver's car. Everything is a child of the car, so it banks,
+    // pitches and turns with the body.
+    const headlights = new THREE.Group();
+    const glowTex = headGlowTexture();
+    const glowMat = new THREE.SpriteMaterial({
+      map: glowTex, color: 0xfff4d0, transparent: true, opacity: 0.92,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+    for (const z of [0.44, -0.44]) {
+      const bulb = new THREE.Sprite(glowMat);
+      bulb.position.set(1.46, 0.44, z);
+      bulb.scale.set(0.42, 0.42, 1);
+      headlights.add(bulb);
+    }
+    const poolGeo = new THREE.PlaneGeometry(7.0, 2.4);
+    poolGeo.rotateX(-Math.PI / 2);
+    const poolTex = headlightPoolTexture();
+    const poolMat = new THREE.MeshBasicMaterial({
+      map: poolTex, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending,
+      depthWrite: false, side: THREE.DoubleSide,
+    });
+    const pool = new THREE.Mesh(poolGeo, poolMat);
+    pool.position.set(4.0, 0.02, 0);
+    pool.renderOrder = 3;
+    headlights.add(pool);
+    const spotTarget = new THREE.Object3D();
+    spotTarget.position.set(8, -0.4, 0);
+    const spot = new THREE.SpotLight(0xfff0c8, 80, 18, 0.55, 0.75, 2);
+    spot.position.set(1.42, 0.5, 0);
+    spot.target = spotTarget;
+    headlights.add(spotTarget, spot);
+    headlights.visible = this.night;
+    group.add(headlights);
+    disposables.push(glowTex, glowMat, poolTex, poolGeo, poolMat);
+
     // Cornering / slot contact sparks under the car when sliding hard
     const sparkGeo = new THREE.SphereGeometry(0.11, 6, 6);
     const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffd24c });
@@ -727,7 +831,7 @@ export class CarRenderer {
     const cockpitHide: THREE.Object3D[] = [];
     group.traverse((node) => { if (node.userData.cockpitHide) cockpitHide.push(node); });
     return {
-      group, ring, alert, wheels, brakeGlows, sparks, label, labelKey: '',
+      group, ring, alert, wheels, brakeGlows, sparks, headlights, spot, label, labelKey: '',
       buildKey: `${colorIndex}|${style}`, disposables, cockpitHide,
     };
   }
@@ -879,6 +983,12 @@ export class CarRenderer {
       obj.group.rotation.x = !visual.deslotted && sample ? slipHeading * 0.22 - track.bankAt(visual.s) : roll;
 
       const isLocal = locals.has(visual.id);
+      // Lamps only burn at night, never on a time-trial ghost. The real spot
+      // light is kept to the local driver so eight rigs never overwhelm the
+      // light budget; everyone else still gets the cheap glowing pool.
+      const headOn = this.night && !visual.ghost;
+      obj.headlights.visible = headOn;
+      obj.spot.visible = headOn && isLocal;
       obj.ring.visible = isLocal && !visual.ghost;
 
       const key = `${visual.name}|${isLocal}`;

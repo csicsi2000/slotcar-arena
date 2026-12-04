@@ -38,7 +38,12 @@ export class GameRenderer {
   private lastCut = -1;
 
   constructor(canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    // A logarithmic depth buffer keeps millimetre-thin road layers (rails,
+    // painted lines, decals) from z-fighting when the overview and broadcast
+    // cameras look across the circuit from hundreds of metres away.
+    this.renderer = new THREE.WebGLRenderer({
+      canvas, antialias: true, powerPreference: 'high-performance', logarithmicDepthBuffer: true,
+    });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
@@ -77,6 +82,7 @@ export class GameRenderer {
     }
     this.trackRenderer = new TrackRenderer(track, track.map.theme);
     this.scene.add(this.trackRenderer.group);
+    this.carRenderer.setNight(track.map.theme === 'night');
     this.environment.rebuild(track, track.map.theme, this.trackRenderer.props);
     // The props are placed now: hand their solid cores to the physics so
     // deslotted cars hit trees and stands instead of passing through.
