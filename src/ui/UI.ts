@@ -307,6 +307,11 @@ export class UI {
     this.emit = emit;
     this.toastHost = document.createElement('div');
     this.toastHost.className = 'toasts';
+    // Race messages ("Fuel critical", "BOX, BOX!") should reach a screen
+    // reader without stealing focus from the game.
+    this.toastHost.setAttribute('role', 'status');
+    this.toastHost.setAttribute('aria-live', 'polite');
+    this.toastHost.setAttribute('aria-atomic', 'false');
     this.modalHost = document.createElement('div');
     this.hud = document.createElement('div');
     this.hud.className = 'hud';
@@ -387,7 +392,7 @@ export class UI {
           </div>
         </div>
       </div>
-      <div class="countdown" id="hud-countdown" style="display:none"></div>
+      <div class="countdown" id="hud-countdown" style="display:none" role="status" aria-live="assertive"></div>
       <div class="start-lights" id="hud-start-lights" style="display:none" aria-hidden="true">
         <div class="light-pod"><span class="lens"></span></div>
         <div class="light-pod"><span class="lens"></span></div>
@@ -395,13 +400,13 @@ export class UI {
         <div class="light-pod"><span class="lens"></span></div>
         <div class="light-pod"><span class="lens"></span></div>
       </div>
-      <div class="reaction-board" id="hud-reactions" style="display:none"></div>
+      <div class="reaction-board" id="hud-reactions" style="display:none" aria-live="polite"></div>
       <div class="ready-bar" id="hud-ready" style="display:none">
         <span class="ready-count" id="hud-ready-count">0/1 READY</span>
         <button class="btn primary" id="hud-ready-btn" data-hud="ready">READY</button>
         <span class="ready-auto" id="hud-ready-auto"></span>
       </div>
-      <div class="safety-banner" id="hud-safety-banner" style="display:none">Safety Car — no overtaking</div>
+      <div class="safety-banner" id="hud-safety-banner" style="display:none" role="status" aria-live="assertive">Safety Car — no overtaking</div>
       <div class="consumables" id="hud-consumables">
         <div class="consumable" id="hud-fuel-card">
           <div class="consumable-icon" aria-hidden="true">
@@ -434,11 +439,11 @@ export class UI {
           </div>
         </div>
       </div>
-      <div class="pit-alert" id="hud-pit-alert" style="display:none">
+      <div class="pit-alert" id="hud-pit-alert" style="display:none" role="status" aria-live="assertive">
         <span class="pit-alert-flag" aria-hidden="true">⚑</span>
         <span class="pit-alert-text"><strong>BOX, BOX!</strong><span id="hud-pit-alert-detail">Pit this lap</span></span>
       </div>
-      <div class="pit-alert jump-alert" id="hud-jump-alert" style="display:none">
+      <div class="pit-alert jump-alert" id="hud-jump-alert" style="display:none" role="alert" aria-live="assertive">
         <span class="pit-alert-flag" aria-hidden="true">🚥</span>
         <span class="pit-alert-text"><strong>JUMP START!</strong><span>You moved before lights out — you've been sent to the back of the grid. Hold on until the lights go out.</span></span>
       </div>

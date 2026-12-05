@@ -64,10 +64,11 @@ export function recordRound(
   if (isFinished(state)) return state;
   const next: ChampionshipState = JSON.parse(JSON.stringify(state));
   const roundIndex = next.round;
-  // Fastest lap among the top ten.
+  // Fastest lap among the top ten *finishers*: a retirement's best lap is
+  // not eligible for the bonus.
   let fastest: ResultRow | null = null;
   for (const row of results.slice(0, POINTS.length)) {
-    if (row.bestLap > 0 && (!fastest || row.bestLap < fastest.bestLap)) fastest = row;
+    if (row.finished && row.bestLap > 0 && (!fastest || row.bestLap < fastest.bestLap)) fastest = row;
   }
   for (const row of results) {
     const robot = robots.has(row.carId);
@@ -83,8 +84,10 @@ export function recordRound(
     driver.name = row.name;
     driver.colorIndex = row.colorIndex;
     driver.results[roundIndex] = row.position;
-    // Only classified finishers score; a car that never took the flag
-    // still scores if it was classified in the points (lapped finishers).
+    // Only classified finishers score. A retirement keeps its classification
+    // position for history but takes no points, and cannot take the
+    // fastest-lap bonus either.
+    if (!row.finished) continue;
     driver.points += POINTS[row.position - 1] ?? 0;
     if (fastest && fastest.carId === row.carId) driver.points += FASTEST_LAP_POINT;
     if (row.position === 1) driver.wins++;

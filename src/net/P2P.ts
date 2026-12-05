@@ -2,6 +2,7 @@ import type { CarSetup, MapDefinition, RaceSnapshot } from '../core/types';
 import { uid } from '../core/types';
 import type { Handshake } from './signalling';
 import { generateRoomCode, normaliseRoomCode } from './signalling';
+import { validateNetMessage } from './validate';
 import type { DataConnection, Peer as PeerJsPeer, PeerError } from 'peerjs';
 
 export type P2PRole = 'host' | 'guest';
@@ -66,6 +67,10 @@ interface Peer {
   conn?: DataConnection;
   /** Correlates an answer code with the exact invite it replies to. */
   inviteId?: string;
+  /** When this peer last sent anything (for the ping-timeout watchdog). */
+  lastSeen?: number;
+  /** "This player left" has already been reported for this peer. */
+  lost?: boolean;
 }
 
 const PREFIX = 'SCA1:';
@@ -235,9 +240,56 @@ export class P2P implements Handshake {
   roomCode: string | null = null;
   /** Guest: the room last joined, for reconnecting after a drop. */
   joinedRoom: string | null = null;
+  /** A hostRoom/joinRoom call already in flight: a double-click reuses it
+   * instead of leaking a second room or a second guest peer. */
+  private hostInFlight: Promise<string> | null = null;
+  private joinInFlight: Promise<void> | null = null;
+  /** Peers are declared lost after this long without a single message. */
+  private static readonly SILENCE_MS = 25_000;
+  private watchdog: ReturnType<typeof setInterval> | null = null;
 
   constructor(handlers: P2PHandlers) {
     this.handlers = handlers;
+    // A crashed tab can hold a data channel open long enough for the browser
+    // to give up on it. A cheap application-level watchdog closes that gap.
+    this.watchdog = setInterval(() => this.checkSilentPeers(), 5000);
+  }
+
+  /** Note that a peer is alive (any inbound frame, including its pings). */
+  private touch(peer: Peer): void {
+    peer.lastSeen = Date.now();
+    peer.lost = false;
+  }
+
+  /**
+   * Report a peer as gone exactly once, whichever transport event gets there
+   * first (ICE failure, channel close, error, watchdog). Manual and room
+   * connections therefore produce one "player left", not two.
+   */
+  private reportDisconnect(peer: Peer): void {
+    if (this.closed || peer.lost) return;
+    peer.lost = true;
+    if (peer.id) {
+      this.peers.delete(peer.id);
+      this.handlers.onDisconnected(peer.id);
+    } else if (peer === this.guestPeer) {
+      this.handlers.onHostLost?.();
+    }
+  }
+
+  private checkSilentPeers(): void {
+    if (this.closed) return;
+    const now = Date.now();
+    for (const peer of [...this.peers.values()]) {
+      if (!P2P.isOpen(peer)) continue;
+      const seen = peer.lastSeen ?? now;
+      if (now - seen > P2P.SILENCE_MS) {
+        peer.conn?.close();
+        peer.channel?.close();
+        peer.pc?.close();
+        this.reportDisconnect(peer);
+      }
+    }
   }
 
   setIceServers(servers: RTCIceServer[]): void {
@@ -256,7 +308,7 @@ export class P2P implements Handshake {
       // Closing a connection ourselves also fires this event; don't report a
       // "player left" for a deliberate leave or a fresh handshake.
       if (this.closed || pc.connectionState !== 'failed') return;
-      if (peer.id) this.handlers.onDisconnected(peer.id);
+      this.reportDisconnect(peer);
     };
     return peer;
   }
@@ -264,17 +316,18 @@ export class P2P implements Handshake {
   private attachChannel(peer: Peer, channel: RTCDataChannel): void {
     peer.channel = channel;
     channel.onopen = () => {
+      this.touch(peer);
       this.handlers.onConnected(peer.id || -1);
     };
     channel.onclose = () => {
-      if (this.closed) return;
-      if (peer.id) this.handlers.onDisconnected(peer.id);
-      else if (peer === this.guestPeer) this.handlers.onHostLost?.();
+      this.reportDisconnect(peer);
     };
     channel.onmessage = (event) => {
       if (typeof event.data !== 'string') return;
+      this.touch(peer);
       try {
-        this.handlers.onMessage(peer.id || 0, JSON.parse(event.data) as NetMessage);
+        const msg = validateNetMessage(JSON.parse(event.data));
+        if (msg) this.handlers.onMessage(peer.id || 0, msg);
       } catch (err) {
         console.warn('Malformed network message', err);
       }
@@ -293,6 +346,17 @@ export class P2P implements Handshake {
    * connects to it, for as long as the session lasts. Resolves with the code.
    */
   async hostRoom(): Promise<string> {
+    if (this.hostInFlight) return this.hostInFlight;
+    const task = this.openRoom();
+    this.hostInFlight = task;
+    try {
+      return await task;
+    } finally {
+      if (this.hostInFlight === task) this.hostInFlight = null;
+    }
+  }
+
+  private async openRoom(): Promise<string> {
     if (this.role !== 'host') throw new Error('Only the host can open a room');
     if (this.roomCode && this.roomPeer && !this.roomPeer.destroyed) return this.roomCode;
     for (let attempt = 0; attempt < 4; attempt++) {
@@ -346,6 +410,19 @@ export class P2P implements Handshake {
    * data channel to the host is open.
    */
   async joinRoom(text: string): Promise<void> {
+    // A double-click on Join must reuse the attempt in flight, not race two
+    // handshakes and leave one of them dangling.
+    if (this.joinInFlight) return this.joinInFlight;
+    const task = this.joinRoomNow(text);
+    this.joinInFlight = task;
+    try {
+      await task;
+    } finally {
+      if (this.joinInFlight === task) this.joinInFlight = null;
+    }
+  }
+
+  private async joinRoomNow(text: string): Promise<void> {
     if (this.role !== 'guest') throw new Error('Switch to Join mode first');
     const code = normaliseRoomCode(text);
     if (!code) throw new Error('That is not a room code — it has 6 letters and digits');
@@ -355,27 +432,39 @@ export class P2P implements Handshake {
     const room = await createPeerJs(undefined, this.roomIceServers());
     this.roomPeer = room;
     await new Promise<void>((resolve, reject) => {
-      const fail = (err: PeerError<string> | Error) => {
-        room.destroy();
-        reject(new Error(peerErrorText(err)));
-      };
-      room.once('error', fail);
-      room.once('open', () => {
-        const conn = room.connect(roomPeerId(code), { reliable: true, serialization: 'raw' });
-        const peer: Peer = { id: 0, conn };
-        this.guestPeer = peer;
-        this.wireRoomConnection(peer, conn);
-        const timer = window.setTimeout(() => {
-          if (!conn.open) fail(new Error('The host did not answer — check the code, or try a manual link'));
-        }, 20000);
-        conn.once('open', () => {
-          window.clearTimeout(timer);
-          room.off('error', fail);
+      // The open event and the 20 s timeout race each other. Whichever wins
+      // must settle the promise once and cancel the loser, or a late timeout
+      // destroys a connection that has already opened.
+      let settled = false;
+      let timer: number | undefined;
+      let fail: (err: PeerError<string> | Error) => void;
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        room.off('error', fail);
+        if (err) {
+          room.destroy();
+          reject(new Error(peerErrorText(err)));
+        } else {
           // Connected: the room service is no longer needed by a guest.
           room.disconnect();
           this.handlers.onConnected(-1);
           resolve();
-        });
+        }
+      };
+      fail = (err: PeerError<string> | Error) => finish(err as Error);
+      room.once('error', fail);
+      room.once('open', () => {
+        if (settled) return;
+        const conn = room.connect(roomPeerId(code), { reliable: true, serialization: 'raw' });
+        const peer: Peer = { id: 0, conn };
+        this.guestPeer = peer;
+        this.wireRoomConnection(peer, conn);
+        timer = window.setTimeout(() => {
+          if (!conn.open) finish(new Error('The host did not answer — check the code, or try a manual link'));
+        }, 20000);
+        conn.once('open', () => finish());
       });
     });
   }
@@ -383,23 +472,25 @@ export class P2P implements Handshake {
   private wireRoomConnection(peer: Peer, conn: DataConnection): void {
     conn.on('data', (data) => {
       if (typeof data !== 'string') return;
+      this.touch(peer);
       try {
-        this.handlers.onMessage(peer.id || 0, JSON.parse(data) as NetMessage);
+        const msg = validateNetMessage(JSON.parse(data));
+        if (msg) this.handlers.onMessage(peer.id || 0, msg);
       } catch (err) {
         console.warn('Malformed network message', err);
       }
     });
     conn.on('close', () => {
-      if (this.closed) return;
-      if (peer.id) {
-        this.peers.delete(peer.id);
-        this.handlers.onDisconnected(peer.id);
-      } else if (peer === this.guestPeer) {
-        this.handlers.onLog('Lost the connection to the host');
-        this.handlers.onHostLost?.();
-      }
+      if (!peer.id) this.handlers.onLog('Lost the connection to the host');
+      this.reportDisconnect(peer);
     });
-    conn.on('error', (err) => console.warn('Room connection error', err));
+    // A WebRTC error is as final as a close: route it through the same
+    // single-report path so a failure cannot be swallowed.
+    conn.on('error', (err) => {
+      console.warn('Room connection error', err);
+      this.handlers.onLog(`Connection error: ${(err as Error)?.message ?? 'unknown'}`);
+      this.reportDisconnect(peer);
+    });
     // A crashed tab or a dropped network never says goodbye, and the browser
     // only declares the link 'failed' after a long timeout. Give a
     // 'disconnected' link a few seconds to recover, then let the driver go.
@@ -408,7 +499,10 @@ export class P2P implements Handshake {
       window.clearTimeout(lost);
       if (state === 'disconnected') {
         lost = window.setTimeout(() => {
-          if (conn.peerConnection?.iceConnectionState === 'disconnected') conn.close();
+          if (conn.peerConnection?.iceConnectionState === 'disconnected') {
+            conn.close();
+            this.reportDisconnect(peer);
+          }
         }, 8000);
       }
     });
@@ -523,6 +617,10 @@ export class P2P implements Handshake {
 
   close(): void {
     this.closed = true;
+    if (this.watchdog !== null) {
+      clearInterval(this.watchdog);
+      this.watchdog = null;
+    }
     for (const peer of [...this.peers.values(), ...this.pending, ...(this.guestPeer ? [this.guestPeer] : [])]) {
       peer.conn?.close();
       peer.channel?.close();

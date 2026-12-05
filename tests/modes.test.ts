@@ -32,6 +32,18 @@ describe('championship', () => {
     expect(final[0].results).toEqual([2, 1]);
   });
 
+  it('does not award points or the fastest-lap bonus to a retirement', () => {
+    let c = createChampionship('Cup', ['a']);
+    const dnf = { ...row(1, 'DNF', 1, 10), finished: false };
+    c = recordRound(c, [dnf, row(0, 'Ana', 2, 22)], new Set());
+    const table = standings(c);
+    expect(table[0].name).toBe('Ana');
+    // P2's 18 points plus the fastest-lap bonus, which the retirement's
+    // quicker lap no longer takes.
+    expect(table[0].points).toBe(19);
+    expect(table.find((d) => d.name === 'DNF')!.points).toBe(0);
+  });
+
   it('breaks ties on wins and survives a storage round trip', () => {
     let c = createChampionship('Cup', ['a', 'b']);
     c = recordRound(c, [row(0, 'Ana', 1), row(1, 'Bo', 2)], new Set());
@@ -105,5 +117,18 @@ describe('instant replay', () => {
     const view = player.sample(track);
     expect(view.cars.length).toBe(2);
     expect(view.cars[0].s).toBeCloseTo((20 * 30) % track.length, 0);
+  });
+
+  it('starts over when the session clock jumps backwards', () => {
+    const rec = new ReplayRecorder();
+    rec.record(100, [car(1, 10, false)]);
+    rec.record(101, [car(1, 20, false)]);
+    expect(rec.length).toBe(2);
+    // A new session restarts at t = 0: the old frames must be dropped even
+    // though 0 is also less than the record cadence.
+    rec.record(0, [car(2, 0, false)]);
+    const frames = rec.take();
+    expect(frames).toHaveLength(1);
+    expect(frames[0].cars[0].id).toBe(2);
   });
 });

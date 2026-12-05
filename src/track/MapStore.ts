@@ -31,6 +31,13 @@ export class MapStore {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(this.maps));
     } catch (err) {
       console.warn('Could not save maps to localStorage', err);
+      // Tell the player instead of silently losing the track they just
+      // "saved"; the editor/menu offers JSON export as the way out.
+      const quota = err instanceof DOMException
+        && (err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED');
+      throw new Error(quota
+        ? 'Browser storage is full, so the track was not saved. Export it as a JSON file instead.'
+        : 'The browser blocked local storage, so the track was not saved. Export it as a JSON file instead.');
     }
   }
 

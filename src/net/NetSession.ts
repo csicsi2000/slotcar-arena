@@ -117,15 +117,18 @@ export class NetSession {
     this._role = role;
     this.roster.clear();
     this.reconnecting = false;
+    // Tag this transport so a late packet or callback from a closed room can
+    // never overwrite the state of the session that replaced it.
+    const generation = ++this._generation;
+    const current = () => generation === this._generation;
     this._p2p = new P2P({
-      onMessage: (peer, msg) => this.onMessage(peer, msg),
-      onConnected: (peer) => this.onPeerConnected(peer),
-      onDisconnected: (peer) => this.onPeerDisconnected(peer),
-      onLog: (text) => this.host.netLog(text),
-      onHostLost: () => { void this.reconnectToHost(); },
+      onMessage: (peer, msg) => { if (current()) this.onMessage(peer, msg); },
+      onConnected: (peer) => { if (current()) this.onPeerConnected(peer); },
+      onDisconnected: (peer) => { if (current()) this.onPeerDisconnected(peer); },
+      onLog: (text) => { if (current()) this.host.netLog(text); },
+      onHostLost: () => { if (current()) void this.reconnectToHost(); },
     });
     this._p2p.role = role;
-    this._generation++;
   }
 
   /** Leave the session and go back to solo. */
@@ -320,7 +323,10 @@ export class NetSession {
           host.toast(`${name} is watching`, 'good');
           return;
         }
-        const reclaimed = roster.reclaimCar(msg.token, peerId, (id) => host.hasCar(id));
+        const reclaimed = roster.reclaimCar(
+          msg.token, peerId, (id) => host.hasCar(id), Date.now(),
+          (id) => !!this._p2p?.connectedIds().includes(id),
+        );
         const carId = reclaimed ?? roster.allocateCarId();
         // Older clients send only a name; their paint follows the car number.
         const profile = sanitizeProfile({
@@ -377,7 +383,7 @@ export class NetSession {
       case 'input': {
         const carId = roster.carOf(peerId);
         if (carId === undefined) return;
-        roster.applyInput(carId, msg);
+        roster.applyInput(carId, msg, performance.now());
         break;
       }
       case 'ready': {

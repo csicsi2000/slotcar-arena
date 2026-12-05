@@ -332,6 +332,88 @@ describe('RaceManager', () => {
     race.update(0.02, new Map());
     expect(a.position).toBeLessThan(b.position);
   });
+
+  it('orders two cars that cross the line in the same frame by when they crossed', () => {
+    disableDeslots();
+    const track = makeTrack();
+    const race = new RaceManager(track);
+    race.raceLength = { laps: 1, minutes: 0 };
+    const a = race.addCar(0, 'A', 0);
+    const b = race.addCar(1, 'B', 1);
+    race.startSession('race');
+    race.update(8, new Map());
+    // Both are on their final lap and both will cross inside one long frame.
+    // B is closer to the line, so it crossed first even though A was added
+    // first and would win an insertion-order tie.
+    for (const [car, behind] of [[a, 8], [b, 3]] as const) {
+      car.lap = 1;
+      car.lapStartTime = race.time - 10;
+      car.s = track.wrapS(track.length - behind);
+      car.prevS = car.s;
+      car.speed = 30;
+      car.lateral = track.laneOffset(car.lane);
+    }
+    const input = new Map([
+      [0, { ...emptyInput(), throttle: 1 }],
+      [1, { ...emptyInput(), throttle: 1 }],
+    ]);
+    race.update(0.5, input);
+    expect(a.finished).toBe(true);
+    expect(b.finished).toBe(true);
+    expect(b.finishTime).toBeLessThan(a.finishTime);
+    expect(race.session.results[0].carId).toBe(1);
+  });
+
+  it('flags the leader latched at the clock expiry, not a lead change on the line', () => {
+    disableDeslots();
+    const track = makeTrack();
+    const race = new RaceManager(track);
+    const a = race.addCar(0, 'A', 0);
+    const b = race.addCar(1, 'B', 1);
+    race.startSession('race');
+    race.update(8, new Map());
+    // A is the leader when the clock runs out; latch it.
+    race.session.totalLaps = 0;
+    race.session.timeLimit = 100;
+    race.session.clock = 99.99;
+    a.s = 200; a.prevS = 200;
+    b.s = 100; b.prevS = 100;
+    race.update(0.02, new Map());
+    expect(race.session.phase).toBe('running');
+
+    // B now leads and crosses the line first. It must not take the flag: the
+    // latched leader does, so a lead change on the line is handled.
+    b.s = track.wrapS(track.length - 2); b.prevS = b.s; b.speed = 30;
+    b.lateral = track.laneOffset(b.lane);
+    a.s = track.wrapS(track.length - 4); a.prevS = a.s; a.speed = 30;
+    a.lateral = track.laneOffset(a.lane);
+    race.update(0.1, new Map([[0, { ...emptyInput(), throttle: 1 }], [1, { ...emptyInput(), throttle: 1 }]]));
+    expect(b.finished).toBe(false);
+    expect(a.finished).toBe(false);
+
+    // A has rolled to within a metre of the line; now the latched leader
+    // takes the flag.
+    a.s = track.wrapS(track.length - 1); a.prevS = a.s; a.speed = 30;
+    race.update(0.05, new Map([[0, { ...emptyInput(), throttle: 1 }]]));
+    expect(a.finished).toBe(true);
+  });
+
+  it('counts a low-speed line crossing instead of timing the car out', () => {
+    disableDeslots();
+    const track = makeTrack();
+    const race = new RaceManager(track);
+    const car = race.addCar(0, 'P1', 0);
+    race.startSession('practice');
+    race.update(4, new Map());
+    // Creeping over the line at well under 1 m/s on a feathered throttle: the
+    // crossing must still count (the old speed threshold dropped it).
+    car.s = track.wrapS(track.length - 0.01);
+    car.prevS = car.s;
+    car.speed = 0.3;
+    race.update(0.1, new Map([[0, { ...emptyInput(), throttle: 0.15 }]]));
+    expect(car.speed).toBeLessThan(1);
+    expect(car.lap).toBe(1);
+  });
 });
 
 describe('joining a running session', () => {

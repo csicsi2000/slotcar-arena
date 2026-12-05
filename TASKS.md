@@ -20,6 +20,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Make deslotting look realistic, especially on bridges: a deslotted car skids along the bridge deck and only drops once it goes over the edge, tipping toward the drop; roll and pitch are simulated (free tumble in the air, a bounce on landing) so a car can end up on its side or roof until the marshal reslots it, and the old sine wobble is gone. Guests see the same tumble.
 
 - [x] Let drivers push a stalled car (driver disconnected or stuck) out of the way: after 1.5 s off the throttle a pushed car freewheels, the AI shoves it along and pulls out past it at the next lane change, and none of that counts as an incident.
+- [x] Balance the car-setup options: a strong magnet is close to a dominant choice. `setupFactors` (`types.ts:145-149`) gives magnet 0→1 **+32.6% grip** but only **−5.8% top speed** and **+22% tyre wear**, and corner speed scales with √grip, so the grip gain outweighs the drag on most circuits — especially sprints where wear never bites. Gearing is similarly lopsided (accel swings ~31% for only ~10.5% top speed). Retune the trade-offs (e.g. diminishing grip returns, a larger top-speed/accel penalty, or wear that matters over a short race) and add a balance test across the built-in tracks and race lengths proving no setup is strictly best. Re-check the AI, which plans corners from `setupFactors` too (`AIDriver.ts:223`, `:302`).
 
 ## Lane switching
 
@@ -38,6 +39,8 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Make the safety car an optional feature — automatic reslotting is already enough of a penalty for a deslotting player.
 - [x] Enter the box with the lane-change control at the pit entry line — remove the extra pit button/key.
 - [x] Let players enter the box whenever they want: any road lane works and traffic never locks the door.
+- [ ] Make the pit-crew QTE host-authoritative: a guest currently sends the grade it rolled and `CarPhysics.ts:436` trusts it, so a modified client can multiply `pitTimer` every frame for an instant stop. Grade on the host from a synchronized pointer + tick, accept one grade per pit job with a cooldown, and reject grades outside the box window.
+- [ ] Make the safety car a real train instead of a global speed cap: enforce queueing behind it, wave-by/lapped-car rules, delta timing and a tyre-temperature reset.
 
 ## Tracks
 
@@ -104,6 +107,22 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Replace full-SDP invite links with short room codes so guests join with one link or tap and no reply copy-paste. Done with the free public PeerJS server (`0.peerjs.com`) plus its TURN relay; manual links remain as a fallback. The Cloudflare `RoomSignaller` in `src/net/signalling.ts` is still unused, if we ever want our own service.
 - [x] Party mode: the host runs the room on a big screen without a car. Players join by scanning a QR code or opening the link on their phones. The host starts the race and the screen shows a TV broadcast: an auto-director camera (trackside, chase, onboard, helicopter, overview), highlight replays, a timing tower with live gaps, a lower third, pop-ups for broadcast moments, a live track map and a podium classification.
 - [x] Fix guests' own car clipping into the car ahead: the locally predicted car now keeps one car length behind (and is nudged ahead of) the other cars exactly as they are drawn, matching the host's contact rule.
+- [x] Validate every inbound network message at the transport boundary (`P2P.ts:274`, `NetSession.ts:304`): `Roster.applyInput` currently trusts `msg.throttle`, and `clamp(NaN)` stays NaN, so a malformed or modified client can poison the host simulation. Coerce booleans, require finite numbers, and clamp ranges.
+- [x] Add a stale-input timeout: a backgrounded guest that was holding throttle keeps its car at full throttle forever (`Game.ts:631`, `Roster.ts:167`). Stamp `lastInputAt` and decay throttle to zero after ~500 ms of silence.
+- [x] Expire parked cars: a dropped driver's car is parked for 120 s (`Roster.ts:169`) but nothing prunes it or hands it to an AI, so it becomes a stationary obstacle on the racing line (`NetSession.ts:296`, `Game.ts:1162`). On grace expiry, hand the car to an AI or remove it.
+- [x] Clean up on reconnect/reclaim: `Roster.reclaimCar` leaves `rematchVotes`, `lobbyReady` and `spectators` behind and never closes the old peer, causing phantom "left" toasts and skewed votes; duplicate tabs also share a `sessionStorage` token. Tear down the old peer, clear all its state, and reject a token held by an open connection.
+- [x] Ignore messages from an old transport: handlers close over `this` with no generation id, so a late packet from a closed room can overwrite the new session's snapshot or drop a reissued peer id. Tag each transport with a generation and ignore non-current events.
+- [x] Guard room/join races: `joinRoom` never cancels the loser of its 20 s timeout race (`P2P.ts:363`), and `hostRoom`/`joinRoom` have no in-flight guard, so a double-click can leak a room. Use a `settled` flag and a shared in-flight promise.
+- [x] Share disconnect detection between room and manual links: manual peers only react to `failed`/`close`, `conn.on('error')` only logs, and `failed` + `close` fire `onDisconnected` twice. Reuse the ICE grace logic, route errors through `onDisconnected`, dedupe per peer, and add a ping-timeout fallback.
+- [ ] Scope the rematch timer to the session: repeated votes re-arm it, `stop()` doesn't clear it, and a callback from the old session can start a rematch after leaving and re-hosting. Clear on start/stop and capture a generation id.
+- [ ] Stop re-stringifying the snapshot per guest: `publishSnapshot` sends 30 Hz and `P2P.sendTo` serialises the full snapshot for each peer on a reliable ordered channel, so one lost packet head-of-line-blocks every later one. Serialise once, move state to an unreliable channel, and send deltas.
+- [ ] Handle `visibilitychange`/`document.hidden`: the rAF loop (`Game.ts:421`) is throttled when the host tab is hidden, freezing the room for everyone. Pause and inform guests, or move the simulation tick to a worker.
+- [ ] Handle `pagehide`/bfcache: `Game.ts:184` closes the transport unconditionally, so returning via bfcache leaves a host that looks connected but whose room code is dead, and a guest that never reconnects. Only tear down when `!event.persisted`, and resume on `pageshow`.
+- [ ] Host migration: promote the lowest peer id to reclaim the room code and seed `RaceManager` from the last snapshot; otherwise show a "host left — re-host?" screen.
+- [ ] Add a `resume` handshake so a guest can rejoin with its token and last snapshot time and receive the map, welcome and missed events — this also gives manual links real resume.
+- [ ] Echo `lastProcessedSeq` in snapshots so `OwnCarPredictor` can replay unacknowledged input instead of only easing error, and so input loss is detectable.
+- [ ] Add a network-quality overlay: ping, render delay, reconnect count, and a proper "reconnecting… / exit to menu" flow instead of toast-only feedback.
+- [ ] Wire up `RoomSignaller` (`src/net/signalling.ts`, complete but unused) for TURN credentials, plus room capacity, an optional PIN and a map checksum.
 
 ## F1 race weekend
 
@@ -116,6 +135,16 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Tell a false starter why they were demoted: a centre-screen verdict ("JUMP START!") stays up through the light sequence, plus the immediate penalty chime.
 - [x] Base the starting grid on the qualifying classification — pole ahead, staggered rows, everyone else at the back.
 - [x] Fix ready-up / ready timer so the race never starts with drivers who have not pressed ready when the time limit expires: they sit the race out and return next session; with nobody ready the grid keeps waiting.
+
+## Race correctness
+
+- [x] Order same-frame finishes by crossing time, not array order: `checkLap` runs before `updatePositions` (`RaceManager.ts:687`), so two cars crossing in one frame tie on `finishTime` and keep insertion order — often declaring the host/P1 the winner. Interpolate the crossing from `prevS`/`s`/speed and add a two-cars-one-frame test.
+- [x] Fix timed-race finishes reading the previous frame's position: `checkLap` tests `car.position === 1` (`RaceManager.ts:825`) before positions are assigned at `:691`, so a lead change on the clock-expiry crossing flags the wrong car. Compute the order first or use `leader()`.
+- [x] Stop awarding championship points and the fastest-lap bonus to DNFs: `Championship.ts:67` and `:86` ignore `ResultRow.finished`. Require `finished` (optionally a 90%-distance classified rule) and classify retirements with no points.
+- [ ] Give human championship entries a stable identity: `Championship.ts:43` keys them by lower-cased display name, so two "Alex" players share one entry and renaming loses history. Key by a persistent profile/token id and migrate existing saves.
+- [x] Count low-speed line crossings: `RaceManager.ts:801` requires `speed > 1`, so a car that creeps over the line or is reslotted just before it during the grace period never registers a lap (an unfair final-lap DNF). Detect the crossing from `prevS`/`s`/`forwardDistance` and narrow the reslot guard.
+- [ ] Store exact finish times for the photo finish: replay frames are quantised to 30 Hz (`Replay.ts:5`), so distinct crossings can show "0.000 s". Keep each car's `finishTime` in the frame or read `session.results`, interpolate, and display meaningful precision.
+- [x] Fix the unreachable backwards-clock reset in `Replay.ts:26-29` (it sits after the `nextAt` early return).
 
 ## Modes, polish and code health
 
@@ -137,3 +166,47 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Browser smoke test (`npm run test:e2e`, Playwright in installed Chrome): boot, quick race, two tabs connecting.
 - [ ] Mobile performance on a real phone. *Static trackside meshes are now merged per material (`src/render/batchStatic.ts`): night Port Lumière's track scenery went from ~716 objects / 320 shadow casters to 80 / 13, and in-game it is ~142 draw calls with 8 cars. Cars are now batched too: each car's static bodywork is baked into one mesh per material and the four wheels are instanced (seven parts each, one InstancedMesh per part), so a car went from ~79 meshes to ~22; with three cars on Port Lumière a frame dropped from ~300 to ~164 draw calls. Still to do: measure on a real phone.* Desktop measurements with an 8-car field on night Port Lumière at phone size: about 1000 draw calls on high or medium and 478 on low. Batching trackside objects (instancing) would help weaker phones.
 - [x] Split the network code out of Game.ts into its own module: `src/net/NetSession.ts` (transport, messages, reconnect, snapshot/input streams) and `src/net/Roster.ts` (the host's per-peer bookkeeping, unit-tested).
+
+## Performance & robustness
+
+- [ ] Cache HUD element references and stop rebuilding per frame: `UI.updateHUD` runs ~30–40 `querySelector`s and regenerates the standings `innerHTML` at 60 Hz (`UI.ts:1130`, `:1355`), even though `.standings` is hidden on phones. Write only changed values, throttle standings to 5–10 Hz, and skip hidden sections.
+- [ ] Do the same for the broadcast HUD: `BroadcastHud.ts:242` rebuilds the focus card every frame and rewrites five SVG attributes per car per frame.
+- [ ] Render on demand while paused: the menu/editor freeze simulation (`Game.ts:426`) but `:524` still renders every frame behind a translucent overlay. Render once on pause/resume and skip the loop while `document.hidden`.
+- [ ] Let graphics quality reach the expensive knobs: `setQuality` (`GameRenderer.ts:127`) only changes DPR, shadow on/off and smoke, while the shadow map is always 2048² (`Environment.ts:138`), antialias is always on, and night scenes always allocate 8 point lights (`Environment.ts:405`). Scale all of them per tier.
+- [ ] Make tyre smoke one draw call: the 160 pooled sprites each have their own `SpriteMaterial` (`SmokeSystem.ts:54`), so a multi-car slide issues up to 160 transparent draws. Use one `Points`/`InstancedMesh` with per-instance size and alpha.
+- [ ] Feed `GameRenderer.stats` (`GameRenderer.ts:282`) into adaptive quality: drop DPR/shadow size/smoke from a frame-time EMA before the player notices.
+- [ ] Add an F3 performance overlay showing draw calls, triangles and quality.
+- [ ] Self-host the Google Fonts `@import` (`style.css:1`): it is render-blocking and the service worker only caches same-origin, so a cold offline launch falls back to system fonts and shifts layout. Ship woff2 files and preload them.
+- [ ] Add an update prompt instead of `skipWaiting()`/`clients.claim()`: the service worker deletes old caches on activate, and a long-lived tab that lazily imports `peerjs` (`P2P.ts:100`) can request a chunk that no longer exists, breaking Host/Join after a deploy.
+- [x] Surface storage failures: `MapStore.persist` (`MapStore.ts:29`) only logs quota errors, so a player can "save" a track and lose it. Show the error and offer file export.
+- [x] Handle WebGL failure and context loss: `main.ts:12` constructs `Game` unguarded and there is no `webglcontextlost` listener, so unsupported devices or a mobile context loss get a blank screen.
+
+## Accessibility & polish
+
+- [x] Allow pinch zoom: `index.html:5` sets `maximum-scale=1, user-scalable=no`.
+- [x] Announce race events to screen readers: toasts (`UI.ts:308`) and centre banners have no `aria-live`, so "Fuel critical" and "BOX, BOX!" are silent. Label the canvas too.
+- [ ] Honour `prefers-reduced-motion` (many CSS animations) and add UI scale and high-contrast/colorblind-safe car markers.
+- [x] Fix keybinding listeners accumulating: each "Press a key…" click in `Panels.ts:110` adds a capture-phase handler that is only removed when it fires, so closing/re-arming leaves stale listeners that swallow the next key.
+- [x] Add Open Graph/Twitter meta tags and a preview image, since link sharing is a core feature.
+
+## Feature ideas
+
+- [ ] Host-verified pit crew with a synchronized pointer/tick, per-event cooldowns, a visible crew-skill stat and anti-cheat tests.
+- [ ] Sub-frame finish-line camera and slow-motion photo finish tied to exact `session.results`.
+- [ ] Stable driver profiles with persistent IDs, reconnect merging, head-to-head history, and dropped-score/sprint formats.
+- [ ] Weather and track conditions (dry → damp → wet) feeding the existing grip model.
+- [ ] Tyre compounds and fuel load as strategy choices.
+- [ ] Formation lap and flags, plus a proper safety-car restart procedure.
+- [ ] Career/championship expansion: multi-season persistence, teams and promotion/relegation.
+- [ ] Daily seeded time trial with a static leaderboard and ghost upload.
+- [ ] Ghost v2: record pose/drift/lane-change state (and a deterministic AI seed) so ghosts and AI races replay identically across clients.
+- [ ] Livery/number editor with decals and per-car presets.
+- [ ] Community track gallery and "remix this track" built on `ShareLink`.
+- [ ] Ghost/replay vault in IndexedDB with shareable links.
+- [ ] Photo mode and highlight clip export (`MediaRecorder`/`toBlob`).
+- [ ] Assist modes (steering assist, throttle limiter) for younger/new players.
+- [ ] Localization/i18n.
+- [ ] Music and positional audio.
+- [ ] Mobile haptics on lights-out, deslot and pit entry.
+- [ ] Low-rate spectator/TV stream with camera control, reusing party mode.
+- [ ] Steward/incident report: turn contact events into an investigation/penalty queue and a post-race report instead of instant +5 s.

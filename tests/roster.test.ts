@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defaultProfile, type PlayerProfile } from '../src/core/Profile';
-import { RECONNECT_GRACE_MS, Roster } from '../src/net/Roster';
+import { INPUT_TIMEOUT_MS, RECONNECT_GRACE_MS, Roster } from '../src/net/Roster';
 
 function profile(name: string): PlayerProfile {
   return { ...defaultProfile(), name };
@@ -162,5 +162,65 @@ describe('Roster: lobby, rematch and inputs', () => {
     expect(input).toMatchObject({ throttle: 0.5, laneChangeHeld: false, horn: false, pitQte: 0 });
     roster.applyInput(1, { throttle: 0.5, laneChangeHeld: false, qte: [11, 9] });
     expect(input.pitQte).toBe(3);
+  });
+
+  it('coerces a malformed input instead of letting NaN reach the simulation', () => {
+    const roster = withGuest();
+    roster.applyInput(1, { throttle: Number.NaN, laneChangeHeld: 'yes' as any, horn: 1 as any });
+    const input = roster.remoteInput(1);
+    expect(input.throttle).toBe(0);
+    expect(input.laneChangeHeld).toBe(false);
+    expect(input.horn).toBe(true);
+    roster.applyInput(1, { throttle: 9, laneChangeHeld: true, qte: [3, Number.NaN] });
+    expect(input.throttle).toBe(1);
+    expect(input.pitQte).toBe(0);
+  });
+});
+
+describe('Roster: stale inputs and parked cars', () => {
+  it('releases a backgrounded guest\'s throttle after the input timeout', () => {
+    const roster = withGuest();
+    roster.applyInput(1, { throttle: 0.9, laneChangeHeld: true, horn: true }, 1000);
+    expect(roster.decayStaleInputs(1000 + INPUT_TIMEOUT_MS, INPUT_TIMEOUT_MS)).toEqual([]);
+    expect(roster.remoteInput(1).throttle).toBe(0.9);
+
+    expect(roster.decayStaleInputs(1001 + INPUT_TIMEOUT_MS, INPUT_TIMEOUT_MS)).toEqual([1]);
+    const input = roster.remoteInput(1);
+    expect(input).toMatchObject({ throttle: 0, laneChangeHeld: false, horn: false });
+    // A fresh input takes control again at once.
+    roster.applyInput(1, { throttle: 0.4, laneChangeHeld: false }, 5000);
+    expect(roster.remoteInput(1).throttle).toBe(0.4);
+  });
+
+  it('expires a parked car exactly once after its grace runs out', () => {
+    const roster = withGuest();
+    roster.drop(1, 1000);
+    expect(roster.expireParked(1000 + RECONNECT_GRACE_MS - 1)).toEqual([]);
+    expect(roster.expireParked(1000 + RECONNECT_GRACE_MS)).toEqual([1]);
+    expect(roster.expireParked(1000 + RECONNECT_GRACE_MS)).toEqual([]);
+  });
+
+  it('clears every trace of the old peer when a car is reclaimed', () => {
+    const roster = withGuest();
+    roster.applyInput(1, { throttle: 1, laneChangeHeld: false });
+    roster.recordPong(1, 0, 20);
+    roster.setLobbyReady(1, true);
+    roster.voteRematch(1, true);
+    // The drop has not been noticed yet, but the transport says the old
+    // peer is gone, so the returning tab may take the car.
+    expect(roster.reclaimCar('tab-a', 5, onGrid, 0, () => false)).toBe(1);
+    expect(roster.remoteInputs.size).toBe(0);
+    expect(roster.pings.size).toBe(0);
+    expect(roster.lobbyReady.size).toBe(0);
+    expect(roster.rematchVotes.size).toBe(0);
+    expect(roster.lastInputAt.size).toBe(0);
+  });
+
+  it('refuses a token still held by an open connection (duplicate tab)', () => {
+    const roster = withGuest();
+    expect(roster.reclaimCar('tab-a', 5, onGrid, 0, () => true)).toBeUndefined();
+    // The live driver is untouched.
+    expect(roster.carOf(1)).toBe(1);
+    expect(roster.tokens.get(1)).toBe('tab-a');
   });
 });

@@ -28,6 +28,19 @@ export function hex(n: number): string {
 
 const dot = (colorIndex: number) => `<span class="dot" style="display:inline-block;width:9px;height:9px;border-radius:3px;background:${hex(CAR_COLORS[colorIndex % CAR_COLORS.length])};margin-right:7px"></span>`;
 
+/**
+ * The capture-phase handler of a key-binding button that is currently
+ * "armed". Only one may exist: re-arming or closing the dialog must take the
+ * old one off `window`, otherwise a stale handler swallows the next key.
+ */
+let armedKeyHandler: ((e: KeyboardEvent) => void) | null = null;
+
+function disarmKeyHandler(): void {
+  if (!armedKeyHandler) return;
+  window.removeEventListener('keydown', armedKeyHandler, true);
+  armedKeyHandler = null;
+}
+
 // ---------- Settings ----------
 
 const ACTION_NAMES: Record<KeyAction, string> = {
@@ -110,12 +123,21 @@ export function showSettings(api: ModalApi, current: GameSettings): void {
     modal.querySelectorAll<HTMLButtonElement>('[data-bind]').forEach((btn) => {
       btn.onclick = () => {
         const [p, action] = btn.dataset.bind!.split(':') as [string, KeyAction];
+        // Arming a second button (or reopening settings) first removes the
+        // previous handler instead of stacking another capture listener.
+        disarmKeyHandler();
         btn.textContent = 'Press a key…';
         btn.classList.add('armed');
         const onKey = (e: KeyboardEvent) => {
+          // The dialog was closed while this button was armed: clean up
+          // quietly instead of eating the player's next key.
+          if (!btn.isConnected) {
+            disarmKeyHandler();
+            return;
+          }
           e.preventDefault();
           e.stopPropagation();
-          window.removeEventListener('keydown', onKey, true);
+          disarmKeyHandler();
           const key = e.key.toLowerCase();
           if (key !== 'escape') {
             if (RESERVED_KEYS.includes(key)) {
@@ -132,6 +154,7 @@ export function showSettings(api: ModalApi, current: GameSettings): void {
           }
           render();
         };
+        armedKeyHandler = onKey;
         window.addEventListener('keydown', onKey, true);
       };
     });

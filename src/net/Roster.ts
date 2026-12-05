@@ -1,8 +1,11 @@
-import { emptyInput, type CarInput } from '../core/types';
+import { clamp, emptyInput, type CarInput } from '../core/types';
 import type { PlayerProfile } from '../core/Profile';
 
 /** How long a dropped guest's car is kept for them to reconnect to. */
 export const RECONNECT_GRACE_MS = 120_000;
+/** A guest that stops streaming inputs has its controls released after this
+ * long, so a backgrounded tab cannot hold the throttle down forever. */
+export const INPUT_TIMEOUT_MS = 500;
 
 /** A car kept on the grid for a guest whose connection dropped. */
 export interface ParkedCar {
@@ -62,6 +65,8 @@ export class Roster {
   readonly lobbyReady = new Set<number>();
   /** Host: the latest input streamed for each guest car. */
   readonly remoteInputs = new Map<number, CarInput>();
+  /** Host: when each guest car last sent an input, on the host's clock. */
+  readonly lastInputAt = new Map<number, number>();
   /** Host: the last pit-crew grade sequence number applied per car. */
   readonly qteSeen = new Map<number, number>();
   /** Host: the car id the next new guest gets. */
@@ -79,6 +84,7 @@ export class Roster {
     this.rematchVotes.clear();
     this.lobbyReady.clear();
     this.remoteInputs.clear();
+    this.lastInputAt.clear();
   }
 
   /** Everyone in the room for the network panel; spectators are marked. */
@@ -121,21 +127,47 @@ export class Roster {
   }
 
   /**
+   * Forget every trace of a peer: its car, profile, token, spectator seat,
+   * input, ping, rematch vote and READY flag. Used when a tab reclaims a car
+   * from an older connection, so the old peer leaves no phantom behind.
+   */
+  private forgetPeer(peerId: number): number | undefined {
+    const carId = this.peerCars.get(peerId);
+    this.peerCars.delete(peerId);
+    this.profiles.delete(peerId);
+    this.tokens.delete(peerId);
+    this.spectators.delete(peerId);
+    this.rematchVotes.delete(peerId);
+    if (carId !== undefined) {
+      this.lobbyReady.delete(carId);
+      this.remoteInputs.delete(carId);
+      this.lastInputAt.delete(carId);
+      this.pings.delete(carId);
+    }
+    return carId;
+  }
+
+  /**
    * A returning guest's car, if their token still holds one: either a car
    * still registered under an old peer id (the drop has not been noticed
    * yet), or a parked car whose grace period has not run out. `hasCar` says
    * whether the car is still on the grid.
+   *
+   * A token held by a peer whose connection is still open is rejected: a
+   * duplicated tab that cloned `sessionStorage` must not steal a car from a
+   * driver who is still racing. `isOpen` is supplied by the transport.
    */
   reclaimCar(
-    token: string | undefined, peerId: number, hasCar: (carId: number) => boolean, now = Date.now(),
+    token: string | undefined, peerId: number, hasCar: (carId: number) => boolean,
+    now = Date.now(), isOpen?: (peerId: number) => boolean,
   ): number | undefined {
     if (!token) return undefined;
     for (const [oldPeer, t] of this.tokens) {
       if (t !== token || oldPeer === peerId) continue;
-      const carId = this.peerCars.get(oldPeer);
-      this.peerCars.delete(oldPeer);
-      this.profiles.delete(oldPeer);
-      this.tokens.delete(oldPeer);
+      // The same token on an open connection is a duplicate tab, not a
+      // reconnect: refuse it and leave the live driver untouched.
+      if (isOpen?.(oldPeer)) return undefined;
+      const carId = this.forgetPeer(oldPeer);
       if (carId !== undefined && hasCar(carId)) return carId;
     }
     const parked = this.parked.get(token);
@@ -158,15 +190,10 @@ export class Roster {
     const carId = this.peerCars.get(peerId);
     const name = this.profiles.get(peerId)?.name ?? `Player ${peerId}`;
     const token = this.tokens.get(peerId);
-    this.peerCars.delete(peerId);
-    this.profiles.delete(peerId);
-    this.tokens.delete(peerId);
-    this.rematchVotes.delete(peerId);
-    const wasReady = carId !== undefined && this.lobbyReady.delete(carId);
-    if (carId !== undefined) {
-      this.remoteInputs.delete(carId);
-      this.pings.delete(carId);
-      if (token) this.parked.set(token, { carId, until: now + RECONNECT_GRACE_MS });
+    const wasReady = carId !== undefined && this.lobbyReady.has(carId);
+    this.forgetPeer(peerId);
+    if (carId !== undefined && token) {
+      this.parked.set(token, { carId, until: now + RECONNECT_GRACE_MS });
     }
     return { kind: 'driver', carId, name, token, wasReady };
   }
@@ -181,16 +208,62 @@ export class Roster {
     return input;
   }
 
-  /** Apply a guest's streamed input; a pit-crew grade counts only once. */
-  applyInput(carId: number, msg: RemoteInputMessage): void {
+  /**
+   * Apply a guest's streamed input; a pit-crew grade counts only once.
+   * Everything is clamped and coerced here as well as at the transport
+   * boundary, so `clamp(NaN)` can never leak into the simulation.
+   */
+  applyInput(carId: number, msg: RemoteInputMessage, now = Date.now()): void {
     const input = this.remoteInput(carId);
-    input.throttle = msg.throttle;
-    input.laneChangeHeld = msg.laneChangeHeld;
+    const throttle = Number(msg.throttle);
+    input.throttle = Number.isFinite(throttle) ? clamp(throttle, 0, 1) : 0;
+    input.laneChangeHeld = msg.laneChangeHeld === true;
     input.horn = !!msg.horn;
-    if (Array.isArray(msg.qte) && msg.qte[0] !== this.qteSeen.get(carId)) {
-      this.qteSeen.set(carId, msg.qte[0]);
-      input.pitQte = Math.max(0, Math.min(3, Math.round(Number(msg.qte[1]) || 0)));
+    this.lastInputAt.set(carId, now);
+    const qte = msg.qte;
+    if (Array.isArray(qte) && qte.length >= 2) {
+      const seq = Number(qte[0]);
+      const grade = Number(qte[1]);
+      if (Number.isFinite(seq) && seq !== this.qteSeen.get(carId)) {
+        this.qteSeen.set(carId, seq);
+        input.pitQte = Number.isFinite(grade) ? clamp(Math.round(grade), 0, 3) : 0;
+      }
     }
+  }
+
+  /**
+   * Release the controls of any guest car that has not sent an input for
+   * `timeout` ms. A backgrounded tab stops streaming while the host keeps
+   * simulating, so without this its last throttle would stay pinned down.
+   * Returns the car ids that were released.
+   */
+  decayStaleInputs(now = Date.now(), timeout = INPUT_TIMEOUT_MS): number[] {
+    const released: number[] = [];
+    for (const [carId, input] of this.remoteInputs) {
+      const last = this.lastInputAt.get(carId);
+      if (last === undefined || now - last <= timeout) continue;
+      if (input.throttle !== 0 || input.laneChangeHeld || input.horn) {
+        input.throttle = 0;
+        input.laneChangeHeld = false;
+        input.horn = false;
+        released.push(carId);
+      }
+    }
+    return released;
+  }
+
+  /**
+   * Drop parked cars whose reconnect grace has elapsed. Returns the car ids
+   * the host must now hand to an AI or remove.
+   */
+  expireParked(now = Date.now()): number[] {
+    const expired: number[] = [];
+    for (const [token, parked] of this.parked) {
+      if (parked.until > now) continue;
+      this.parked.delete(token);
+      expired.push(parked.carId);
+    }
+    return expired;
   }
 
   /** A guest echoed our ping stamped `sentAt`; `now` on the same clock. */

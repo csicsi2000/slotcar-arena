@@ -141,11 +141,25 @@ export function setupFactors(setup: CarSetup | undefined): {
 } {
   const m = setup ? clamp(setup.magnet, 0, 1) : 0.5;
   const g = setup ? clamp(setup.gear, 0, 1) : 0.5;
+  // Every factor is exactly 1 at the default (0.5 / 0.5) setup. The numbers
+  // come from a lap-time sweep over every built-in circuit at 3, 8 and 20
+  // laps (tests/setup-balance.test.ts): no grid setup is fastest everywhere.
+  //
+  // Diminishing returns on the magnet: grip follows a concave curve, so the
+  // first half of the range buys three times the grip of the second half.
+  // A weak magnet is quicker on flowing circuits (less drag, gentler wear)
+  // but deslots far more easily; a strong one wins the twisty ones.
+  const pull = 1 - (1 - m) * (1 - m);
   return {
-    grip: 0.86 + 0.28 * m,
-    topSpeed: (1.03 - 0.06 * m) * (0.95 + 0.1 * g),
-    accel: 1.135 - 0.27 * g,
-    wear: 0.9 + 0.2 * m,
+    grip: 0.7 + 0.4 * pull,
+    // A little magnetic drag; gearing trades ~9% top speed for a big swing
+    // in acceleration, so short gears win tight circuits and long gears
+    // the fast ones.
+    topSpeed: (1 + 0.03 * (0.5 - m)) * (1 + 0.09 * (g - 0.5)),
+    accel: 1 + 0.5 * (0.5 - g),
+    // Strong magnets scrub the tyres much faster, so the grip advantage
+    // fades over a long race instead of lasting the whole distance.
+    wear: 1 + 0.8 * (m - 0.5),
   };
 }
 

@@ -932,7 +932,9 @@ export function placeOnTrack(car: CarState, track: TrackModel, s: number, lane: 
   car.laneWish = 0;
   car.laneT = 0;
   car.laneCooldown = 0.5;
-  car.recoverGrace = 0.5;
+  // Narrow enough to hide only the snap of the marshal's drop. A car put
+  // back just before the line can still register the crossing after this.
+  car.recoverGrace = 0.15;
   car.worldVel = { x: 0, z: 0 };
   car.worldY = track.sampleAt(s).y;
   car.worldVelY = 0;

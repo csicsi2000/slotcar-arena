@@ -436,6 +436,7 @@ export class Game {
     this.updatePitQtes(dt, active);
 
     if (simulate && this.role !== 'guest' && this.race) {
+      if (this.role === 'host') this.expireParkedCars();
       const inputs = this.collectInputs(dt, active);
       this.race.update(dt, inputs);
       for (const input of inputs.values()) {
@@ -617,7 +618,27 @@ export class Game {
     return input;
   }
 
+  /**
+   * Host: a dropped driver's car is held for two minutes so they can
+   * reconnect. Once the grace runs out it would sit on the racing line as a
+   * permanent obstacle, so hand it to an AI driver for the rest of the
+   * session (a returning guest then gets a fresh car instead).
+   */
+  private expireParkedCars(): void {
+    for (const carId of this.roster.expireParked()) {
+      const car = this.race?.getCar(carId);
+      if (!car || this.aiDrivers.has(carId)) continue;
+      car.robot = true;
+      this.aiDrivers.set(carId, new AIDriver(carId, this.difficulty));
+      this.ui.toast(`${car.name} did not reconnect — the AI is driving that car`, 'info');
+    }
+  }
+
   private collectInputs(dt: number, localActive = true): Map<number, CarInput> {
+    // A backgrounded guest stops streaming while the host keeps simulating.
+    // Release its controls after half a second instead of pinning the last
+    // throttle down for the rest of the race.
+    if (this.role === 'host') this.roster.decayStaleInputs(performance.now());
     const inputs = new Map<number, CarInput>();
     // The host's own car coasts while its driver is in a menu.
     if (!this.party) inputs.set(0, localActive ? this.localInput() : emptyInput());
@@ -1797,8 +1818,10 @@ export class Game {
         downloadMap(payload as MapDefinition);
         return;
       case 'delete-map':
-        this.store.remove(String(payload));
-        this.ui.closeModal();
+        try {
+          this.store.remove(String(payload));
+          this.ui.closeModal();
+        } catch (err) { this.ui.toast((err as Error).message, 'warn'); }
         this.refreshMenu();
         return;
       case 'import-map-file':

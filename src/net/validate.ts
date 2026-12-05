@@ -1,0 +1,326 @@
+import type {
+  CarSetup, CarVisual, GameEvent, MapDefinition, RaceSnapshot, ResultRow, SafetyCarState,
+  SessionState, SessionType, WeekendStage,
+} from '../core/types';
+import { sanitizeSetup } from '../core/types';
+import { validateMap } from '../track/MapFormat';
+import type { NetMessage } from './P2P';
+
+/**
+ * The transport boundary: everything that arrives over the wire is untrusted.
+ * A modified or broken client must never be able to put `NaN` into the host's
+ * simulation, flip a string where a boolean belongs, or send a byte count the
+ * game will act on. Every message is rebuilt field by field (never passed
+ * through), numbers must be finite and are clamped, and anything that cannot
+ * be understood is dropped.
+ */
+
+const MAX_NAME = 40;
+const MAX_TEXT = 120;
+
+function num(value: unknown, fallback = 0): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function int(value: unknown, fallback = 0): number {
+  return Math.trunc(num(value, fallback));
+}
+
+function str(value: unknown, fallback = '', max = MAX_NAME): string {
+  return typeof value === 'string' ? value.slice(0, max) : fallback;
+}
+
+function bool(value: unknown): boolean {
+  return value === true;
+}
+
+function unit(value: unknown, fallback = 0.5): number {
+  return Math.max(0, Math.min(1, num(value, fallback)));
+}
+
+function obj(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function carSetup(value: unknown): CarSetup {
+  return sanitizeSetup(value);
+}
+
+function sessionType(value: unknown): SessionType {
+  return value === 'practice' || value === 'qualifying' || value === 'race' ? value : 'practice';
+}
+
+function sessionPhase(value: unknown): SessionState['phase'] {
+  return value === 'countdown' || value === 'running' || value === 'finished' || value === 'idle'
+    ? value : 'idle';
+}
+
+function weekendStage(value: unknown): WeekendStage | null {
+  return value === 'practice' || value === 'qualifying' || value === 'grid'
+    || value === 'race' || value === 'done' ? value : null;
+}
+
+function eventKind(value: unknown): GameEvent['kind'] {
+  return value === 'warn' || value === 'penalty' || value === 'good' ? value : 'info';
+}
+
+function sanitizeResult(raw: unknown): ResultRow | null {
+  const r = obj(raw);
+  if (!r) return null;
+  return {
+    carId: int(r.carId),
+    name: str(r.name),
+    colorIndex: int(r.colorIndex),
+    position: int(r.position, 1),
+    bestLap: Math.max(0, num(r.bestLap)),
+    totalTime: Math.max(0, num(r.totalTime)),
+    penaltyTime: Math.max(0, num(r.penaltyTime)),
+    finishTime: Math.max(0, num(r.finishTime)),
+    finished: bool(r.finished),
+    laps: Math.max(0, int(r.laps)),
+    lapTimes: Array.isArray(r.lapTimes) ? r.lapTimes.map((t) => Math.max(0, num(t))) : [],
+    ...(Number.isFinite(Number(r.grid)) ? { grid: Math.max(1, int(r.grid)) } : {}),
+    ...(Array.isArray(r.lapPositions) ? { lapPositions: r.lapPositions.map((p) => int(p)) } : {}),
+    ...(Array.isArray(r.pitStops) ? { pitStops: r.pitStops.map((p) => Math.max(0, num(p))) } : {}),
+    ...(Number.isFinite(Number(r.topSpeed)) ? { topSpeed: Math.max(0, num(r.topSpeed)) } : {}),
+    ...(Number.isFinite(Number(r.deslots)) ? { deslots: Math.max(0, int(r.deslots)) } : {}),
+  };
+}
+
+function sanitizeSession(raw: unknown): SessionState | null {
+  const r = obj(raw);
+  if (!r) return null;
+  const reactions = Array.isArray(r.reactions)
+    ? r.reactions.map((item) => {
+      const x = obj(item);
+      return x ? {
+        carId: int(x.carId), time: Math.max(0, num(x.time)), ...(x.jump === true ? { jump: true } : {}),
+      } : null;
+    }).filter((x): x is NonNullable<typeof x> => !!x)
+    : undefined;
+  return {
+    type: sessionType(r.type),
+    phase: sessionPhase(r.phase),
+    countdown: Math.max(0, num(r.countdown)),
+    clock: Math.max(0, num(r.clock)),
+    timeLimit: Math.max(0, num(r.timeLimit)),
+    totalLaps: Math.max(0, int(r.totalLaps)),
+    results: Array.isArray(r.results)
+      ? r.results.map(sanitizeResult).filter((row): row is ResultRow => !!row)
+      : [],
+    startTime: Math.max(0, num(r.startTime)),
+    startLights: Math.max(0, Math.min(5, int(r.startLights))),
+    ...(Number.isFinite(Number(r.consumption)) ? { consumption: Math.max(0, num(r.consumption)) } : {}),
+    ...(reactions ? { reactions } : {}),
+    ...(r.joker === true ? { joker: true } : {}),
+  };
+}
+
+function sanitizeCar(raw: unknown): CarVisual | null {
+  const r = obj(raw);
+  if (!r) return null;
+  const world = obj(r.world);
+  if (!world || !Number.isFinite(Number(r.id))) return null;
+  const laps = Array.isArray(r.laps) ? r.laps.map((t) => Math.max(0, num(t))) : [];
+  return {
+    id: int(r.id),
+    name: str(r.name),
+    colorIndex: int(r.colorIndex),
+    ...(Number.isFinite(Number(r.design)) ? { design: int(r.design) } : {}),
+    horn: bool(r.horn),
+    ...(Number.isFinite(Number(r.ping)) ? { ping: Math.max(0, num(r.ping)) } : {}),
+    ...(r.setup && typeof r.setup === 'object' ? { setup: carSetup(r.setup) } : {}),
+    ...(r.ghost === true ? { ghost: true } : {}),
+    s: num(r.s),
+    lateral: num(r.lateral),
+    speed: Math.max(0, num(r.speed)),
+    inPit: bool(r.inPit),
+    deslotted: bool(r.deslotted),
+    world: { x: num(world.x), z: num(world.z) },
+    worldY: num(r.worldY),
+    falling: bool(r.falling),
+    worldAngle: num(r.worldAngle),
+    ...(Number.isFinite(Number(r.roll)) ? { roll: num(r.roll) } : {}),
+    ...(Number.isFinite(Number(r.pitch)) ? { pitch: num(r.pitch) } : {}),
+    gripLoad: Math.max(0, num(r.gripLoad)),
+    lane: int(r.lane),
+    lap: int(r.lap),
+    position: Math.max(1, int(r.position, 1)),
+    bestLap: Math.max(0, num(r.bestLap)),
+    lastLap: Math.max(0, num(r.lastLap)),
+    laps,
+    penalties: Math.max(0, num(r.penalties)),
+    wear: unit(r.wear),
+    slide: unit(r.slide),
+    finished: bool(r.finished),
+    fuel: unit(r.fuel, 1),
+    pitRequest: bool(r.pitRequest),
+    pitTimer: Math.max(0, num(r.pitTimer)),
+    ...(r.jokerDone === true ? { jokerDone: true } : {}),
+    yawOffset: num(r.yawOffset),
+    jumpStart: bool(r.jumpStart),
+    ...(r.parked === true ? { parked: true } : {}),
+    ...(Number.isFinite(Number(r.draft)) ? { draft: unit(r.draft) } : {}),
+    ...(Number.isFinite(Number(r.tandem)) ? { tandem: unit(r.tandem) } : {}),
+  };
+}
+
+function sanitizeSafety(raw: unknown): SafetyCarState | null {
+  const r = obj(raw);
+  if (!r) return null;
+  const phase = r.phase === 'deploying' || r.phase === 'pacing' || r.phase === 'returning'
+    ? r.phase : 'parked';
+  return {
+    active: bool(r.active),
+    s: num(r.s),
+    speed: Math.max(0, num(r.speed)),
+    duration: Math.max(0, num(r.duration)),
+    remaining: Math.max(0, num(r.remaining)),
+    reason: str(r.reason, '', MAX_TEXT),
+    spotS: num(r.spotS),
+    deploying: bool(r.deploying),
+    lateral: num(r.lateral),
+    phase,
+    enabled: bool(r.enabled),
+  };
+}
+
+function sanitizeEvents(raw: unknown): GameEvent[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 24).map((item) => {
+    const e = obj(item);
+    if (!e) return null;
+    return {
+      id: int(e.id), text: str(e.text, '', MAX_TEXT * 2), kind: eventKind(e.kind),
+      time: Math.max(0, num(e.time)),
+    };
+  }).filter((e): e is GameEvent => !!e);
+}
+
+function sanitizeSnapshot(raw: unknown): RaceSnapshot | null {
+  const r = obj(raw);
+  if (!r || !Array.isArray(r.cars) || !Array.isArray(r.grid)) return null;
+  const cars = r.cars.map(sanitizeCar).filter((c): c is CarVisual => !!c);
+  const session = sanitizeSession(r.session);
+  const safety = sanitizeSafety(r.safety);
+  const weekend = obj(r.weekend);
+  if (!session || !safety || !weekend) return null;
+  return {
+    t: num(r.t),
+    cars,
+    session,
+    safety,
+    events: sanitizeEvents(r.events),
+    grid: r.grid.map((id) => int(id)),
+    mapId: str(r.mapId, '', MAX_TEXT),
+    weekend: {
+      active: bool(weekend.active),
+      stage: weekendStage(weekend.stage),
+      readyCarIds: Array.isArray(weekend.readyCarIds) ? weekend.readyCarIds.map((id) => int(id)) : [],
+      humanCarIds: Array.isArray(weekend.humanCarIds) ? weekend.humanCarIds.map((id) => int(id)) : [],
+      autoIn: Number.isFinite(Number(weekend.autoIn)) ? Math.max(0, num(weekend.autoIn)) : null,
+    },
+  };
+}
+
+function sanitizeMap(raw: unknown): MapDefinition | null {
+  const result = validateMap(raw);
+  return result.ok && result.map ? result.map : null;
+}
+
+/**
+ * Rebuild a message from untrusted JSON, or return null when it cannot be
+ * understood. Optional fields are only kept when they are valid.
+ */
+export function validateNetMessage(raw: unknown): NetMessage | null {
+  const r = obj(raw);
+  if (!r || typeof r.type !== 'string') return null;
+
+  switch (r.type) {
+    case 'hello': {
+      if (typeof r.name !== 'string') return null;
+      return {
+        type: 'hello',
+        name: str(r.name),
+        ...(Number.isFinite(Number(r.colorIndex)) ? { colorIndex: int(r.colorIndex) } : {}),
+        ...(Number.isFinite(Number(r.design)) ? { design: int(r.design) } : {}),
+        ...(r.setup && typeof r.setup === 'object' ? { setup: carSetup(r.setup) } : {}),
+        ...(typeof r.token === 'string' ? { token: str(r.token, '', 80) } : {}),
+        ...(r.spectator === true ? { spectator: true } : {}),
+      };
+    }
+    case 'profile':
+      if (typeof r.name !== 'string') return null;
+      return {
+        type: 'profile',
+        name: str(r.name),
+        colorIndex: int(r.colorIndex),
+        design: int(r.design),
+        ...(r.setup && typeof r.setup === 'object' ? { setup: carSetup(r.setup) } : {}),
+      };
+    case 'welcome':
+      if (!Number.isFinite(Number(r.carId))) return null;
+      return {
+        type: 'welcome',
+        carId: int(r.carId),
+        hostName: str(r.hostName, '', MAX_TEXT),
+        ...(r.spectator === true ? { spectator: true } : {}),
+        ...(r.rejoined === true ? { rejoined: true } : {}),
+        ...(r.party === true ? { party: true } : {}),
+      };
+    case 'setup':
+      return {
+        type: 'setup',
+        setup: carSetup(r.setup),
+        ...(r.shared === false ? { shared: false } : {}),
+      };
+    case 'lobby-ready':
+      return { type: 'lobby-ready', ready: bool(r.ready) };
+    case 'lobby':
+      return {
+        type: 'lobby',
+        ready: Array.isArray(r.ready)
+          ? r.ready.filter((n): n is number => typeof n === 'number' && Number.isFinite(n)).map((n) => Math.trunc(n))
+          : [],
+        ...(r.nudge === true ? { nudge: true } : {}),
+      };
+    case 'ping':
+      if (!Number.isFinite(Number(r.t))) return null;
+      return { type: 'ping', t: num(r.t) };
+    case 'pong':
+      if (!Number.isFinite(Number(r.t))) return null;
+      return { type: 'pong', t: num(r.t) };
+    case 'rematch':
+      return { type: 'rematch', want: bool(r.want) };
+    case 'map': {
+      const map = sanitizeMap(r.map);
+      return map ? { type: 'map', map } : null;
+    }
+    case 'input': {
+      if (!Number.isFinite(Number(r.seq))) return null;
+      const qte = Array.isArray(r.qte) && r.qte.length >= 2
+        && Number.isFinite(Number(r.qte[0])) && Number.isFinite(Number(r.qte[1]))
+        ? [Math.max(0, int(r.qte[0])), Math.max(0, Math.min(3, int(r.qte[1])))] as [number, number]
+        : undefined;
+      return {
+        type: 'input',
+        seq: Math.max(0, int(r.seq)),
+        throttle: unit(r.throttle, 0),
+        laneChangeHeld: bool(r.laneChangeHeld),
+        horn: bool(r.horn),
+        ...(qte ? { qte } : {}),
+      };
+    }
+    case 'ready':
+      return { type: 'ready', ready: bool(r.ready) };
+    case 'state': {
+      const snapshot = sanitizeSnapshot(r.snapshot);
+      return snapshot ? { type: 'state', snapshot } : null;
+    }
+    default:
+      return null;
+  }
+}

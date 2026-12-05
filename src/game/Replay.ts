@@ -23,10 +23,15 @@ export class ReplayRecorder {
   }
 
   record(t: number, cars: CarVisual[], safety?: SafetyCarState): void {
-    if (t < this.nextAt) return;
-    // A clock that jumps backwards is a new session: start over.
+    // A clock that jumps backwards is a new session: start over. This must run
+    // *before* the cadence check, otherwise a backwards jump is simply less
+    // than `nextAt` and the old session's frames are kept forever.
     const last = this.frames[this.frames.length - 1];
-    if (last && t < last.t) this.frames = [];
+    if (last && t < last.t) {
+      this.frames = [];
+      this.nextAt = 0;
+    }
+    if (t < this.nextAt) return;
     this.nextAt = t + REPLAY_STEP;
     this.frames.push({
       t,

@@ -2,7 +2,7 @@ import type {
   CarInput, CarSetup, CarState, CarVisual, GameEvent, RaceLength, RaceSnapshot, ResultRow,
   SessionState, SessionType, SafetyCarState, WeekendStage,
 } from '../core/types';
-import { emptyInput, formatTime, wrapAngle } from '../core/types';
+import { clamp, emptyInput, formatTime, wrapAngle } from '../core/types';
 
 /** Safety-car pace while leading the field, and its faster run in/out.
  * Exported so the guest's own-car prediction steps with the same cap. */
@@ -150,6 +150,10 @@ export class RaceManager {
 
   /** Timed race: the clock has run out and the flag is out. */
   private chequered = false;
+  /** The car that was leading when the clock ran out: it takes the flag on
+   * its next crossing. Captured at expiry, because crossing the line changes
+   * the ordering and the previous frame's `position` is stale. */
+  private chequeredLeaderId = -1;
   private eventId = 0;
   private recentDeslots: number[] = [];
   /** Wall-clock time of the last safety-car deployment, for the re-deploy cooldown. */
@@ -290,6 +294,7 @@ export class RaceManager {
     this.robotLaunch.clear();
     this.aiOnlySince = -1;
     this.chequered = false;
+    this.chequeredLeaderId = -1;
 
     // The race grid comes from qualifying; everyone else (late joiners, cars
     // missing from a stale grid) still gets a slot at the back.
@@ -683,8 +688,11 @@ export class RaceManager {
     resolveCarContacts(this.cars, ctx);
 
     if (running) {
+      // Order on the road first, so a timed race's flag and its live
+      // classification are decided by this frame's positions, not the last.
+      this.updatePositions();
       for (const car of this.cars) {
-        if (!car.finished) this.checkLap(car);
+        if (!car.finished) this.checkLap(car, dt);
       }
     }
 
@@ -718,6 +726,10 @@ export class RaceManager {
       } else if (this.session.totalLaps > 0 || this.session.timeLimit > 0) {
         if (this.session.totalLaps === 0 && this.session.clock >= this.session.timeLimit && !this.chequered) {
           this.chequered = true;
+          // Latch the leader *now*: from the next crossing on, the finish is
+          // decided by the road order at flag time, not by a stale position
+          // that a lead change on the line could flip.
+          this.chequeredLeaderId = this.leader()?.id ?? -1;
           this.emit('Time is up — the leader takes the chequered flag next time round', 'info');
         }
         const leader = this.leader();
@@ -796,42 +808,54 @@ export class RaceManager {
     }
   }
 
-  private checkLap(car: CarState): void {
+  private checkLap(car: CarState, dt: number): void {
     const L = this.track.length;
-    if (car.recoverGrace <= 0 && !car.deslotted && car.speed > 1
-        && car.prevS > L * 0.78 && car.s < L * 0.22
-        && this.track.forwardDistance(car.prevS, car.s) < L * 0.4) {
-      car.lap++;
-      // The first crossing from the grid starts lap 1; it is not a lap time.
-      if (car.lap === 1) {
-        car.lapStartTime = this.time;
-      } else {
-        const lapTime = this.time - car.lapStartTime;
-        car.lapStartTime = this.time;
-        if (lapTime > 3) {
-          car.lastLap = lapTime;
-          car.laps.push(lapTime);
-          if (car.bestLap <= 0 || lapTime < car.bestLap) {
-            car.bestLap = lapTime;
-            if (this.session.type === 'qualifying') this.emit(`${car.name} sets a ${formatTime(lapTime)} lap`, 'good');
-          }
+    // Detect the crossing from where the car actually travelled, not from a
+    // speed threshold: a car creeping over the line (or reslotted right
+    // before it) must still register its lap instead of being timed out.
+    // The reslot guard is deliberately short so it only masks the snap of a
+    // marshal drop, never a genuine low-speed crossing.
+    if (car.recoverGrace > 0 || car.deslotted) return;
+    if (!(car.prevS > L * 0.78 && car.s < L * 0.22)) return;
+    const travelled = this.track.forwardDistance(car.prevS, car.s);
+    if (travelled >= L * 0.4) return;
+
+    // Interpolate when the line was crossed inside this frame. Two cars that
+    // cross in the same frame otherwise tie on `this.time`, and the winner
+    // falls back to array insertion order.
+    const fraction = travelled > 1e-9 ? clamp((L - car.prevS) / travelled, 0, 1) : 1;
+    const crossingTime = this.time - dt + dt * fraction;
+
+    car.lap++;
+    // The first crossing from the grid starts lap 1; it is not a lap time.
+    if (car.lap === 1) {
+      car.lapStartTime = crossingTime;
+    } else {
+      const lapTime = crossingTime - car.lapStartTime;
+      car.lapStartTime = crossingTime;
+      if (lapTime > 3) {
+        car.lastLap = lapTime;
+        car.laps.push(lapTime);
+        if (car.bestLap <= 0 || lapTime < car.bestLap) {
+          car.bestLap = lapTime;
+          if (this.session.type === 'qualifying') this.emit(`${car.name} sets a ${formatTime(lapTime)} lap`, 'good');
         }
       }
+    }
 
-      // Lap races end after the distance; a timed race ends for the leader
-      // on the first crossing after the clock runs out, then for everyone
-      // else on their next crossing.
-      const lapsDone = this.session.totalLaps > 0 && car.lap > this.session.totalLaps;
-      const timeDone = this.session.totalLaps === 0 && this.chequered
-        && (car.position === 1 || this.cars.some((c) => c.finished));
-      if (this.session.type === 'race' && (lapsDone || timeDone)) {
-        if (this.session.joker && !car.jokerDone) this.addPenalty(car, JOKER_PENALTY, 'joker lap not served');
-        car.finished = true;
-        // Use the same wall clock as the "leader finished" grace check below;
-        // totalTime excludes countdown/safety time and is not comparable here.
-        car.finishTime = this.time + penaltyTime(car);
-        this.emit(`${car.name} finishes P${car.position}${penaltyTime(car) > 0 ? ` (+${penaltyTime(car)}s)` : ''}`, 'good');
-      }
+    // Lap races end after the distance; a timed race ends for the leader
+    // latched when the clock ran out on its next crossing, then for everyone
+    // else on their next crossing after somebody has finished.
+    const lapsDone = this.session.totalLaps > 0 && car.lap > this.session.totalLaps;
+    const timeDone = this.session.totalLaps === 0 && this.chequered
+      && (car.id === this.chequeredLeaderId || this.cars.some((c) => c.finished));
+    if (this.session.type === 'race' && (lapsDone || timeDone)) {
+      if (this.session.joker && !car.jokerDone) this.addPenalty(car, JOKER_PENALTY, 'joker lap not served');
+      car.finished = true;
+      // Order same-frame finishes by the exact moment they crossed, using
+      // the same wall clock as the "leader finished" grace check below.
+      car.finishTime = crossingTime + penaltyTime(car);
+      this.emit(`${car.name} finishes P${car.position}${penaltyTime(car) > 0 ? ` (+${penaltyTime(car)}s)` : ''}`, 'good');
     }
   }
 
