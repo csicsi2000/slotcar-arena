@@ -21,7 +21,16 @@ export type NetMessage =
   | {
     type: 'hello'; name: string; colorIndex?: number; design?: number; setup?: CarSetup;
     token?: string; spectator?: boolean;
+    /** Resume handshake: the newest snapshot counter this guest saw before
+     * its link dropped, so the host can replay what it missed. */
+    resume?: number;
+    /** The room PIN, when the host set one. */
+    pin?: string;
+    /** After a host migration: the car this guest drove under the old host. */
+    claim?: number;
   }
+  /** Host → guest: the join was refused (room full, wrong PIN). */
+  | { type: 'reject'; reason: string }
   /** Guest → host: the driver changed their name / paint / body / setup in the menu. */
   | { type: 'profile'; name: string; colorIndex: number; design: number; setup?: CarSetup }
   /** Host → guest: your car (or -1 when spectating). */
@@ -39,15 +48,26 @@ export type NetMessage =
   | { type: 'pong'; t: number }
   /** Guest → host: vote for an immediate rematch on the results screen. */
   | { type: 'rematch'; want: boolean }
-  | { type: 'map'; map: MapDefinition }
+  /** `checksum` lets the guest verify the circuit arrived intact. */
+  | { type: 'map'; map: MapDefinition; checksum?: string }
   | {
     type: 'input'; seq: number; throttle: number; laneChangeHeld: boolean;
     horn?: boolean;
-    /** Latest pit-crew quick-time grade: [sequence number, grade]. */
+    /** Legacy self-graded pit-crew result; the host ignores it. */
     qte?: [number, number];
+    /** Latest pit-crew dial press: [sequence number, dial clock in ms]. */
+    press?: [number, number];
   }
   | { type: 'ready'; ready: boolean }
-  | { type: 'state'; snapshot: RaceSnapshot };
+  /** Host → guest: a snapshot. `n` counts up per broadcast, so a guest on
+   * the unordered state channel can drop one that arrives late. */
+  | { type: 'state'; snapshot: RaceSnapshot; n?: number }
+  /** Host → guest: a short notice for the guest's screen (host backgrounded,
+   * host migrating…). */
+  | { type: 'notice'; text: string; kind?: 'info' | 'warn' | 'good' }
+  /** Host → guest: a race event the guest missed while it was away, replayed
+   * after a resume handshake. */
+  | { type: 'missed'; events: { text: string; kind: 'info' | 'warn' | 'penalty' | 'good' }[] };
 
 export interface P2PHandlers {
   onMessage(peerId: number, msg: NetMessage): void;
@@ -71,7 +91,16 @@ interface Peer {
   lastSeen?: number;
   /** "This player left" has already been reported for this peer. */
   lost?: boolean;
+  /** Unordered side channel for snapshots, so one lost packet never holds
+   * every later snapshot back behind it (no head-of-line blocking). */
+  stateChannel?: RTCDataChannel;
+  stateConn?: DataConnection;
+  /** Room guests: pairs the main connection with its state connection. */
+  pairKey?: string;
 }
+
+/** Label of the unordered snapshot channel. */
+const STATE_LABEL = 'slotcar-state';
 
 const PREFIX = 'SCA1:';
 /** Marks an invite/reply link: `#sca=<encoded code>` at the end of the game URL. */
@@ -313,6 +342,23 @@ export class P2P implements Handshake {
     return peer;
   }
 
+  /** Inbound frames on any channel of a peer. */
+  private receive(peer: Peer, data: unknown): void {
+    if (typeof data !== 'string') return;
+    this.touch(peer);
+    try {
+      const msg = validateNetMessage(JSON.parse(data));
+      if (msg) this.handlers.onMessage(peer.id || 0, msg);
+    } catch (err) {
+      console.warn('Malformed network message', err);
+    }
+  }
+
+  private attachStateChannel(peer: Peer, channel: RTCDataChannel): void {
+    peer.stateChannel = channel;
+    channel.onmessage = (event) => this.receive(peer, event.data);
+  }
+
   private attachChannel(peer: Peer, channel: RTCDataChannel): void {
     peer.channel = channel;
     channel.onopen = () => {
@@ -322,16 +368,7 @@ export class P2P implements Handshake {
     channel.onclose = () => {
       this.reportDisconnect(peer);
     };
-    channel.onmessage = (event) => {
-      if (typeof event.data !== 'string') return;
-      this.touch(peer);
-      try {
-        const msg = validateNetMessage(JSON.parse(event.data));
-        if (msg) this.handlers.onMessage(peer.id || 0, msg);
-      } catch (err) {
-        console.warn('Malformed network message', err);
-      }
-    };
+    channel.onmessage = (event) => this.receive(peer, event.data);
   }
 
   // ---------- Rooms (PeerJS signalling) ----------
@@ -345,9 +382,9 @@ export class P2P implements Handshake {
    * Host: open a room on the public PeerJS server and accept every guest who
    * connects to it, for as long as the session lasts. Resolves with the code.
    */
-  async hostRoom(): Promise<string> {
+  async hostRoom(code?: string): Promise<string> {
     if (this.hostInFlight) return this.hostInFlight;
-    const task = this.openRoom();
+    const task = this.openRoom(code);
     this.hostInFlight = task;
     try {
       return await task;
@@ -356,11 +393,15 @@ export class P2P implements Handshake {
     }
   }
 
-  private async openRoom(): Promise<string> {
+  private async openRoom(wanted?: string): Promise<string> {
     if (this.role !== 'host') throw new Error('Only the host can open a room');
     if (this.roomCode && this.roomPeer && !this.roomPeer.destroyed) return this.roomCode;
-    for (let attempt = 0; attempt < 4; attempt++) {
-      const code = generateRoomCode();
+    // Host migration reclaims a given code: the old host's registration can
+    // linger on the server for a little while, so keep trying it.
+    const attempts = wanted ? 8 : 4;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      if (wanted && attempt > 0) await new Promise((r) => window.setTimeout(r, 2500));
+      const code = wanted ?? generateRoomCode();
       const peer = await createPeerJs(roomPeerId(code), this.roomIceServers());
       try {
         await new Promise<void>((resolve, reject) => {
@@ -393,8 +434,27 @@ export class P2P implements Handshake {
     throw new Error('Could not reserve a room code — try again');
   }
 
+  /** Host: state connections that arrived before their main connection. */
+  private orphanState = new Map<string, DataConnection>();
+
   private acceptRoomGuest(conn: DataConnection): void {
-    const peer: Peer = { id: 0, conn };
+    const meta = (conn.metadata ?? {}) as { pair?: unknown; state?: unknown };
+    const pair = typeof meta.pair === 'string' ? meta.pair.slice(0, 40) : undefined;
+    if (meta.state === true) {
+      // The unordered snapshot side channel of a guest: pair it with that
+      // guest's main connection (which may not be open yet).
+      const owner = pair ? [...this.peers.values()].find((p) => p.pairKey === pair) : undefined;
+      if (owner) owner.stateConn = conn;
+      else if (pair) this.orphanState.set(pair, conn);
+      conn.on('data', (data) => { if (owner) this.receive(owner, data); });
+      conn.on('close', () => { if (pair) this.orphanState.delete(pair); });
+      return;
+    }
+    const peer: Peer = { id: 0, conn, pairKey: pair };
+    if (pair && this.orphanState.has(pair)) {
+      peer.stateConn = this.orphanState.get(pair);
+      this.orphanState.delete(pair);
+    }
     conn.on('open', () => {
       if (this.closed) { conn.close(); return; }
       peer.id = this.nextPeerId++;
@@ -447,8 +507,14 @@ export class P2P implements Handshake {
           room.destroy();
           reject(new Error(peerErrorText(err)));
         } else {
-          // Connected: the room service is no longer needed by a guest.
-          room.disconnect();
+          // Connected. The room service is no longer needed by a guest once
+          // the snapshot side channel is up too (or has had time to be).
+          const leaveRoom = () => { if (!room.destroyed && !room.disconnected) room.disconnect(); };
+          const state = this.guestPeer?.stateConn;
+          if (state && !state.open) {
+            const t = window.setTimeout(leaveRoom, 5000);
+            state.once('open', () => { window.clearTimeout(t); leaveRoom(); });
+          } else leaveRoom();
           this.handlers.onConnected(-1);
           resolve();
         }
@@ -457,8 +523,14 @@ export class P2P implements Handshake {
       room.once('error', fail);
       room.once('open', () => {
         if (settled) return;
-        const conn = room.connect(roomPeerId(code), { reliable: true, serialization: 'raw' });
-        const peer: Peer = { id: 0, conn };
+        const pair = uid('p_');
+        const conn = room.connect(roomPeerId(code), { reliable: true, serialization: 'raw', metadata: { pair } });
+        // Unordered side channel for snapshots (see Peer.stateConn).
+        const stateConn = room.connect(roomPeerId(code), {
+          reliable: false, serialization: 'raw', label: STATE_LABEL, metadata: { pair, state: true },
+        });
+        const peer: Peer = { id: 0, conn, stateConn, pairKey: pair };
+        stateConn.on('data', (data) => this.receive(peer, data));
         this.guestPeer = peer;
         this.wireRoomConnection(peer, conn);
         timer = window.setTimeout(() => {
@@ -470,16 +542,7 @@ export class P2P implements Handshake {
   }
 
   private wireRoomConnection(peer: Peer, conn: DataConnection): void {
-    conn.on('data', (data) => {
-      if (typeof data !== 'string') return;
-      this.touch(peer);
-      try {
-        const msg = validateNetMessage(JSON.parse(data));
-        if (msg) this.handlers.onMessage(peer.id || 0, msg);
-      } catch (err) {
-        console.warn('Malformed network message', err);
-      }
-    });
+    conn.on('data', (data) => this.receive(peer, data));
     conn.on('close', () => {
       if (!peer.id) this.handlers.onLog('Lost the connection to the host');
       this.reportDisconnect(peer);
@@ -510,6 +573,7 @@ export class P2P implements Handshake {
 
   private leaveGuestPeer(): void {
     if (!this.guestPeer) return;
+    this.guestPeer.stateConn?.close();
     this.guestPeer.conn?.close();
     this.guestPeer.channel?.close();
     this.guestPeer.pc?.close();
@@ -524,6 +588,9 @@ export class P2P implements Handshake {
     const peer = this.createPeer();
     const channel = peer.pc.createDataChannel('slotcar', { ordered: true });
     this.attachChannel(peer, channel);
+    // Snapshots go on their own unordered, no-retransmit channel: a stale
+    // snapshot is worthless, so a lost one is simply skipped.
+    this.attachStateChannel(peer, peer.pc.createDataChannel(STATE_LABEL, { ordered: false, maxRetransmits: 0 }));
     const pc = peer.pc;
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
@@ -564,7 +631,10 @@ export class P2P implements Handshake {
     const peer = this.createPeer();
     const pc = peer.pc;
     peer.id = 0;
-    pc.ondatachannel = (event) => this.attachChannel(peer, event.channel);
+    pc.ondatachannel = (event) => {
+      if (event.channel.label === STATE_LABEL) this.attachStateChannel(peer, event.channel);
+      else this.attachChannel(peer, event.channel);
+    };
     await pc.setRemoteDescription(desc);
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
@@ -585,24 +655,61 @@ export class P2P implements Handshake {
 
   // ---------- Shared ----------
 
+  /** Bytes handed to the transport, for the network overlay. */
+  bytesSent = 0;
+
   send(peerId: number | null, msg: NetMessage): void {
     const targets = peerId === null
       ? [...this.peers.values()]
       : [...this.peers.values()].filter((p) => p.id === peerId);
-    for (const peer of targets) this.sendTo(peer, msg);
+    if (targets.length === 0) return;
+    // Serialise once for the whole room, not once per guest.
+    const text = JSON.stringify(msg);
+    const unordered = msg.type === 'state';
+    for (const peer of targets) this.sendText(peer, text, unordered);
   }
 
   /** Guest -> host. */
   sendToHost(msg: NetMessage): void {
-    if (this.guestPeer) this.sendTo(this.guestPeer, msg);
+    if (this.guestPeer) this.sendText(this.guestPeer, JSON.stringify(msg), false);
   }
 
-  private sendTo(peer: Peer, msg: NetMessage): void {
-    if (peer.conn) {
-      if (peer.conn.open) void peer.conn.send(JSON.stringify(msg));
-    } else if (peer.channel?.readyState === 'open') {
-      peer.channel.send(JSON.stringify(msg));
+  private sendText(peer: Peer, text: string, unordered: boolean): void {
+    this.bytesSent += text.length;
+    if (unordered) {
+      if (peer.stateConn?.open) { void peer.stateConn.send(text); return; }
+      if (peer.stateChannel?.readyState === 'open') {
+        try { peer.stateChannel.send(text); return; } catch { /* fall back to the main channel */ }
+      }
     }
+    if (peer.conn) {
+      if (peer.conn.open) void peer.conn.send(text);
+    } else if (peer.channel?.readyState === 'open') {
+      peer.channel.send(text);
+    }
+  }
+
+  /** Back from the back/forward cache: re-register the room, or report a
+   * dead host link so the guest reconnects. */
+  resume(): void {
+    if (this.closed) return;
+    if (this.roomPeer && !this.roomPeer.destroyed && this.roomPeer.disconnected && this.role === 'host') {
+      this.roomPeer.reconnect();
+    }
+    if (this.role === 'guest' && this.guestPeer && !P2P.isOpen(this.guestPeer)) this.reportDisconnect(this.guestPeer);
+  }
+
+  /** Host: close one guest's link (a refused join). */
+  dropPeer(peerId: number): void {
+    const peer = this.peers.get(peerId);
+    if (!peer) return;
+    peer.lost = true;
+    this.peers.delete(peerId);
+    peer.stateConn?.close();
+    peer.stateChannel?.close();
+    peer.conn?.close();
+    peer.channel?.close();
+    peer.pc?.close();
   }
 
   private static isOpen(peer: Peer): boolean {
@@ -621,7 +728,11 @@ export class P2P implements Handshake {
       clearInterval(this.watchdog);
       this.watchdog = null;
     }
+    for (const conn of this.orphanState.values()) conn.close();
+    this.orphanState.clear();
     for (const peer of [...this.peers.values(), ...this.pending, ...(this.guestPeer ? [this.guestPeer] : [])]) {
+      peer.stateConn?.close();
+      peer.stateChannel?.close();
       peer.conn?.close();
       peer.channel?.close();
       peer.pc?.close();

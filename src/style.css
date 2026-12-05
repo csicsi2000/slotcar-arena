@@ -1113,3 +1113,21 @@ html.mobile-ui .pit-qte svg { width: 120px; height: 120px; }
 .stats-card-name { font-weight: 700; margin-top: 4px; }
 .stats-card-value { font-family: 'Rajdhani'; font-weight: 700; font-size: 18px; color: var(--accent); margin-top: 2px; }
 @media (max-width: 560px) { .stats-bar-row { grid-template-columns: 1fr 52px; } .stats-bar { grid-column: 1 / -1; grid-row: 2; } }
+
+/* ---------- Network quality overlay ---------- */
+.net-overlay {
+  position: absolute; left: 50%; bottom: calc(8px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  z-index: 4; pointer-events: none; font: 600 11px/1.3 system-ui, sans-serif; color: #cfd8e6;
+  background: rgba(8, 11, 18, 0.62); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 999px;
+  padding: 3px 10px; white-space: nowrap;
+}
+.net-overlay .q { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 2px; background: #f2c94c; }
+.net-overlay .q.good { background: #3ddc84; }
+.net-overlay .q.bad { background: #ff5a5a; }
+.net-banner {
+  position: absolute; left: 50%; top: calc(14px + env(safe-area-inset-top)); transform: translateX(-50%);
+  z-index: 30; display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-radius: 10px;
+  background: rgba(40, 12, 12, 0.92); color: #ffe3e3; border: 1px solid rgba(255, 90, 90, 0.5);
+  font: 600 13px/1.3 system-ui, sans-serif; pointer-events: auto;
+}
+.net-banner .btn { padding: 5px 10px; font-size: 12px; }

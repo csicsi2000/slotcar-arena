@@ -232,6 +232,55 @@ export class RaceManager {
     return car;
   }
 
+  /**
+   * Host migration: rebuild the authority from the last snapshot the new
+   * host received. Cars come back where they were, with their laps, times,
+   * fuel and tyres; `mapId` renumbers cars (the new host's own car must be
+   * id 0) and `robots` marks the cars an AI now drives.
+   */
+  restore(snap: RaceSnapshot, mapId: (id: number) => number, robots: Set<number>): void {
+    this.cars.length = 0;
+    this.benched = [];
+    this.grid = [];
+    this.session = {
+      ...snap.session,
+      results: snap.session.results.map((r) => ({ ...r, carId: mapId(r.carId) })),
+    };
+    this.time = snap.t;
+    for (const v of snap.cars) {
+      if (v.ghost) continue;
+      const id = mapId(v.id);
+      const car = createCar(id, v.name, v.colorIndex, this.track, v.s, v.lane, robots.has(id), v.design, v.setup);
+      car.s = this.track.wrapS(v.s);
+      car.prevS = car.s;
+      car.speed = v.speed;
+      car.lateral = v.lateral;
+      car.inPit = v.inPit;
+      car.lap = v.lap;
+      car.position = v.position;
+      car.bestLap = v.bestLap;
+      car.lastLap = v.lastLap;
+      car.laps = [...v.laps];
+      car.fuel = v.fuel;
+      car.wear = v.wear;
+      car.finished = v.finished;
+      car.pitRequest = v.pitRequest;
+      car.pitTimer = v.pitTimer;
+      car.jokerDone = !!v.jokerDone;
+      car.lapStartTime = this.time;
+      if (v.penalties > 0) car.penalties = [{ seconds: v.penalties, reason: 'carried over', lap: v.lap }];
+      this.cars.push(car);
+    }
+    this.grid = snap.grid.map(mapId).filter((id) => this.cars.some((c) => c.id === id));
+    for (const car of this.cars) if (!this.grid.includes(car.id)) this.grid.push(car.id);
+    this.safety = { ...snap.safety };
+    this.weekendActive = snap.weekend.active;
+    this.weekendStage = snap.weekend.stage;
+    this.readyCarIds = snap.weekend.readyCarIds.map(mapId);
+    this.events = [];
+    this.emit('The room changed hands — the race goes on', 'info');
+  }
+
   /** Take a car out of the session altogether (a guest who left). */
   removeCar(id: number): void {
     const index = this.cars.findIndex((c) => c.id === id);

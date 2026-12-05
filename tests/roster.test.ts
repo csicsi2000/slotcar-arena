@@ -152,16 +152,29 @@ describe('Roster: lobby, rematch and inputs', () => {
     expect([...roster.lobbyReady]).toEqual([1, 2]);
   });
 
-  it('applies a pit-crew grade once per sequence number', () => {
+  it('never trusts a guest-judged pit-crew grade, only its press time', () => {
     const roster = withGuest();
-    roster.applyInput(1, { throttle: 1, laneChangeHeld: true, horn: true, qte: [10, 2] });
+    roster.applyInput(1, { throttle: 1, laneChangeHeld: true, horn: true, qte: [10, 3] });
     const input = roster.remoteInput(1);
-    expect(input).toMatchObject({ throttle: 1, laneChangeHeld: true, horn: true, pitQte: 2 });
-    input.pitQte = 0;
-    roster.applyInput(1, { throttle: 0.5, laneChangeHeld: false, qte: [10, 2] });
-    expect(input).toMatchObject({ throttle: 0.5, laneChangeHeld: false, horn: false, pitQte: 0 });
-    roster.applyInput(1, { throttle: 0.5, laneChangeHeld: false, qte: [11, 9] });
-    expect(input.pitQte).toBe(3);
+    expect(input).toMatchObject({ throttle: 1, laneChangeHeld: true, horn: true, pitQte: 0 });
+    expect(roster.takePress(1)).toBeUndefined();
+    roster.applyInput(1, { throttle: 0.5, laneChangeHeld: false, press: [10, 1250] });
+    expect(roster.takePress(1)).toBeCloseTo(1.25);
+    expect(roster.takePress(1)).toBeUndefined();
+    // The same press sequence number is taken once only.
+    roster.applyInput(1, { throttle: 0.5, laneChangeHeld: false, press: [10, 1300] });
+    expect(roster.takePress(1)).toBeUndefined();
+    roster.applyInput(1, { throttle: 0.5, laneChangeHeld: false, press: [11, Number.NaN] });
+    expect(roster.takePress(1)).toBeUndefined();
+  });
+
+  it('tracks the newest input sequence and counts lost inputs', () => {
+    const roster = withGuest();
+    roster.applyInput(1, { throttle: 0, laneChangeHeld: false, seq: 4 });
+    roster.applyInput(1, { throttle: 0, laneChangeHeld: false, seq: 8 });
+    roster.applyInput(1, { throttle: 0, laneChangeHeld: false, seq: 6 });
+    expect(roster.lastSeq.get(1)).toBe(8);
+    expect(roster.lostInputs.get(1)).toBe(3);
   });
 
   it('coerces a malformed input instead of letting NaN reach the simulation', () => {

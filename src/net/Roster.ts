@@ -33,7 +33,12 @@ export interface RemoteInputMessage {
   throttle: number;
   laneChangeHeld: boolean;
   horn?: boolean;
+  /** Legacy: a grade the guest judged itself. Never trusted any more. */
   qte?: [number, number];
+  /** Pit-crew dial press: [sequence number, guest dial clock in ms]. */
+  press?: [number, number];
+  /** Sequence number of this input message. */
+  seq?: number;
 }
 
 /**
@@ -65,10 +70,21 @@ export class Roster {
   readonly lobbyReady = new Set<number>();
   /** Host: the latest input streamed for each guest car. */
   readonly remoteInputs = new Map<number, CarInput>();
+  /** Host after a migration: cars of the old room whose drivers may claim
+   * them back by id when they reconnect. */
+  readonly claimable = new Set<number>();
   /** Host: when each guest car last sent an input, on the host's clock. */
   readonly lastInputAt = new Map<number, number>();
-  /** Host: the last pit-crew grade sequence number applied per car. */
+  /** Host: the last pit-crew press sequence number taken per car. */
   readonly qteSeen = new Map<number, number>();
+  /** Host: a pit-crew press waiting to be graded by the host's own dial,
+   * as the guest's dial clock in seconds. */
+  readonly pendingPress = new Map<number, number>();
+  /** Host: the newest input sequence number processed per guest car, echoed
+   * in snapshots so the guest can replay what is still unacknowledged. */
+  readonly lastSeq = new Map<number, number>();
+  /** Host: input messages that never arrived, per guest car. */
+  readonly lostInputs = new Map<number, number>();
   /** Host: the car id the next new guest gets. */
   private nextCarId = 1;
 
@@ -85,6 +101,10 @@ export class Roster {
     this.lobbyReady.clear();
     this.remoteInputs.clear();
     this.lastInputAt.clear();
+    this.claimable.clear();
+    this.pendingPress.clear();
+    this.lastSeq.clear();
+    this.lostInputs.clear();
   }
 
   /** Everyone in the room for the network panel; spectators are marked. */
@@ -142,6 +162,9 @@ export class Roster {
       this.lobbyReady.delete(carId);
       this.remoteInputs.delete(carId);
       this.lastInputAt.delete(carId);
+      this.pendingPress.delete(carId);
+      this.lastSeq.delete(carId);
+      this.lostInputs.delete(carId);
       this.pings.delete(carId);
     }
     return carId;
@@ -220,15 +243,36 @@ export class Roster {
     input.laneChangeHeld = msg.laneChangeHeld === true;
     input.horn = !!msg.horn;
     this.lastInputAt.set(carId, now);
-    const qte = msg.qte;
-    if (Array.isArray(qte) && qte.length >= 2) {
-      const seq = Number(qte[0]);
-      const grade = Number(qte[1]);
-      if (Number.isFinite(seq) && seq !== this.qteSeen.get(carId)) {
-        this.qteSeen.set(carId, seq);
-        input.pitQte = Number.isFinite(grade) ? clamp(Math.round(grade), 0, 3) : 0;
+    const seq = Number(msg.seq);
+    if (Number.isFinite(seq)) {
+      const last = this.lastSeq.get(carId);
+      if (last === undefined || seq > last) {
+        // Gaps in the sequence are inputs the network lost.
+        if (last !== undefined && seq > last + 1) {
+          this.lostInputs.set(carId, (this.lostInputs.get(carId) ?? 0) + Math.min(1000, seq - last - 1));
+        }
+        this.lastSeq.set(carId, seq);
       }
     }
+    // A grade the guest judged itself is ignored: only *when* it pressed
+    // travels, and the host grades that against its own dial.
+    const press = msg.press;
+    if (Array.isArray(press) && press.length >= 2) {
+      const pressSeq = Number(press[0]);
+      const at = Number(press[1]);
+      if (Number.isFinite(pressSeq) && Number.isFinite(at) && at >= 0
+          && pressSeq !== this.qteSeen.get(carId)) {
+        this.qteSeen.set(carId, pressSeq);
+        this.pendingPress.set(carId, at / 1000);
+      }
+    }
+  }
+
+  /** Host: take the press waiting for a car, if any. */
+  takePress(carId: number): number | undefined {
+    const at = this.pendingPress.get(carId);
+    this.pendingPress.delete(carId);
+    return at;
   }
 
   /**

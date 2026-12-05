@@ -21,7 +21,9 @@ import {
   championshipTableHtml, showChampionship, showSettings, showTimeTrial, showTutorial,
 } from '../ui/Panels';
 import { AIDriver } from '../game/AIDriver';
-import { PitQte, QTE_NONE } from '../game/PitQte';
+import { PitQte, pitQteSeed, qteLagWindow, QTE_NONE, seededRandom } from '../game/PitQte';
+import { NetOverlay } from '../ui/NetOverlay';
+import { BackgroundTicker } from './BackgroundTicker';
 import { hornLevel, SoundManager } from '../audio/SoundManager';
 import { cleanName, loadProfile, sanitizeProfile, saveProfile, type PlayerProfile } from './Profile';
 import { InputController } from './Input';
@@ -42,6 +44,8 @@ import {
 const HIGHLIGHT_GAP = 25;
 
 const AI_BASE = 100;
+/** The most guest drivers one room takes (spectators are not counted). */
+const MAX_GUESTS = 11;
 /** Player 2's car in split screen. */
 const P2_ID = 50;
 
@@ -103,10 +107,25 @@ export class Game {
   private qteLaneWasHeld = [false, false];
   /** Host/solo: a local grade waiting for the next simulation step. */
   private pendingQte = [QTE_NONE, QTE_NONE];
-  /** Guest: the latest grade, resent with every input until the host has
-   * surely seen it; the host dedupes by sequence number. */
-  private qteSeq = Math.floor(Math.random() * 1e9);
-  private qteGrade = QTE_NONE;
+  /** The seed each local dial was built with (one per pit stop). */
+  private qteSeeds = [-1, -1];
+  /** Guest: the latest dial press [sequence, dial clock ms], resent with
+   * every input until the host has surely seen it; the host dedupes by
+   * sequence number and grades the press on its own mirror of the dial. */
+  private qteSeq = Math.floor(Math.random() * 1e6);
+  private qtePress: [number, number] | null = null;
+  /** Host: a mirror of every guest's pit-crew dial, graded here. */
+  private hostQtes = new Map<number, { seed: number; qte: PitQte }>();
+  /** Drives a hidden host tab's simulation (rAF stops in the background). */
+  private ticker = new BackgroundTicker(() => this.tick(performance.now(), false));
+  private netOverlay!: NetOverlay;
+  private lastOverlayAt = 0;
+  /** A frozen solo scene has been drawn once; skip redrawing it. */
+  private pausedRendered = false;
+  /** Host: optional PIN for the room. */
+  private roomPin = localStorage.getItem('slotcar.roomPin') ?? '';
+  /** Host migration in progress (guest promoted, or waiting for one). */
+  private migrating = false;
   private aiDrivers = new Map<number, AIDriver>();
   private aiCount = 2;
   private safetyCarEnabled = localStorage.getItem('slotcar.safetycar') === 'on';
@@ -177,11 +196,28 @@ export class Game {
     this.ui.broadcast.setTrack(this.track);
     this.applySettings();
     this.createAuthority();
-    window.addEventListener('resize', () => this.renderer.resize());
+    window.addEventListener('resize', () => {
+      this.renderer.resize();
+      this.pausedRendered = false;
+    });
+    this.netOverlay = new NetOverlay(uiRoot, {
+      retry: () => this.net.retryHost(),
+      exit: () => this.leaveNetwork(),
+    });
     // Closing the tab tears the data channels down cleanly, so the others
     // see the driver leave at once instead of after a long ICE timeout,
-    // and a host's room code is released on the PeerJS server.
-    window.addEventListener('pagehide', () => this.net.closeTransport());
+    // and a host's room code is released on the PeerJS server. A page that
+    // goes into the back/forward cache is *not* closing: keep the session
+    // and pick it back up on pageshow.
+    window.addEventListener('pagehide', (event) => {
+      if (!event.persisted) this.net.closeTransport();
+    });
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted) this.net.resumeAfterBfcache();
+    });
+    // A hidden host tab gets no animation frames: keep the room's race
+    // running from a worker tick instead of freezing it for everyone.
+    document.addEventListener('visibilitychange', () => this.onVisibility());
     window.addEventListener(INSTALLABLE_EVENT, () => this.refreshMenu());
     this.ui.showMenu(this.menuData());
     // Opening a shared link joins the race by itself: a `#room=` link
@@ -419,6 +455,26 @@ export class Game {
   // ---------- Main loop ----------
 
   private frame = (now: number): void => {
+    // While the background ticker drives a hidden host tab, this callback
+    // only keeps the chain alive for when the tab comes back.
+    if (!this.ticker.running) this.tick(now, true);
+    requestAnimationFrame(this.frame);
+  };
+
+  /** Host: tab hidden → simulate from the worker tick; visible → rAF. */
+  private onVisibility(): void {
+    this.pausedRendered = false;
+    if (document.hidden && this.role === 'host') {
+      this.ticker.start();
+      if (this.ticker.degraded) this.net.notice('The host switched away — the race may stutter until they are back', 'warn');
+    } else {
+      this.ticker.stop();
+      this.lastFrame = performance.now();
+    }
+  }
+
+  /** One frame: simulation, networking and (when `draw`) rendering. */
+  private tick(now: number, draw: boolean): void {
     const dt = Math.min(0.05, Math.max(0, (now - this.lastFrame) / 1000));
     this.lastFrame = now;
     // The track editor covers the screen: a test drive parked behind it must
@@ -453,13 +509,18 @@ export class Game {
     if (!this.spectator) {
       this.net.streamInput(now, () => ({
         input: active ? this.localInput() : emptyInput(),
-        qte: this.qteGrade !== QTE_NONE ? [this.qteSeq, this.qteGrade] : undefined,
+        press: this.qtePress ?? undefined,
       }));
     }
+    if (now - this.lastOverlayAt > 250) {
+      this.lastOverlayAt = now;
+      this.updateNetOverlay();
+    }
+    // A hidden tab only simulates; nothing on screen to draw.
+    if (!draw) return;
 
     if (this.replay) {
       this.renderReplay(dt);
-      requestAnimationFrame(this.frame);
       return;
     }
 
@@ -467,9 +528,14 @@ export class Game {
     if (this.party && this.snapshot) {
       this.renderBroadcast(dt);
       this.returnToMenuWhenIdle();
-      requestAnimationFrame(this.frame);
       return;
     }
+
+    // A paused solo game (menu, editor) is a still picture: draw it once,
+    // not sixty times a second behind the overlay.
+    const frozen = !simulate && this.role === 'solo';
+    const skipDraw = frozen && this.pausedRendered;
+    this.pausedRendered = frozen;
 
     const local = this.snapshot ? this.localCar(this.snapshot) : undefined;
     // The guest's own car is predicted locally from live input at full frame
@@ -485,7 +551,9 @@ export class Game {
     // The prediction keeps clear of the other cars exactly where they are
     // drawn, so the guest's car never sinks into the one it is following.
     const predicted = active && this.role === 'guest' && this.carIdAssigned && !this.spectator && this.snapshot
-      ? this.predictor.update(dt, this.localInput(), this.snapshot, this.track, now, view?.cars ?? this.snapshot.cars)
+      ? this.predictor.update(
+        dt, this.localInput(), this.snapshot, this.track, now, view?.cars ?? this.snapshot.cars, this.net.inputSeq + 1,
+      )
       : null;
     const driven = predicted ?? local;
     // A frozen frame (menu or editor open) must not leave the engine droning
@@ -518,14 +586,24 @@ export class Game {
       const safety = view ? view.safety : this.snapshot.safety;
       this.recordReplay(dt, cars);
       if (this.mode === 'timetrial') cars = [...cars, ...this.timeTrial.visuals(this.snapshot.session.clock, this.track)];
-      this.renderer.update(dt, cars, this.focusIds(), this.cameraModes, safety, startLights);
-    } else {
+      if (!skipDraw) this.renderer.update(dt, cars, this.focusIds(), this.cameraModes, safety, startLights);
+    } else if (!skipDraw) {
       this.renderer.update(dt, [], this.focusIds(), this.cameraModes);
     }
-    this.renderer.render();
+    if (!skipDraw) this.renderer.render();
     this.returnToMenuWhenIdle();
-    requestAnimationFrame(this.frame);
-  };
+  }
+
+  private updateNetOverlay(): void {
+    if (this.role === 'solo') { this.netOverlay.update(null, null, null, false); return; }
+    const own = this.snapshot?.cars.find((c) => c.id === this.localId);
+    this.netOverlay.update(
+      this.net.stats(),
+      this.role === 'guest' ? this.netBuffer.currentDelay : null,
+      own?.ping ?? null,
+      this.settings.netOverlay !== false && !this.party,
+    );
+  }
 
   /** True while there is something to drive or watch: a live session, a
    * race weekend between its sessions, or a guest's view of the host's room. */
@@ -597,11 +675,22 @@ export class Game {
       const clicked = i === 0 && this.input.takeClickPress();
       const press = (held && !this.qteLaneWasHeld[i]) || tapped || dialTapped || clicked;
       this.qteLaneWasHeld[i] = held;
+      // Each stop's dial is built from a seed both ends of a link can
+      // derive, so the host's mirror shows exactly the dial drawn here.
+      if (inBox && car) {
+        const seed = pitQteSeed(car.id, car.lap);
+        if (seed !== this.qteSeeds[i] || !this.pitQtes[i].isActive) {
+          if (seed !== this.qteSeeds[i]) this.pitQtes[i] = new PitQte(seededRandom(seed));
+          this.qteSeeds[i] = seed;
+        }
+      }
+      const clock = this.pitQtes[i].clock;
       const grade = this.pitQtes[i].update(dt, inBox, inBox && press);
       if (grade !== QTE_NONE) {
         if (this.role === 'guest') {
+          // Only *when* we pressed travels: the host grades it.
           this.qteSeq++;
-          this.qteGrade = grade;
+          this.qtePress = [this.qteSeq, Math.round(clock * 1000)];
         } else {
           this.pendingQte[i] = grade;
         }
@@ -634,6 +723,32 @@ export class Game {
     }
   }
 
+  /**
+   * Host: run a mirror of every guest's pit-crew dial and grade their
+   * presses here. A guest only reports when it pressed; a press stamped
+   * outside the lag window, during the pause after a press, or when the car
+   * is not standing in its box is ignored.
+   */
+  private gradeGuestPitCrews(dt: number): void {
+    if (!this.race) return;
+    for (const carId of this.roster.peerCars.values()) {
+      const car = this.race.getCar(carId);
+      if (!car) continue;
+      const inBox = car.pitTimer > 0 && !car.deslotted;
+      const seed = pitQteSeed(carId, car.lap);
+      let mirror = this.hostQtes.get(carId);
+      if (inBox && (!mirror || mirror.seed !== seed)) {
+        mirror = { seed, qte: new PitQte(seededRandom(seed)) };
+        this.hostQtes.set(carId, mirror);
+      }
+      mirror?.qte.update(dt, inBox, false);
+      const press = this.roster.takePress(carId);
+      if (press === undefined || !inBox || !mirror) continue;
+      const grade = mirror.qte.pressAt(press, qteLagWindow(this.roster.pings.get(carId)));
+      if (grade !== QTE_NONE) this.roster.remoteInput(carId).pitQte = grade;
+    }
+  }
+
   private collectInputs(dt: number, localActive = true): Map<number, CarInput> {
     // A backgrounded guest stops streaming while the host keeps simulating.
     // Release its controls after half a second instead of pinning the last
@@ -650,6 +765,7 @@ export class Game {
       this.pendingQte[i] = QTE_NONE;
     });
     for (const [id, input] of this.roster.remoteInputs) inputs.set(id, input);
+    if (this.role === 'host') this.gradeGuestPitCrews(dt);
     if (this.race) {
       for (const [id, driver] of this.aiDrivers) {
         const car = this.race.getCar(id);
@@ -1139,9 +1255,11 @@ export class Game {
    * the host gets the race ready. Progress shows as toasts; only a failed
    * join falls back to the room panel, where the code can be tried again.
    */
-  private async joinRoomFromLink(code: string): Promise<void> {
-    this.net.spectatorJoin = false;
-    this.setupNetwork('guest', {}, false);
+  private async joinRoomFromLink(code: string, prepared = false): Promise<void> {
+    if (!prepared) {
+      this.net.spectatorJoin = false;
+      this.setupNetwork('guest', {}, false);
+    }
     this.openMenu();
     const session = this.net.generation;
     this.ui.setNetLog(`Joining room ${code}…`);
@@ -1203,6 +1321,8 @@ export class Game {
         if (this.race?.session.phase !== 'finished' || this.ui.editorOpen) return;
         this.startSession('race');
       },
+      roomPin: () => this.roomPin,
+      roomCapacity: () => MAX_GUESTS,
 
       // ----- Guest -----
       localProfile: () => this.profile,
@@ -1255,7 +1375,38 @@ export class Game {
         }
         this.refreshMenu();
       },
+      onReject: (reason) => {
+        const code = this.net.joinedRoom;
+        this.ui.toast(`The host refused the connection: ${reason}`, 'warn');
+        if (/PIN/i.test(reason) && code) {
+          const pin = window.prompt(`Room ${code} is locked. Enter its PIN:`) ?? '';
+          if (pin.trim()) {
+            const spectate = this.net.spectatorJoin;
+            this.net.stop();
+            this.setupNetwork('guest', {}, false);
+            this.net.spectatorJoin = spectate;
+            this.net.pin = pin.trim();
+            void this.joinRoomFromLink(code, true);
+            return;
+          }
+        }
+        this.leaveNetwork();
+      },
+      onHostGone: (code) => this.onHostGone(code),
+      linkChanged: () => this.updateNetOverlay(),
     };
+  }
+
+  /** Guest: reconnecting gave up — the host left. Offer to carry on. */
+  private onHostGone(code: string | null): void {
+    if (this.migrating) return;
+    this.migrating = true;
+    const rehost = window.confirm(
+      `The host left${code ? ` room ${code}` : ''}. Host a new room on this circuit so the others can rejoin?`,
+    );
+    this.migrating = false;
+    if (!rehost) { this.leaveNetwork(); return; }
+    this.setupNetwork('host');
   }
 
   private leaveNetwork(): void {

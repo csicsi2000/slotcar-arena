@@ -293,6 +293,9 @@ export interface CarVisual {
   horn?: boolean;
   /** Round-trip time to the host in ms (remote human drivers only). */
   ping?: number;
+  /** Host: the newest input sequence number it has applied for this
+   * (guest) car, so the guest can replay what is still unacknowledged. */
+  ack?: number;
   /** Garage setup, so a guest predicts its own car with the right physics. */
   setup?: CarSetup;
   /** A time-trial ghost: drawn translucent, never collides. */

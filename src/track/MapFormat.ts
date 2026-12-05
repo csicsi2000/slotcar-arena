@@ -117,6 +117,21 @@ export function validateMap(input: unknown): ValidationResult {
   return { ok: true, errors: [], map };
 }
 
+/**
+ * A short FNV-1a fingerprint of a circuit, sent with the map so a guest can
+ * tell that the circuit arrived intact (and a room can advertise which
+ * circuit it runs).
+ */
+export function mapChecksum(map: MapDefinition): string {
+  const text = JSON.stringify(map);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
 export function serializeMap(map: MapDefinition): string {
   return JSON.stringify(map, null, 2);
 }

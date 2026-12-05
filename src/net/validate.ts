@@ -165,6 +165,7 @@ function sanitizeCar(raw: unknown): CarVisual | null {
     ...(r.parked === true ? { parked: true } : {}),
     ...(Number.isFinite(Number(r.draft)) ? { draft: unit(r.draft) } : {}),
     ...(Number.isFinite(Number(r.tandem)) ? { tandem: unit(r.tandem) } : {}),
+    ...(Number.isFinite(Number(r.ack)) ? { ack: Math.max(0, int(r.ack)) } : {}),
   };
 }
 
@@ -250,8 +251,30 @@ export function validateNetMessage(raw: unknown): NetMessage | null {
         ...(r.setup && typeof r.setup === 'object' ? { setup: carSetup(r.setup) } : {}),
         ...(typeof r.token === 'string' ? { token: str(r.token, '', 80) } : {}),
         ...(r.spectator === true ? { spectator: true } : {}),
+        ...(Number.isFinite(Number(r.resume)) ? { resume: Math.max(0, int(r.resume)) } : {}),
+        ...(typeof r.pin === 'string' ? { pin: str(r.pin, '', 12) } : {}),
+        ...(Number.isFinite(Number(r.claim)) ? { claim: int(r.claim) } : {}),
       };
     }
+    case 'reject':
+      return { type: 'reject', reason: str(r.reason, 'The host refused the connection', MAX_TEXT) };
+    case 'notice':
+      if (typeof r.text !== 'string') return null;
+      return {
+        type: 'notice', text: str(r.text, '', MAX_TEXT),
+        kind: r.kind === 'warn' || r.kind === 'good' ? r.kind : 'info',
+      };
+    case 'missed':
+      return {
+        type: 'missed',
+        events: Array.isArray(r.events)
+          ? r.events.slice(0, 30).map((item) => {
+            const e = obj(item);
+            return e && typeof e.text === 'string'
+              ? { text: str(e.text, '', MAX_TEXT * 2), kind: eventKind(e.kind) } : null;
+          }).filter((e): e is { text: string; kind: GameEvent['kind'] } => !!e)
+          : [],
+      };
     case 'profile':
       if (typeof r.name !== 'string') return null;
       return {
@@ -297,13 +320,19 @@ export function validateNetMessage(raw: unknown): NetMessage | null {
       return { type: 'rematch', want: bool(r.want) };
     case 'map': {
       const map = sanitizeMap(r.map);
-      return map ? { type: 'map', map } : null;
+      return map ? {
+        type: 'map', map, ...(typeof r.checksum === 'string' ? { checksum: str(r.checksum, '', 16) } : {}),
+      } : null;
     }
     case 'input': {
       if (!Number.isFinite(Number(r.seq))) return null;
       const qte = Array.isArray(r.qte) && r.qte.length >= 2
         && Number.isFinite(Number(r.qte[0])) && Number.isFinite(Number(r.qte[1]))
         ? [Math.max(0, int(r.qte[0])), Math.max(0, Math.min(3, int(r.qte[1])))] as [number, number]
+        : undefined;
+      const press = Array.isArray(r.press) && r.press.length >= 2
+        && Number.isFinite(Number(r.press[0])) && Number.isFinite(Number(r.press[1]))
+        ? [Math.max(0, int(r.press[0])), Math.max(0, Math.min(600_000, num(r.press[1])))] as [number, number]
         : undefined;
       return {
         type: 'input',
@@ -312,13 +341,16 @@ export function validateNetMessage(raw: unknown): NetMessage | null {
         laneChangeHeld: bool(r.laneChangeHeld),
         horn: bool(r.horn),
         ...(qte ? { qte } : {}),
+        ...(press ? { press } : {}),
       };
     }
     case 'ready':
       return { type: 'ready', ready: bool(r.ready) };
     case 'state': {
       const snapshot = sanitizeSnapshot(r.snapshot);
-      return snapshot ? { type: 'state', snapshot } : null;
+      return snapshot ? {
+        type: 'state', snapshot, ...(Number.isFinite(Number(r.n)) ? { n: Math.max(0, int(r.n)) } : {}),
+      } : null;
     }
     default:
       return null;

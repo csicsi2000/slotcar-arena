@@ -30,6 +30,8 @@ export interface GameSettings {
   raceMode: RaceMode;
   /** The first-launch tutorial has been seen (or skipped). */
   tutorialDone: boolean;
+  /** Show the network-quality strip in multiplayer. */
+  netOverlay?: boolean;
 }
 
 export const SETTINGS_KEY = 'slotcar.settings';
@@ -115,6 +117,7 @@ export function sanitizeSettings(raw: unknown): GameSettings {
     raceLength: RACE_LENGTH_OPTIONS.some((o) => o.id === r.raceLength) ? r.raceLength : base.raceLength,
     raceMode: RACE_MODE_OPTIONS.some((o) => o.id === r.raceMode) ? r.raceMode : base.raceMode,
     tutorialDone: r.tutorialDone === true,
+    netOverlay: r.netOverlay !== false,
   };
 }
 

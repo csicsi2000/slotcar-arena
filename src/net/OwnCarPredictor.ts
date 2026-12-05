@@ -42,12 +42,39 @@ export class OwnCarPredictor {
   private suspended = false;
   /** Local arrival time (seconds) of the last reconciled snapshot. */
   private lastReconcile = 0;
+  /** Inputs the ghost stepped with, tagged with the sequence number of the
+   * input message that carries them to the host. Those the host has not
+   * acknowledged yet are replayed on top of each snapshot. */
+  private history: { seq: number; dt: number; input: CarInput }[] = [];
+  /** The session context of the last predicted frame, for replays. */
+  private lastCtx: Omit<PhysicsContext, 'track' | 'cars'> | null = null;
 
   /** Forget everything (map change, leave, reconnect). */
   clear(): void {
     this.car = null;
     this.suspended = false;
     this.lastReconcile = 0;
+    this.history = [];
+    this.lastCtx = null;
+  }
+
+  /** Unacknowledged frames waiting on the host (for tests and the overlay). */
+  get pendingFrames(): number { return this.history.length; }
+
+  /**
+   * Re-run the frames the host has not seen yet on top of its newest state,
+   * so the ghost is corrected toward where the host *will* have the car once
+   * those inputs land, not toward where it was a round trip ago.
+   */
+  private replayFrom(v: CarVisual, track: TrackModel): CarState | null {
+    const ack = v.ack;
+    if (ack === undefined || !this.lastCtx) return null;
+    this.history = this.history.filter((h) => h.seq > ack);
+    if (this.history.length === 0) return null;
+    const car = this.build(v, track);
+    const ctx: PhysicsContext = { ...this.lastCtx, track, cars: [car] };
+    for (const frame of this.history) stepCar(car, frame.input, frame.dt, ctx);
+    return car;
   }
 
   /**
@@ -69,7 +96,12 @@ export class OwnCarPredictor {
       return;
     }
     const car = this.car;
-    const ds = track.signedDistance(car.s, v.s);
+    // Target: the host's state with our unacknowledged inputs replayed on
+    // top. Without an ack (an older host) it is the host state itself.
+    const replayed = this.replayFrom(v, track);
+    const targetS = replayed && !replayed.deslotted ? replayed.s : v.s;
+    const targetSpeed = replayed && !replayed.deslotted ? replayed.speed : v.speed;
+    const ds = track.signedDistance(car.s, targetS);
     const worldJump = Math.hypot(v.world.x - car.world.x, v.world.z - car.world.z);
     // Discrete disagreements: the host settled into a lane the ghost never
     // took (a zone crossing the ghost missed), a pit state it never armed,
@@ -86,7 +118,7 @@ export class OwnCarPredictor {
     const posA = 1 - Math.exp(-dtRec / S_TAU);
     const spdA = 1 - Math.exp(-dtRec / SPEED_TAU);
     car.s = track.wrapS(car.s + ds * posA);
-    car.speed = lerp(car.speed, v.speed, spdA);
+    car.speed = lerp(car.speed, targetSpeed, spdA);
     // Host-owned scalars the ghost's physics reads but cannot predict.
     car.wear = v.wear;
     car.fuel = v.fuel;
@@ -110,7 +142,7 @@ export class OwnCarPredictor {
    */
   update(
     dt: number, input: CarInput, snap: RaceSnapshot, track: TrackModel, nowWallMs: number,
-    others: readonly CarVisual[] = snap.cars,
+    others: readonly CarVisual[] = snap.cars, seq = -1,
   ): CarVisual | null {
     const car = this.car;
     if (!car || this.suspended) return null;
@@ -137,6 +169,12 @@ export class OwnCarPredictor {
       consumption: session.consumption ?? 1,
       ...(session.joker ? { pitStopTime: JOKER_STOP_TIME } : {}),
     };
+    const { track: _t, cars: _c, ...rest } = ctx;
+    this.lastCtx = rest;
+    if (seq >= 0) {
+      this.history.push({ seq, dt, input: { ...input } });
+      if (this.history.length > 240) this.history.shift();
+    }
     stepCar(car, input, dt, ctx);
     this.keepClearOf(others, track);
     return {
@@ -211,6 +249,12 @@ export class OwnCarPredictor {
   /** Replace the ghost with the authoritative visual, aligned in every
    * field the ghost's physics continues from. */
   private seed(v: CarVisual, track: TrackModel): void {
+    this.car = this.build(v, track);
+    this.suspended = false;
+  }
+
+  /** A physics car aligned with an authoritative visual. */
+  private build(v: CarVisual, track: TrackModel): CarState {
     const car = createCar(v.id, v.name, v.colorIndex, track, v.s, v.lane, false, v.design, v.setup);
     car.s = track.wrapS(v.s);
     car.prevS = car.s;
@@ -240,7 +284,6 @@ export class OwnCarPredictor {
       ? track.pitLane
       : car.lane;
     car.laneT = 0;
-    this.car = car;
-    this.suspended = false;
+    return car;
   }
 }

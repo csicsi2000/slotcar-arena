@@ -39,7 +39,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Make the safety car an optional feature — automatic reslotting is already enough of a penalty for a deslotting player.
 - [x] Enter the box with the lane-change control at the pit entry line — remove the extra pit button/key.
 - [x] Let players enter the box whenever they want: any road lane works and traffic never locks the door.
-- [ ] Make the pit-crew QTE host-authoritative: a guest currently sends the grade it rolled and `CarPhysics.ts:436` trusts it, so a modified client can multiply `pitTimer` every frame for an instant stop. Grade on the host from a synchronized pointer + tick, accept one grade per pit job with a cooldown, and reject grades outside the box window.
+- [x] Make the pit-crew QTE host-authoritative: a guest currently sends the grade it rolled and `CarPhysics.ts:436` trusts it, so a modified client can multiply `pitTimer` every frame for an instant stop. Grade on the host from a synchronized pointer + tick, accept one grade per pit job with a cooldown, and reject grades outside the box window.
 - [ ] Make the safety car a real train instead of a global speed cap: enforce queueing behind it, wave-by/lapped-car rules, delta timing and a tyre-temperature reset.
 
 ## Tracks
@@ -114,14 +114,14 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Ignore messages from an old transport: handlers close over `this` with no generation id, so a late packet from a closed room can overwrite the new session's snapshot or drop a reissued peer id. Tag each transport with a generation and ignore non-current events.
 - [x] Guard room/join races: `joinRoom` never cancels the loser of its 20 s timeout race (`P2P.ts:363`), and `hostRoom`/`joinRoom` have no in-flight guard, so a double-click can leak a room. Use a `settled` flag and a shared in-flight promise.
 - [x] Share disconnect detection between room and manual links: manual peers only react to `failed`/`close`, `conn.on('error')` only logs, and `failed` + `close` fire `onDisconnected` twice. Reuse the ICE grace logic, route errors through `onDisconnected`, dedupe per peer, and add a ping-timeout fallback.
-- [ ] Scope the rematch timer to the session: repeated votes re-arm it, `stop()` doesn't clear it, and a callback from the old session can start a rematch after leaving and re-hosting. Clear on start/stop and capture a generation id.
+- [x] Scope the rematch timer to the session: repeated votes re-arm it, `stop()` doesn't clear it, and a callback from the old session can start a rematch after leaving and re-hosting. Clear on start/stop and capture a generation id.
 - [ ] Stop re-stringifying the snapshot per guest: `publishSnapshot` sends 30 Hz and `P2P.sendTo` serialises the full snapshot for each peer on a reliable ordered channel, so one lost packet head-of-line-blocks every later one. Serialise once, move state to an unreliable channel, and send deltas.
-- [ ] Handle `visibilitychange`/`document.hidden`: the rAF loop (`Game.ts:421`) is throttled when the host tab is hidden, freezing the room for everyone. Pause and inform guests, or move the simulation tick to a worker.
-- [ ] Handle `pagehide`/bfcache: `Game.ts:184` closes the transport unconditionally, so returning via bfcache leaves a host that looks connected but whose room code is dead, and a guest that never reconnects. Only tear down when `!event.persisted`, and resume on `pageshow`.
+- [x] Handle `visibilitychange`/`document.hidden`: the rAF loop (`Game.ts:421`) is throttled when the host tab is hidden, freezing the room for everyone. Pause and inform guests, or move the simulation tick to a worker.
+- [x] Handle `pagehide`/bfcache: `Game.ts:184` closes the transport unconditionally, so returning via bfcache leaves a host that looks connected but whose room code is dead, and a guest that never reconnects. Only tear down when `!event.persisted`, and resume on `pageshow`.
 - [ ] Host migration: promote the lowest peer id to reclaim the room code and seed `RaceManager` from the last snapshot; otherwise show a "host left — re-host?" screen.
-- [ ] Add a `resume` handshake so a guest can rejoin with its token and last snapshot time and receive the map, welcome and missed events — this also gives manual links real resume.
-- [ ] Echo `lastProcessedSeq` in snapshots so `OwnCarPredictor` can replay unacknowledged input instead of only easing error, and so input loss is detectable.
-- [ ] Add a network-quality overlay: ping, render delay, reconnect count, and a proper "reconnecting… / exit to menu" flow instead of toast-only feedback.
+- [x] Add a `resume` handshake so a guest can rejoin with its token and last snapshot time and receive the map, welcome and missed events — this also gives manual links real resume.
+- [x] Echo `lastProcessedSeq` in snapshots so `OwnCarPredictor` can replay unacknowledged input instead of only easing error, and so input loss is detectable.
+- [x] Add a network-quality overlay: ping, render delay, reconnect count, and a proper "reconnecting… / exit to menu" flow instead of toast-only feedback.
 - [ ] Wire up `RoomSignaller` (`src/net/signalling.ts`, complete but unused) for TURN credentials, plus room capacity, an optional PIN and a map checksum.
 
 ## F1 race weekend
@@ -171,7 +171,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 
 - [ ] Cache HUD element references and stop rebuilding per frame: `UI.updateHUD` runs ~30–40 `querySelector`s and regenerates the standings `innerHTML` at 60 Hz (`UI.ts:1130`, `:1355`), even though `.standings` is hidden on phones. Write only changed values, throttle standings to 5–10 Hz, and skip hidden sections.
 - [ ] Do the same for the broadcast HUD: `BroadcastHud.ts:242` rebuilds the focus card every frame and rewrites five SVG attributes per car per frame.
-- [ ] Render on demand while paused: the menu/editor freeze simulation (`Game.ts:426`) but `:524` still renders every frame behind a translucent overlay. Render once on pause/resume and skip the loop while `document.hidden`.
+- [x] Render on demand while paused: the menu/editor freeze simulation (`Game.ts:426`) but `:524` still renders every frame behind a translucent overlay. Render once on pause/resume and skip the loop while `document.hidden`.
 - [ ] Let graphics quality reach the expensive knobs: `setQuality` (`GameRenderer.ts:127`) only changes DPR, shadow on/off and smoke, while the shadow map is always 2048² (`Environment.ts:138`), antialias is always on, and night scenes always allocate 8 point lights (`Environment.ts:405`). Scale all of them per tier.
 - [ ] Make tyre smoke one draw call: the 160 pooled sprites each have their own `SpriteMaterial` (`SmokeSystem.ts:54`), so a multi-car slide issues up to 160 transparent draws. Use one `Points`/`InstancedMesh` with per-instance size and alpha.
 - [ ] Feed `GameRenderer.stats` (`GameRenderer.ts:282`) into adaptive quality: drop DPR/shadow size/smoke from a frame-time EMA before the player notices.

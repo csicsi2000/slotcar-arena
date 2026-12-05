@@ -1,6 +1,7 @@
 import type { CarInput, CarSetup, MapDefinition, RaceSnapshot } from '../core/types';
 import { CAR_COLORS } from '../core/types';
 import { cleanName, sanitizeProfile, type PlayerProfile } from '../core/Profile';
+import { mapChecksum } from '../track/MapFormat';
 import { P2P, type NetMessage } from './P2P';
 import { Roster } from './Roster';
 
@@ -53,6 +54,9 @@ export interface NetHost {
   lobbyInfo(): { readyCount: number; guests: number } | null;
   /** Every racing guest voted for a rematch and the countdown ran out. */
   startRematch(): void;
+  /** Optional room PIN ('' for none) and the most drivers the room takes. */
+  roomPin(): string;
+  roomCapacity(): number;
 
   // ----- Guest -----
   /** The local driver, sent to the host on connect. */
@@ -64,6 +68,28 @@ export interface NetHost {
   onSnapshot(snapshot: RaceSnapshot, at: number): void;
   /** The host's lobby READY list arrived (already in the roster). */
   onLobby(nudge: boolean): void;
+  /** The host refused the join (room full, wrong PIN). */
+  onReject(reason: string): void;
+  /** Reconnecting gave up: the host is gone. `code` is the room it ran. */
+  onHostGone(code: string | null): void;
+  /** The link state changed (reconnecting started or ended). */
+  linkChanged(): void;
+}
+
+/** Network health for the overlay. */
+export interface NetStats {
+  role: NetRole;
+  /** Round trip to the host (guest) or the worst guest (host), ms. */
+  pingMs: number | null;
+  reconnects: number;
+  reconnecting: boolean;
+  /** Seconds since the newest snapshot arrived (guest). */
+  snapshotAge: number | null;
+  /** Input messages the host never received, all guests. */
+  lostInputs: number;
+  /** Bytes per second handed to the transport. */
+  sendRate: number;
+  peers: number;
 }
 
 /** A guest's identity for reconnecting: kept per browser tab. */
@@ -94,6 +120,10 @@ export class NetSession {
   private _generation = 0;
   /** Guest: join without a car, just to watch. */
   spectatorJoin = false;
+  /** Guest: the PIN to present to a locked room. */
+  pin = '';
+  /** Guest after a host migration: the car to claim back from the new host. */
+  claim: number | null = null;
   /** Guest: reconnecting after the host link dropped. */
   reconnecting = false;
   private rematchTimer: number | undefined;
@@ -101,8 +131,43 @@ export class NetSession {
   private lastPing = 0;
   private lastInputSend = 0;
   private seq = 0;
+  /** Host: snapshot broadcast counter. Guest: the newest one received. */
+  private snapshotN = 0;
+  private lastSnapshotAt = 0;
+  /** Host: recent race events with the snapshot counter they first rode
+   * on, so a resuming guest gets what it missed. */
+  private eventLog: { n: number; id: number; text: string; kind: 'info' | 'warn' | 'penalty' | 'good' }[] = [];
+  private reconnectCount = 0;
+  private rateWindow = { at: 0, bytes: 0, rate: 0 };
 
   constructor(private readonly host: NetHost) {}
+
+  /** Sequence number of the newest input message sent (guest). */
+  get inputSeq(): number { return this.seq; }
+
+  /** Network health for the overlay. */
+  stats(now = performance.now()): NetStats {
+    const p2p = this._p2p;
+    if (p2p && now - this.rateWindow.at > 1000) {
+      const span = (now - this.rateWindow.at) / 1000;
+      this.rateWindow.rate = this.rateWindow.at > 0 ? (p2p.bytesSent - this.rateWindow.bytes) / span : 0;
+      this.rateWindow.at = now;
+      this.rateWindow.bytes = p2p.bytesSent;
+    }
+    let lost = 0;
+    for (const n of this.roster.lostInputs.values()) lost += n;
+    const pings = [...this.roster.pings.values()];
+    return {
+      role: this._role,
+      pingMs: this._role === 'host' ? (pings.length ? Math.max(...pings) : null) : null,
+      reconnects: this.reconnectCount,
+      reconnecting: this.reconnecting,
+      snapshotAge: this._role === 'guest' && this.lastSnapshotAt > 0 ? (now - this.lastSnapshotAt) / 1000 : null,
+      lostInputs: lost,
+      sendRate: this.rateWindow.rate,
+      peers: p2p?.connectedIds().length ?? 0,
+    };
+  }
 
   get role(): NetRole { return this._role; }
   /** A transport is open (hosting or joined). */
@@ -117,6 +182,7 @@ export class NetSession {
     this._role = role;
     this.roster.clear();
     this.reconnecting = false;
+    this.resetSessionState();
     // Tag this transport so a late packet or callback from a closed room can
     // never overwrite the state of the session that replaced it.
     const generation = ++this._generation;
@@ -140,6 +206,23 @@ export class NetSession {
     this.spectatorJoin = false;
     this.reconnecting = false;
     this.roster.clear();
+    this.resetSessionState();
+  }
+
+  /** Everything scoped to one transport: a timer or counter from an old
+   * session must never act on the next one. */
+  private resetSessionState(): void {
+    window.clearTimeout(this.rematchTimer);
+    this.rematchTimer = undefined;
+    this.snapshotN = 0;
+    this.lastSnapshotAt = 0;
+    this.eventLog = [];
+    this.reconnectCount = 0;
+  }
+
+  /** The page came back from the back/forward cache. */
+  resumeAfterBfcache(): void {
+    this._p2p?.resume();
   }
 
   /** Tear the channels down (the tab is closing) without resetting state. */
@@ -158,6 +241,12 @@ export class NetSession {
   /** Guest: join a PeerJS room by code or link. */
   async joinRoom(code: string): Promise<void> {
     await this._p2p?.joinRoom(code);
+  }
+
+  /** Host migration: open the room under the code the old host used. */
+  async reclaimRoom(code: string): Promise<string> {
+    if (!this._p2p) throw new Error('Not in a multiplayer session');
+    return this._p2p.hostRoom(code);
   }
 
   /** Host: a manual invite code ('' without a session). */
@@ -181,24 +270,39 @@ export class NetSession {
     const code = p2p?.joinedRoom;
     if (!p2p || this._role !== 'guest' || this.reconnecting) return;
     if (!code) {
-      this.host.toast('Lost the connection to the host. Ask for a new invite link.', 'warn');
+      this.host.toast('Lost the connection to the host.', 'warn');
+      this.host.onHostGone(null);
       return;
     }
     this.reconnecting = true;
+    this.host.linkChanged();
     for (let attempt = 1; attempt <= 5; attempt++) {
       await new Promise((r) => window.setTimeout(r, 1500 + attempt * 1000));
       if (this._p2p !== p2p || this._role !== 'guest') return;
-      this.host.toast(`Reconnecting to room ${code}… (try ${attempt}/5)`, 'info');
+      this.host.netLog(`Reconnecting to room ${code}… (try ${attempt}/5)`);
       try {
         await p2p.joinRoom(code);
+        if (this._p2p !== p2p) return;
         this.reconnecting = false;
+        this.reconnectCount++;
+        this.host.linkChanged();
         this.host.toast('Reconnected', 'good');
         return;
       } catch { /* next attempt */ }
     }
+    if (this._p2p !== p2p) return;
     this.reconnecting = false;
-    this.host.toast('Could not reconnect — the host may have left.', 'warn');
+    this.host.linkChanged();
+    this.host.onHostGone(code);
   }
+
+  /** Guest: try the room once more (from the "reconnecting" screen). */
+  retryHost(): void {
+    if (this._role === 'guest' && !this.reconnecting) void this.reconnectToHost();
+  }
+
+  /** The room code the guest joined (for host migration), if any. */
+  get joinedRoom(): string | null { return this._p2p?.joinedRoom ?? null; }
 
   // ---------- Sending ----------
 
@@ -214,7 +318,16 @@ export class NetSession {
 
   /** Host: a new circuit for every guest. */
   sendMap(map: MapDefinition): void {
-    if (this._role !== 'guest' && this._p2p) this._p2p.send(null, { type: 'map', map });
+    if (this._role !== 'guest' && this._p2p) this._p2p.send(null, this.mapMessage(map));
+  }
+
+  private mapMessage(map: MapDefinition): NetMessage {
+    return { type: 'map', map, checksum: mapChecksum(map) };
+  }
+
+  /** Host: a short notice on every guest's screen. */
+  notice(text: string, kind: 'info' | 'warn' | 'good' = 'info'): void {
+    if (this._role === 'host') this._p2p?.send(null, { type: 'notice', text, kind });
   }
 
   /** Host: tell every guest who is READY in the lobby. */
@@ -232,11 +345,15 @@ export class NetSession {
     for (const car of snapshot.cars) {
       const ping = this.roster.pings.get(car.id);
       if (ping !== undefined) car.ping = ping;
+      const ack = this.roster.lastSeq.get(car.id);
+      if (ack !== undefined) car.ack = ack;
     }
     // 33 ms snapshots (30 Hz) feed the guests' interpolation buffers with
     // fine enough steps that the render delay can stay under ~100 ms.
     if (now - this.lastBroadcast > 33) {
-      this._p2p.send(null, { type: 'state', snapshot });
+      const n = ++this.snapshotN;
+      this.logEvents(snapshot, n);
+      this._p2p.send(null, { type: 'state', snapshot, n });
       this.lastBroadcast = now;
     }
     if (now - this.lastPing > 2000) {
@@ -249,28 +366,38 @@ export class NetSession {
    * Guest, every frame: stream the local input to the host at ~30 Hz.
    * `read` is only called when a message is due.
    */
-  streamInput(now: number, read: () => { input: CarInput; qte?: [number, number] }): void {
+  streamInput(now: number, read: () => { input: CarInput; press?: [number, number] }): void {
     if (this._role !== 'guest' || !this._p2p || now - this.lastInputSend <= 33) return;
-    const { input, qte } = read();
+    const { input, press } = read();
     this._p2p.sendToHost({
       type: 'input', seq: ++this.seq, throttle: input.throttle,
       laneChangeHeld: input.laneChangeHeld, horn: input.horn,
-      ...(qte ? { qte } : {}),
+      ...(press ? { press } : {}),
     });
     this.lastInputSend = now;
+  }
+
+  /** Host: remember new race events with the snapshot they rode on. */
+  private logEvents(snapshot: RaceSnapshot, n: number): void {
+    const newest = this.eventLog.length ? this.eventLog[this.eventLog.length - 1].id : -1;
+    for (const e of snapshot.events) {
+      if (e.id > newest) this.eventLog.push({ n, id: e.id, text: e.text, kind: e.kind });
+    }
+    if (this.eventLog.length > 60) this.eventLog.splice(0, this.eventLog.length - 60);
   }
 
   /** Host: a new session started — forget the rematch votes. */
   cancelRematch(): void {
     this.roster.rematchVotes.clear();
     window.clearTimeout(this.rematchTimer);
+    this.rematchTimer = undefined;
   }
 
   // ---------- Peers ----------
 
   private onPeerConnected(peerId: number): void {
     if (peerId > 0 && this._p2p) {
-      this._p2p.send(peerId, { type: 'map', map: this.host.currentMap() });
+      this._p2p.send(peerId, this.mapMessage(this.host.currentMap()));
       this.host.peersChanged();
       this.host.toast(`Player ${peerId} connected`, 'good');
     } else if (peerId === -1 && this._p2p) {
@@ -279,6 +406,10 @@ export class NetSession {
         type: 'hello', name: profile.name,
         colorIndex: profile.colorIndex, design: profile.design, setup: profile.setup,
         token: netToken(), spectator: this.spectatorJoin,
+        // Resume: what we saw last, so the host can fill the gap.
+        ...(this.snapshotN > 0 ? { resume: this.snapshotN } : {}),
+        ...(this.pin ? { pin: this.pin } : {}),
+        ...(this.claim !== null ? { claim: this.claim } : {}),
       });
       this.host.netLog(this.spectatorJoin ? 'Connected to host — joining as a spectator.' : 'Connected to host — waiting for your car assignment.');
     }
@@ -310,10 +441,15 @@ export class NetSession {
     switch (msg.type) {
       case 'hello': {
         if (this._role !== 'host' || !this._p2p || roster.knows(peerId)) return;
+        const pin = host.roomPin();
+        if (pin && msg.pin !== pin) {
+          this.refuse(peerId, msg.pin ? 'Wrong room PIN' : 'This room needs a PIN');
+          return;
+        }
         if (msg.spectator) {
           const name = cleanName(msg.name) || 'Spectator';
           roster.addSpectator(peerId, name);
-          this._p2p.send(peerId, { type: 'map', map: host.currentMap() });
+          this._p2p.send(peerId, this.mapMessage(host.currentMap()));
           this._p2p.send(peerId, {
             type: 'welcome', carId: SPECTATOR_ID, hostName: host.hostName(),
             spectator: true, party: host.isParty(),
@@ -323,10 +459,21 @@ export class NetSession {
           host.toast(`${name} is watching`, 'good');
           return;
         }
-        const reclaimed = roster.reclaimCar(
+        let reclaimed = roster.reclaimCar(
           msg.token, peerId, (id) => host.hasCar(id), Date.now(),
           (id) => !!this._p2p?.connectedIds().includes(id),
         );
+        // After a host migration the new host knows nobody's token, so a
+        // returning driver claims their old car by id, once.
+        if (reclaimed === undefined && msg.claim !== undefined && roster.claimable.has(msg.claim)
+            && host.hasCar(msg.claim) && ![...roster.peerCars.values()].includes(msg.claim)) {
+          roster.claimable.delete(msg.claim);
+          reclaimed = msg.claim;
+        }
+        if (reclaimed === undefined && roster.peerCars.size >= host.roomCapacity()) {
+          this.refuse(peerId, `The room is full (${host.roomCapacity()} drivers) — join as a spectator instead`);
+          return;
+        }
         const carId = reclaimed ?? roster.allocateCarId();
         // Older clients send only a name; their paint follows the car number.
         const profile = sanitizeProfile({
@@ -343,12 +490,20 @@ export class NetSession {
         else host.addGuestCar(carId, peerId, profile);
         // Map first, then the welcome: loading the map resets the guest's
         // view, and the car id must survive that.
-        this._p2p.send(peerId, { type: 'map', map: host.currentMap() });
+        this._p2p.send(peerId, this.mapMessage(host.currentMap()));
         this._p2p.send(peerId, {
           type: 'welcome', carId, hostName: host.hostName(),
           rejoined: reclaimed !== undefined, party: host.isParty(),
         });
         this._p2p.send(peerId, { type: 'setup', setup: host.roomSetup(), shared: host.sharedSetup() });
+        this.broadcastLobby();
+        // Resume handshake: replay the race events the guest missed while
+        // its link was down (only for a returning driver).
+        if (reclaimed !== undefined && msg.resume !== undefined) {
+          const missed = this.eventLog.filter((e) => e.n > msg.resume!).slice(-30)
+            .map((e) => ({ text: e.text, kind: e.kind }));
+          if (missed.length) this._p2p.send(peerId, { type: 'missed', events: missed });
+        }
         host.peersChanged();
         host.toast(
           reclaimed !== undefined ? `${profile.name} reconnected — back in their car`
@@ -369,17 +524,47 @@ export class NetSession {
         break;
       }
       case 'welcome':
-        if (this._role === 'guest') host.onWelcome(msg);
+        if (this._role !== 'guest') break;
+        // A fresh car assignment: count snapshots from this host anew.
+        this.snapshotN = 0;
+        host.onWelcome(msg);
         break;
       case 'map':
-        if (this._role === 'guest') host.onMap(msg.map);
+        if (this._role !== 'guest') break;
+        if (msg.checksum && msg.checksum !== mapChecksum(msg.map)) {
+          host.netLog('The circuit arrived damaged — asking the host again.');
+          host.toast('The circuit did not arrive intact; it will be resent when you rejoin', 'warn');
+        }
+        host.onMap(msg.map);
+        break;
+      case 'reject':
+        if (this._role === 'guest') host.onReject(msg.reason);
+        break;
+      case 'notice':
+        if (this._role === 'guest') host.toast(msg.text, msg.kind);
+        break;
+      case 'missed':
+        if (this._role === 'guest' && msg.events.length) {
+          host.netLog(`While you were away: ${msg.events.map((e) => e.text).join(' · ')}`);
+          const last = msg.events.slice(-3);
+          for (const e of last) host.toast(e.text, e.kind === 'penalty' ? 'warn' : e.kind);
+        }
         break;
       case 'setup':
         if (this._role === 'guest') host.onSetup(msg.setup, msg.shared !== false);
         break;
-      case 'state':
-        if (this._role === 'guest') host.onSnapshot(msg.snapshot, performance.now());
+      case 'state': {
+        if (this._role !== 'guest') break;
+        // Snapshots ride an unordered channel: one that arrives after a
+        // newer one is simply stale. A much smaller counter is a new host.
+        if (msg.n !== undefined) {
+          if (msg.n <= this.snapshotN && this.snapshotN - msg.n < 300) break;
+          this.snapshotN = msg.n;
+        }
+        this.lastSnapshotAt = performance.now();
+        host.onSnapshot(msg.snapshot, this.lastSnapshotAt);
         break;
+      }
       case 'input': {
         const carId = roster.carOf(peerId);
         if (carId === undefined) return;
@@ -426,6 +611,15 @@ export class NetSession {
     }
   }
 
+  /** Host: turn a guest away with a reason, then close its link. */
+  private refuse(peerId: number, reason: string): void {
+    const p2p = this._p2p;
+    if (!p2p) return;
+    p2p.send(peerId, { type: 'reject', reason });
+    this.host.netLog(`Refused a guest: ${reason}`);
+    window.setTimeout(() => { if (this._p2p === p2p) p2p.dropPeer(peerId); }, 400);
+  }
+
   /** Host: when every racing guest asks for a rematch, start one. */
   private onRematchVote(peerId: number, want: boolean): void {
     const tally = this.roster.voteRematch(peerId, want);
@@ -437,10 +631,14 @@ export class NetSession {
       this.host.toast(`${tally.name} wants a rematch (${tally.votes}/${tally.needed}) — press Race again to start it`, 'info');
       return;
     }
+    // A repeated vote must not re-arm the countdown, and a countdown from a
+    // session that has since been left must never start a race in the next.
+    if (this.rematchTimer !== undefined) return;
     this.host.toast('Everyone wants a rematch — lights in 4 seconds', 'good');
-    window.clearTimeout(this.rematchTimer);
+    const generation = this._generation;
     this.rematchTimer = window.setTimeout(() => {
-      if (this._role !== 'host') return;
+      this.rematchTimer = undefined;
+      if (this._role !== 'host' || this._generation !== generation) return;
       this.host.startRematch();
     }, 4000);
   }
