@@ -1319,7 +1319,9 @@ export class UI {
 
     const next = $('hud-next-change');
     if (data.nextLaneChange) {
-      const arrow = data.nextLaneChange.dir === 0 ? '⇄' : data.nextLaneChange.dir > 0 ? '→' : '←';
+      // Lane numbers grow toward the driver's left (+lateral is the left of
+      // the direction of travel), so a +1 switch steers left.
+      const arrow = data.nextLaneChange.dir === 0 ? '⇄' : data.nextLaneChange.dir > 0 ? '←' : '→';
       next.textContent = `${arrow} ${Math.round(data.nextLaneChange.distance)} m`;
       next.style.color = data.nextLaneChange.distance < 40 ? 'var(--amber)' : '';
     } else {

@@ -245,6 +245,17 @@ function walk(elements: SpecElement[], length: number, straightMax: number) {
   return { points, corners, fractions };
 }
 
+/** Minimum distance, metres, between a lane change and a box-lane branch. */
+export const PIT_SWITCH_CLEARANCE = 45;
+
+/**
+ * On a road of three or more lanes a two-way crossover is a guess: it sends
+ * the car left or right depending on where it last went. There each X is
+ * split into a one-way piece for each direction, this far apart (metres,
+ * start to start), so the driver picks the side by picking the piece.
+ */
+export const SPLIT_SWITCH_GAP = 30;
+
 /**
  * Spread lane-change points over the calm stretches of a lap: flat
  * curvature, clear of the start line and the box-lane branches. Keeps a
@@ -254,36 +265,63 @@ function walk(elements: SpecElement[], length: number, straightMax: number) {
  */
 export function pickLaneChanges(track: TrackModel, count = 9): LaneChangeZone[] {
   const L = track.length;
+  const split = track.map.laneCount >= 3;
+  // Box entry shares the lane-change button, so a switch right next to the
+  // pit branch makes the driver guess which one a press will take. Keep
+  // switches well clear of both box branches.
   const bad = (s: number): boolean =>
     Math.abs(track.signedDistance(s, 0)) < 14
-    || Math.abs(track.signedDistance(s, track.pitEntryS)) < 16
-    || Math.abs(track.signedDistance(s, track.pitExitS)) < 16;
+    || Math.abs(track.signedDistance(s, track.pitEntryS)) < PIT_SWITCH_CLEARANCE
+    || Math.abs(track.signedDistance(s, track.pitExitS)) < PIT_SWITCH_CLEARANCE;
 
-  const dirs: (0 | 1 | -1)[] = [0, 1, 0, -1];
+  // Alternate two-way X spots with one-way ones.
+  const pattern: (0 | 1 | -1)[] = [0, 1, 0, -1];
   for (let want = count; want >= 4; want--) {
     // Neighbouring switches need room for the branch itself plus a short
     // run-up, but no more than an even share of the lap.
     const spacing = Math.max(26, Math.min(L / 16, L / (want * 1.5)));
     for (const limit of [0.008, 0.02, 0.045, 0.12]) {
+      const calm = (c: number): boolean => Math.abs(track.curvatureAt(c)) <= limit && !bad(c);
       // Aim each switch at an even share of the lap and take the nearest
       // calm spot to that target, so the points spread round the whole lap
       // instead of bunching up on the first straights a greedy scan meets.
-      const zones: LaneChangeZone[] = [];
+      // A split X occupies two spots, both of which must be calm.
+      const taken: number[] = [];
+      const picks: { s: number; x: boolean }[] = [];
       const step = L / 480;
       for (let k = 0; k < want; k++) {
+        const x = split && pattern[k % pattern.length] === 0;
+        const spots = (c: number): number[] => (x ? [c, track.wrapS(c + SPLIT_SWITCH_GAP)] : [c]);
         const target = ((k + 0.5) / want) * L;
         for (let j = 0; j <= 240; j++) {
           const candidates = j === 0 ? [target] : [target + j * step, target - j * step];
-          const s = candidates.map((c) => track.wrapS(c)).find((c) =>
-            Math.abs(track.curvatureAt(c)) <= limit
-            && !bad(c)
-            && !zones.some((z) => Math.abs(track.signedDistance(z.at * L, c)) < spacing));
-          if (s !== undefined) { zones.push({ at: s / L, dir: 0 }); break; }
+          const s = candidates.map((c) => track.wrapS(c)).find((c) => spots(c).every((p) =>
+            calm(p) && !taken.some((t) => Math.abs(track.signedDistance(t, p)) < spacing)));
+          if (s !== undefined) { taken.push(...spots(s)); picks.push({ s, x }); break; }
         }
       }
-      if (zones.length === want) {
-        zones.sort((a, b) => a.at - b.at);
-        return zones.map((z, i) => ({ at: z.at, dir: dirs[i % dirs.length] }));
+      if (picks.length === want) {
+        // Directions follow lap order: X, one way, X, the other way, ...
+        // A split X keeps the spot it was checked for, so its second piece
+        // is known to be calm too.
+        picks.sort((p, q) => p.s - q.s);
+        const zones: LaneChangeZone[] = [];
+        let splits = 0;
+        let oneWay = 0;
+        picks.forEach((pick, i) => {
+          if (pick.x) {
+            // Alternate which side comes first, so neither direction is
+            // always the late one.
+            const first: 1 | -1 = splits++ % 2 === 0 ? 1 : -1;
+            zones.push({ at: pick.s / L, dir: first });
+            zones.push({ at: track.wrapS(pick.s + SPLIT_SWITCH_GAP) / L, dir: -first as 1 | -1 });
+          } else if (split) {
+            zones.push({ at: pick.s / L, dir: oneWay++ % 2 === 0 ? 1 : -1 });
+          } else {
+            zones.push({ at: pick.s / L, dir: pattern[i % pattern.length] });
+          }
+        });
+        return zones.sort((p, q) => p.at - q.at);
       }
     }
   }

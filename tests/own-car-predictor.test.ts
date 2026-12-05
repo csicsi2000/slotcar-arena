@@ -188,4 +188,31 @@ describe('OwnCarPredictor', () => {
     p.clear();
     expect(p.update(0.016, input(), snap(car({ id: 2, s: 10 })), track, 1040)).toBeNull();
   });
+
+  it('never drives into the car it follows, as that car is drawn', () => {
+    disableDeslots();
+    const p = new OwnCarPredictor();
+    const own = car({ id: 2, s: 10, speed: 20 });
+    p.reconcile(own, track, 1000);
+    // A slower car just ahead in the same lane, as the interpolated view shows it.
+    const ahead = car({ id: 5, s: 15, speed: 5 });
+    let view: CarVisual | null = null;
+    for (let i = 0; i < 40; i++) {
+      ahead.s += 5 * 0.016;
+      view = p.update(0.016, input({ throttle: 1 }), snap(own), track, 1010 + i * 10, [own, ahead]);
+      expect(track.forwardDistance(view!.s, ahead.s)).toBeGreaterThanOrEqual(4.2 - 1e-6);
+    }
+    expect(view!.speed).toBeLessThanOrEqual(5 + 1e-6);
+  });
+
+  it('ignores cars in the other lane', () => {
+    disableDeslots();
+    const p = new OwnCarPredictor();
+    const own = car({ id: 2, s: 10, speed: 20 });
+    p.reconcile(own, track, 1000);
+    const beside = car({ id: 5, s: 12, speed: 0, lateral: 3, lane: 1 });
+    const view = p.update(0.016, input({ throttle: 1 }), snap(own), track, 1010, [own, beside])!;
+    expect(view.s).toBeGreaterThan(10);
+    expect(view.speed).toBeGreaterThan(19);
+  });
 });

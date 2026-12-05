@@ -3,6 +3,7 @@ import { BUILTIN_MAPS } from '../src/track/builtinMaps';
 import { validateMap } from '../src/track/MapFormat';
 import { findCrossings, planBridges } from '../src/track/Crossings';
 import { PIT_BRANCH_LENGTH, SAFETY_LANE_LENGTH, TrackModel } from '../src/track/TrackModel';
+import { PIT_SWITCH_CLEARANCE, SPLIT_SWITCH_GAP } from '../src/track/TrackBuilder';
 import { testMap } from './helpers';
 
 /** Distance from p to the nearest centreline sample further than `skip` metres (arc) from s. */
@@ -15,6 +16,37 @@ function clearance(track: TrackModel, s: number, lateral: number, skip: number):
   }
   return best;
 }
+
+describe('lane changes and the box lane', () => {
+  for (const map of BUILTIN_MAPS) {
+    it(`${map.name} keeps every lane change well clear of the pit branches`, () => {
+      const track = new TrackModel(map);
+      expect(track.laneChangeZones.length).toBeGreaterThanOrEqual(9);
+      for (const zone of track.laneChangeZones) {
+        expect(Math.abs(track.signedDistance(zone.s, track.pitEntryS))).toBeGreaterThanOrEqual(PIT_SWITCH_CLEARANCE - 0.5);
+        expect(Math.abs(track.signedDistance(zone.s, track.pitExitS))).toBeGreaterThanOrEqual(PIT_SWITCH_CLEARANCE - 0.5);
+      }
+    });
+  }
+});
+
+describe('lane changes on multi-lane roads', () => {
+  for (const map of BUILTIN_MAPS.filter((m) => m.laneCount >= 3)) {
+    it(`${map.name} splits every crossover into a left piece and a right piece`, () => {
+      const track = new TrackModel(map);
+      const zones = track.laneChangeZones;
+      // No two-way X: the driver always knows which side a switch goes.
+      expect(zones.every((z) => z.dir !== 0)).toBe(true);
+      // Each split pair: opposite directions, SPLIT_SWITCH_GAP apart.
+      const pairs = zones.filter((z, i) => {
+        const next = zones[(i + 1) % zones.length];
+        return next.dir === -z.dir
+          && Math.abs(track.forwardDistance(z.s, next.s) - SPLIT_SWITCH_GAP) < 0.5;
+      });
+      expect(pairs.length).toBeGreaterThanOrEqual(4);
+    });
+  }
+});
 
 describe('built-in circuits', () => {
   for (const map of BUILTIN_MAPS) {

@@ -1,7 +1,7 @@
 import type { CarInput, CarState, CarVisual, RaceSnapshot } from '../core/types';
 import { clamp, lerp, wrapAngle } from '../core/types';
 import {
-  createCar, gripAvailable, gripDemand, stepCar, type PhysicsContext,
+  PHYSICS, createCar, gripAvailable, gripDemand, laneYaw, stepCar, type PhysicsContext,
 } from '../physics/CarPhysics';
 import type { TrackModel } from '../track/TrackModel';
 import { JOKER_STOP_TIME, SAFETY_PACE } from '../game/RaceManager';
@@ -110,6 +110,7 @@ export class OwnCarPredictor {
    */
   update(
     dt: number, input: CarInput, snap: RaceSnapshot, track: TrackModel, nowWallMs: number,
+    others: readonly CarVisual[] = snap.cars,
   ): CarVisual | null {
     const car = this.car;
     if (!car || this.suspended) return null;
@@ -137,6 +138,7 @@ export class OwnCarPredictor {
       ...(session.joker ? { pitStopTime: JOKER_STOP_TIME } : {}),
     };
     stepCar(car, input, dt, ctx);
+    this.keepClearOf(others, track);
     return {
       ...base,
       s: car.s,
@@ -158,6 +160,52 @@ export class OwnCarPredictor {
       pitTimer: car.pitTimer,
       yawOffset: wrapAngle(car.worldAngle - track.headingAt(car.s)),
     };
+  }
+
+  /**
+   * Contacts are host-owned, so on its own the ghost would drive straight
+   * through the cars around it until the host's correction caught up — and
+   * those cars are drawn from the interpolation buffer, a little in the past,
+   * so a car being followed closely shows up nearer than it really is. Hold
+   * the ghost bumper-to-bumper against the cars exactly as they are drawn,
+   * like the host's own contact rule (`resolveCarContacts`): never closer
+   * than one car length to a car in the same lane.
+   */
+  private keepClearOf(others: readonly CarVisual[], track: TrackModel): void {
+    const car = this.car;
+    if (!car || car.deslotted || car.finished) return;
+    let moved = false;
+    // The car ahead wins: never drive into it. A car behind that overlaps
+    // (it is pushing us) nudges the ghost forward, unless that would put it
+    // into the car ahead.
+    let aheadLimit = Infinity;
+    for (const other of others) {
+      if (other.id === car.id || other.deslotted || other.finished || other.ghost) continue;
+      if (Math.abs(other.lateral - car.lateral) > PHYSICS.carWidth) continue;
+      const gap = track.forwardDistance(car.s, other.s);
+      if (gap < PHYSICS.carLength) {
+        aheadLimit = Math.min(aheadLimit, gap);
+        if (car.speed > other.speed) car.speed = other.speed;
+      }
+    }
+    if (aheadLimit < PHYSICS.carLength) {
+      car.s = track.wrapS(car.s - (PHYSICS.carLength - aheadLimit));
+      moved = true;
+    } else {
+      for (const other of others) {
+        if (other.id === car.id || other.deslotted || other.finished || other.ghost) continue;
+        if (Math.abs(other.lateral - car.lateral) > PHYSICS.carWidth) continue;
+        const gap = track.forwardDistance(other.s, car.s);
+        if (gap < PHYSICS.carLength) {
+          car.s = track.wrapS(car.s + (PHYSICS.carLength - gap));
+          if (car.speed < other.speed) car.speed = other.speed;
+          moved = true;
+        }
+      }
+    }
+    if (!moved) return;
+    car.world = track.pointAt(car.s, car.lateral);
+    car.worldAngle = track.headingAt(car.s) + laneYaw(track, car);
   }
 
   /** Replace the ghost with the authoritative visual, aligned in every

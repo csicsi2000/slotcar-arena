@@ -27,6 +27,8 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] When a car uses a lane switcher, make it visibly follow the switch itself, not drift off at a separate, longer random angle.
 - [x] Polish the lane-switching lines so they are not just slapped-on lines — use real Carrera Digital tracks as a visual reference.
 - [x] Add a few more lane-switching places to every track: nine per circuit, aimed at even shares of the lap instead of bunching on the first straights.
+- [x] Move lane changes further from the pit lane branches: every built-in switch now sits at least 45 m from the box entry and exit, so a press near the pit line is never ambiguous.
+- [x] On 3- and 4-lane roads, split every two-way X crossover into a left-only piece and a right-only piece 30 m apart, so drivers pick the side by picking the piece; the HUD's next-change arrow now points the right way (it showed left switches as →).
 
 ## Pit lane & safety car
 
@@ -101,6 +103,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Give the host a distinct UI when they are hosting a room (host controls/status vs. guest view).
 - [x] Replace full-SDP invite links with short room codes so guests join with one link or tap and no reply copy-paste. Done with the free public PeerJS server (`0.peerjs.com`) plus its TURN relay; manual links remain as a fallback. The Cloudflare `RoomSignaller` in `src/net/signalling.ts` is still unused, if we ever want our own service.
 - [x] Party mode: the host runs the room on a big screen without a car. Players join by scanning a QR code or opening the link on their phones. The host starts the race and the screen shows a TV broadcast: an auto-director camera (trackside, chase, onboard, helicopter, overview), highlight replays, a timing tower with live gaps, a lower third, pop-ups for broadcast moments, a live track map and a podium classification.
+- [x] Fix guests' own car clipping into the car ahead: the locally predicted car now keeps one car length behind (and is nudged ahead of) the other cars exactly as they are drawn, matching the host's contact rule.
 
 ## F1 race weekend
 

@@ -475,8 +475,16 @@ export class Game {
     // rate, so it answers the controller immediately like the host player's
     // car instead of a delayed remote one. Every arrival reconciles it back
     // toward the host's authoritative state.
+    // Guests render from the interpolation buffer on a clock that trails
+    // the host's simulation time, so cars glide between arrivals instead
+    // of stepping at them — and immune to arrival jitter, because every
+    // segment spans exactly the host time it covers. HUD and sounds still
+    // use the newest snapshot.
+    const view = this.role === 'guest' && this.snapshot ? this.netBuffer.sample(dt, this.track) : null;
+    // The prediction keeps clear of the other cars exactly where they are
+    // drawn, so the guest's car never sinks into the one it is following.
     const predicted = active && this.role === 'guest' && this.carIdAssigned && !this.spectator && this.snapshot
-      ? this.predictor.update(dt, this.localInput(), this.snapshot, this.track, now)
+      ? this.predictor.update(dt, this.localInput(), this.snapshot, this.track, now, view?.cars ?? this.snapshot.cars)
       : null;
     const driven = predicted ?? local;
     // A frozen frame (menu or editor open) must not leave the engine droning
@@ -495,12 +503,6 @@ export class Game {
       if (this.role === 'guest') this.playSessionSounds(this.snapshot);
       this.checkResults(this.snapshot);
       this.updateHUD(this.snapshot);
-      // Guests render from the interpolation buffer on a clock that trails
-      // the host's simulation time, so cars glide between arrivals instead
-      // of stepping at them — and immune to arrival jitter, because every
-      // segment spans exactly the host time it covers. HUD and sounds still
-      // use the newest snapshot.
-      const view = this.role === 'guest' ? this.netBuffer.sample(dt, this.track) : null;
       // The F1 start lights are slow-changing, so they always come from the
       // newest snapshot rather than the delayed view.
       const startLights = this.snapshot.session.phase === 'countdown'
