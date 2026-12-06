@@ -36,7 +36,7 @@ import {
 import { downloadGhost, readGhostFile, saveRivalGhost } from '../game/Ghost';
 import { TimeTrial } from '../game/TimeTrial';
 import { formatPhotoGap, photoFinish, ReplayPlayer, ReplayRecorder } from '../game/Replay';
-import { canInstall, INSTALLABLE_EVENT, promptInstall } from '../pwa';
+import { applyUpdate, canInstall, INSTALLABLE_EVENT, promptInstall, UPDATE_EVENT, updateReady } from '../pwa';
 import {
   BroadcastDirector, BroadcastFeed, RaceTiming, type BroadcastMoment, type BroadcastShot,
 } from '../game/Broadcast';
@@ -228,6 +228,10 @@ export class Game {
     // running from a worker tick instead of freezing it for everyone.
     document.addEventListener('visibilitychange', () => this.onVisibility());
     window.addEventListener(INSTALLABLE_EVENT, () => this.refreshMenu());
+    window.addEventListener(UPDATE_EVENT, () => {
+      this.refreshMenu();
+      this.ui.toast('A new version is ready — Update in the menu', 'info');
+    });
     this.ui.showMenu(this.menuData());
     // Opening a shared link joins the race by itself: a `#room=` link
     // connects straight through the PeerJS room; a manual `#sca=` invite
@@ -350,6 +354,7 @@ export class Game {
       raceMode: this.settings.raceMode,
       splitScreen: this.split,
       canInstall: canInstall(),
+      updateReady: updateReady(),
       canSaveTrack: this.role === 'guest' && !this.map.id.startsWith('builtin_') && !this.store.get(this.map.id),
       championship: this.championship
         ? { name: this.championship.name, round: this.championship.round, rounds: this.championship.rounds.length }
@@ -1748,6 +1753,14 @@ export class Game {
       case 'set-setup':
         if (this.role === 'guest' && this.sharedSetup) return;
         this.updateProfile({ setup: sanitizeSetup({ ...this.profile.setup, ...payload }) });
+        return;
+      case 'update':
+        // Reloading drops a live room: never do it from under a race.
+        if (this.role !== 'solo') {
+          this.ui.toast('Leave the room first — updating reloads the game', 'warn');
+          return;
+        }
+        applyUpdate();
         return;
       case 'install':
         if (await promptInstall()) this.ui.toast('Installed — SlotCar Arena now opens like an app', 'good');

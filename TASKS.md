@@ -178,7 +178,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Feed `GameRenderer.stats` (`GameRenderer.ts:282`) into adaptive quality: drop DPR/shadow size/smoke from a frame-time EMA before the player notices.
 - [x] Add an F3 performance overlay showing draw calls, triangles and quality.
 - [ ] Self-host the Google Fonts `@import` (`style.css:1`): it is render-blocking and the service worker only caches same-origin, so a cold offline launch falls back to system fonts and shifts layout. Ship woff2 files and preload them.
-- [ ] Add an update prompt instead of `skipWaiting()`/`clients.claim()`: the service worker deletes old caches on activate, and a long-lived tab that lazily imports `peerjs` (`P2P.ts:100`) can request a chunk that no longer exists, breaking Host/Join after a deploy.
+- [x] Add an update prompt instead of `skipWaiting()`/`clients.claim()`: the service worker deletes old caches on activate, and a long-lived tab that lazily imports `peerjs` (`P2P.ts:100`) can request a chunk that no longer exists, breaking Host/Join after a deploy.
 - [x] Surface storage failures: `MapStore.persist` (`MapStore.ts:29`) only logs quota errors, so a player can "save" a track and lose it. Show the error and offer file export.
 - [x] Handle WebGL failure and context loss: `main.ts:12` constructs `Game` unguarded and there is no `webglcontextlost` listener, so unsupported devices or a mobile context loss get a blank screen.
 

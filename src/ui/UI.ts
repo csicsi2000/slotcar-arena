@@ -137,6 +137,8 @@ export interface MenuData {
   splitScreen: boolean;
   /** The browser offers to install the game as an app. */
   canInstall: boolean;
+  /** A new build is installed and waiting for a reload. */
+  updateReady?: boolean;
   /** Guest: the host's circuit is custom and not in our library yet. */
   canSaveTrack: boolean;
   /** A running championship: its name and progress. */
@@ -1053,6 +1055,7 @@ export class UI {
             <button class="btn small ghost" data-menu="settings">Settings</button>
             <button class="btn small ghost" data-menu="sound">${data.soundEnabled ? 'Sound: On' : 'Sound: Off'}</button>
             ${data.canInstall ? '<button class="btn small ghost" data-menu="install" title="Install as an app — plays offline">Install App</button>' : ''}
+            ${data.updateReady ? '<button class="btn small primary" data-menu="update" title="A new version is ready: reload onto it">Update now</button>' : ''}
           </nav>
         </header>
         ${data.role === 'host' ? `
