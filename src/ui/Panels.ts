@@ -77,12 +77,12 @@ export function showSettings(api: ModalApi, current: GameSettings): void {
           <h3>Graphics</h3>
           <label class="setting-row"><span>Quality</span>
             <select id="set-graphics">
-              <option value="low" ${settings.graphics === 'low' ? 'selected' : ''}>Low — no shadows, light smoke</option>
+              <option value="low" ${settings.graphics === 'low' ? 'selected' : ''}>Low — no shadows or antialiasing, light smoke</option>
               <option value="medium" ${settings.graphics === 'medium' ? 'selected' : ''}>Medium</option>
               <option value="high" ${settings.graphics === 'high' ? 'selected' : ''}>High</option>
             </select>
           </label>
-          <p class="hint">Low is the one to pick on an older phone; it keeps the frame rate up with a full grid.</p>
+          <p class="hint">Low is the one to pick on an older phone; it keeps the frame rate up with a full grid. Antialiasing follows the setting from the next launch. The game also trims detail by itself if frames run slow; press F3 to see what is in force.</p>
           <h3>On-screen throttle</h3>
           <label class="setting-row"><span>Throttle</span>
             <select id="set-throttle">

@@ -46,6 +46,10 @@ export class Environment {
   private streetlights: { x: number; y: number; z: number }[] = [];
   private pointLights: THREE.PointLight[] = [];
   private sun: THREE.DirectionalLight | null = null;
+  /** Graphics quality: sun shadow-map resolution and how many lamp point
+   * lights may light the scene (each one is paid for in every lit shader). */
+  private shadowSize = 2048;
+  private lightBudget = 8;
   private theme: Theme = 'day';
 
   constructor(scene: THREE.Scene, track: TrackModel, theme: Theme) {
@@ -135,7 +139,7 @@ export class Environment {
     const sun = new THREE.DirectionalLight(sunCfg.color, sunCfg.intensity);
     sun.position.set(cx + sunCfg.pos[0], sunCfg.pos[1], cz + sunCfg.pos[2]);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.mapSize.set(this.shadowSize, this.shadowSize);
     const extent = Math.max(sizeX, sizeZ) * 0.62;
     sun.shadow.camera.left = -extent;
     sun.shadow.camera.right = extent;
@@ -406,9 +410,25 @@ export class Environment {
     for (let i = 0; i < poolSize; i++) {
       const light = new THREE.PointLight(0xffd7a0, theme === 'night' ? 105 : 50, 34, 2);
       light.position.set(0, 5.8, 0);
+      light.visible = i < this.lightBudget;
       this.group.add(light);
       this.pointLights.push(light);
     }
+  }
+
+  /** Scale the expensive lighting knobs with the graphics quality. */
+  setQuality(shadowSize: number, pointLights: number): void {
+    this.lightBudget = pointLights;
+    this.pointLights.forEach((light, i) => { light.visible = i < pointLights; });
+    if (shadowSize === this.shadowSize) return;
+    this.shadowSize = shadowSize;
+    const sun = this.sun;
+    if (!sun) return;
+    sun.shadow.mapSize.set(shadowSize, shadowSize);
+    // The old render target is sized for the old resolution: drop it and
+    // three makes a new one on the next shadow pass.
+    sun.shadow.map?.dispose();
+    sun.shadow.map = null;
   }
 
   /** Move the limited point-light pool to the lamps nearest the action. */

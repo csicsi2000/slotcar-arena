@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 
 interface Puff {
-  sprite: THREE.Sprite;
+  x: number;
+  y: number;
+  z: number;
   age: number;
   life: number;
   /** Radius in world metres: grows from size0 to size1 over its life. */
@@ -36,11 +38,48 @@ function puffTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+const VERTEX = /* glsl */ `
+  attribute vec3 offset;
+  attribute float size;
+  attribute float alpha;
+  varying vec2 vUv;
+  varying float vAlpha;
+  #include <fog_pars_vertex>
+  void main() {
+    vUv = uv;
+    vAlpha = alpha;
+    // Billboard: the quad is laid out in view space, always facing the camera.
+    vec4 mvPosition = modelViewMatrix * vec4(offset, 1.0);
+    mvPosition.xy += position.xy * size;
+    gl_Position = projectionMatrix * mvPosition;
+    #include <fog_vertex>
+  }
+`;
+
+const FRAGMENT = /* glsl */ `
+  uniform sampler2D map;
+  uniform vec3 color;
+  varying vec2 vUv;
+  varying float vAlpha;
+  #include <fog_pars_fragment>
+  void main() {
+    vec4 tex = texture2D(map, vUv);
+    gl_FragColor = vec4(color * tex.rgb, tex.a * vAlpha);
+    if (gl_FragColor.a < 0.002) discard;
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+    #include <fog_fragment>
+  }
+`;
+
 /**
- * Pooled, world-space tyre-smoke puffs. Sprites live in the scene, not on the
- * car, so each puff stays where the tyre scrubbed it while the car drives on;
- * they drift a little, rise, expand and fade. One shared texture, one
- * material per pooled sprite (per-puff opacity needs its own material).
+ * Pooled, world-space tyre-smoke puffs. Puffs live in the scene, not on the
+ * car, so each stays where the tyre scrubbed it while the car drives on;
+ * they drift a little, rise, expand and fade.
+ *
+ * The whole pool is one instanced, camera-facing quad with per-instance
+ * position, size and opacity: a multi-car slide is a single draw call, not
+ * one transparent draw per puff.
  */
 export class SmokeSystem {
   readonly group = new THREE.Group();
@@ -48,24 +87,56 @@ export class SmokeSystem {
   private puffs: Puff[] = [];
   private cursor = 0;
   private texture = puffTexture();
+  private geometry: THREE.InstancedBufferGeometry;
+  private material: THREE.ShaderMaterial;
+  private mesh: THREE.Mesh;
+  private offsets: THREE.InstancedBufferAttribute;
+  private sizes: THREE.InstancedBufferAttribute;
+  private alphas: THREE.InstancedBufferAttribute;
 
   constructor() {
+    const quad = new THREE.PlaneGeometry(1, 1);
+    this.geometry = new THREE.InstancedBufferGeometry();
+    this.geometry.index = quad.index;
+    this.geometry.setAttribute('position', quad.getAttribute('position'));
+    this.geometry.setAttribute('uv', quad.getAttribute('uv'));
+    this.offsets = new THREE.InstancedBufferAttribute(new Float32Array(POOL_SIZE * 3), 3);
+    this.sizes = new THREE.InstancedBufferAttribute(new Float32Array(POOL_SIZE), 1);
+    this.alphas = new THREE.InstancedBufferAttribute(new Float32Array(POOL_SIZE), 1);
+    for (const attr of [this.offsets, this.sizes, this.alphas]) attr.setUsage(THREE.DynamicDrawUsage);
+    this.geometry.setAttribute('offset', this.offsets);
+    this.geometry.setAttribute('size', this.sizes);
+    this.geometry.setAttribute('alpha', this.alphas);
+    this.geometry.instanceCount = 0;
+    this.material = new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.merge([
+        THREE.UniformsLib.fog,
+        { map: { value: null }, color: { value: new THREE.Color(0xdfe4ec) } },
+      ]),
+      vertexShader: VERTEX,
+      fragmentShader: FRAGMENT,
+      transparent: true,
+      depthWrite: false,
+      fog: true,
+    });
+    this.material.uniforms.map.value = this.texture;
+    this.mesh = new THREE.Mesh(this.geometry, this.material);
+    // Instances are spread over the whole track: the mesh's own bounds
+    // (one unit quad at the origin) say nothing about where they are.
+    this.mesh.frustumCulled = false;
+    this.mesh.visible = false;
+    this.group.add(this.mesh);
     for (let i = 0; i < POOL_SIZE; i++) {
-      const material = new THREE.SpriteMaterial({
-        map: this.texture,
-        color: 0xdfe4ec,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-      });
-      const sprite = new THREE.Sprite(material);
-      sprite.visible = false;
-      this.group.add(sprite);
       this.puffs.push({
-        sprite, age: 0, life: 0, size0: 0, size1: 0, alpha: 0,
+        x: 0, y: 0, z: 0, age: 0, life: 0, size0: 0, size1: 0, alpha: 0,
         vx: 0, vy: 0, vz: 0,
       });
     }
+  }
+
+  /** Puffs currently drawn (for tests and the performance overlay). */
+  get liveCount(): number {
+    return this.geometry.instanceCount;
   }
 
   /**
@@ -84,37 +155,55 @@ export class SmokeSystem {
     p.vx = vx + (Math.random() - 0.5) * 0.9;
     p.vy = 0.7 + Math.random() * 0.8;
     p.vz = vz + (Math.random() - 0.5) * 0.9;
-    p.sprite.position.set(x, y, z);
-    p.sprite.visible = true;
-    p.sprite.scale.set(p.size0, p.size0, 1);
-    p.sprite.material.opacity = 0;
+    p.x = x;
+    p.y = y;
+    p.z = z;
   }
 
   update(dt: number): void {
+    const offsets = this.offsets.array as Float32Array;
+    const sizes = this.sizes.array as Float32Array;
+    const alphas = this.alphas.array as Float32Array;
+    let n = 0;
+    // Air drag slows the sideways throw; the puff keeps rising and swelling.
+    const drag = Math.exp(-1.7 * dt);
     for (const p of this.puffs) {
-      if (p.age >= p.life) {
-        if (p.sprite.visible) p.sprite.visible = false;
-        continue;
-      }
+      if (p.age >= p.life) continue;
       p.age += dt;
       const t = Math.min(1, p.age / p.life);
-      // Air drag slows the sideways throw; the puff keeps rising and swelling.
-      const drag = Math.exp(-1.7 * dt);
       p.vx *= drag;
       p.vz *= drag;
-      p.sprite.position.x += p.vx * dt;
-      p.sprite.position.y += (p.vy + 0.5 * t) * dt;
-      p.sprite.position.z += p.vz * dt;
-      const size = p.size0 + (p.size1 - p.size0) * t;
-      p.sprite.scale.set(size, size, 1);
+      p.x += p.vx * dt;
+      p.y += (p.vy + 0.5 * t) * dt;
+      p.z += p.vz * dt;
+      if (p.age >= p.life) continue;
+      // Live puffs are packed at the front, so instanceCount draws only them.
+      offsets[n * 3] = p.x;
+      offsets[n * 3 + 1] = p.y;
+      offsets[n * 3 + 2] = p.z;
+      sizes[n] = p.size0 + (p.size1 - p.size0) * t;
       // Quick fade-in so puffs appear rather than pop, then a linear fade.
-      const fadeIn = Math.min(1, t / 0.14);
-      p.sprite.material.opacity = p.alpha * fadeIn * (1 - t);
+      alphas[n] = p.alpha * Math.min(1, t / 0.14) * (1 - t);
+      n++;
+    }
+    this.geometry.instanceCount = n;
+    this.mesh.visible = n > 0;
+    if (n > 0) {
+      this.offsets.clearUpdateRanges();
+      this.offsets.addUpdateRange(0, n * 3);
+      this.offsets.needsUpdate = true;
+      this.sizes.clearUpdateRanges();
+      this.sizes.addUpdateRange(0, n);
+      this.sizes.needsUpdate = true;
+      this.alphas.clearUpdateRanges();
+      this.alphas.addUpdateRange(0, n);
+      this.alphas.needsUpdate = true;
     }
   }
 
   dispose(): void {
-    for (const p of this.puffs) p.sprite.material.dispose();
+    this.geometry.dispose();
+    this.material.dispose();
     this.texture.dispose();
     this.group.clear();
     this.puffs = [];

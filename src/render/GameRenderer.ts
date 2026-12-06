@@ -6,6 +6,7 @@ import { CameraController } from './CameraController';
 import { CarRenderer } from './CarRenderer';
 import { Environment } from './Environment';
 import { SmokeSystem } from './SmokeSystem';
+import { AdaptiveQuality } from './AdaptiveQuality';
 import { TrackRenderer } from './TrackRenderer';
 import type { DirectorCall } from '../game/Broadcast';
 
@@ -21,6 +22,11 @@ export class GameRenderer {
   private cockpitIds: (number | null)[] = [null, null];
   /** Tyre smoke emission scale (graphics quality). */
   private smokeDensity = 1;
+  /** The chosen preset; `adaptive` trims it further on a struggling device. */
+  private quality: 'low' | 'medium' | 'high' = 'high';
+  readonly adaptive = new AdaptiveQuality();
+  /** Whether the WebGL context was made with antialiasing (fixed for its life). */
+  readonly antialias: boolean;
 
   private track: TrackModel | null = null;
   private trackRenderer: TrackRenderer | null = null;
@@ -37,12 +43,16 @@ export class GameRenderer {
   private broadcastOther: number | null = null;
   private lastCut = -1;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, quality: 'low' | 'medium' | 'high' = 'high') {
     // No logarithmic depth buffer: it writes depth from the fragment shader,
     // which turns off early depth testing and costs phones dearly. Distant
     // z-fighting is handled by the camera's distance-scaled near plane and by
     // polygon offsets on the stacked road layers instead.
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    // Antialiasing is fixed when the context is made: low quality goes
+    // without (a changed preset takes effect on the next launch).
+    this.antialias = quality !== 'low';
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.antialias, powerPreference: 'high-performance' });
+    this.quality = quality;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
@@ -121,12 +131,33 @@ export class GameRenderer {
   }
 
   /**
-   * Graphics quality: pixel density, real-time shadows and tyre-smoke
-   * density. Low is for phones that struggle to hold 60 fps.
+   * Graphics quality: pixel density, real-time shadows and their resolution,
+   * the night lamps' point-light budget and tyre-smoke density. Low is for
+   * phones that struggle to hold 60 fps.
    */
   setQuality(quality: 'low' | 'medium' | 'high'): void {
+    this.quality = quality;
+    this.adaptive.reset();
+    this.applyQuality();
+  }
+
+  /**
+   * Feed one drawn frame's duration (ms) to the frame-time watchdog; it
+   * trims the preset on a device that cannot hold its frame rate.
+   */
+  sampleFrame(frameMs: number): void {
+    if (this.adaptive.sample(frameMs)) this.applyQuality();
+  }
+
+  /** The preset, trimmed by the adaptive level (0 = untouched). */
+  private applyQuality(): void {
+    const quality = this.quality;
+    const level = this.adaptive.level;
     const dpr = window.devicePixelRatio || 1;
-    this.renderer.setPixelRatio(quality === 'low' ? 1 : quality === 'medium' ? Math.min(dpr, 1.5) : Math.min(dpr, 2));
+    const base = quality === 'low' ? 1 : quality === 'medium' ? Math.min(dpr, 1.5) : Math.min(dpr, 2);
+    // Pixel density is the cheapest big win, so it goes first.
+    const trim = [1, 0.85, 0.72, 0.6][level] ?? 0.6;
+    this.renderer.setPixelRatio(Math.max(0.5, base * trim));
     const shadows = quality !== 'low';
     if (this.renderer.shadowMap.enabled !== shadows) {
       this.renderer.shadowMap.enabled = shadows;
@@ -137,8 +168,23 @@ export class GameRenderer {
         for (const mat of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) mat.needsUpdate = true;
       });
     }
-    this.smokeDensity = quality === 'low' ? 0.3 : quality === 'medium' ? 0.65 : 1;
+    const shadowSize = (quality === 'high' ? 2048 : 1024) >> (level >= 2 ? 1 : 0);
+    const lights = quality === 'low' ? 2 : quality === 'medium' ? 4 : 8;
+    this.environment.setQuality(shadowSize, level >= 3 ? Math.min(lights, 2) : lights);
+    this.smokeDensity = (quality === 'low' ? 0.3 : quality === 'medium' ? 0.65 : 1) * (level >= 2 ? 0.5 : 1);
     this.resize();
+  }
+
+  /** What the performance overlay shows. */
+  get qualityInfo(): { preset: string; level: number; pixelRatio: number; frameMs: number; antialias: boolean; smoke: number } {
+    return {
+      preset: this.quality,
+      level: this.adaptive.level,
+      pixelRatio: this.renderer.getPixelRatio(),
+      frameMs: this.adaptive.frameMs,
+      antialias: this.antialias,
+      smoke: this.smoke.liveCount,
+    };
   }
 
   /**
@@ -246,7 +292,14 @@ export class GameRenderer {
     this.safetyCar.beacon.visible = safety.phase !== 'parked' && Math.sin(this.time * 12) > 0;
   }
 
+  private lastRenderAt = 0;
+
   render(): void {
+    // Every drawn frame feeds the frame-time watchdog. Gaps (a paused
+    // picture, a background tab) are ignored by it.
+    const now = performance.now();
+    if (this.lastRenderAt) this.sampleFrame(now - this.lastRenderAt);
+    this.lastRenderAt = now;
     if (!this.split) {
       this.carRenderer.setCockpit(this.cockpitIds[0]);
       this.renderer.setScissorTest(false);
@@ -278,7 +331,7 @@ export class GameRenderer {
     for (const camera of this.cameras) camera.resize(w / viewH);
   }
 
-  /** Frames per second over the last second (for the performance readout). */
+  /** Draw calls and triangles of the last frame (for the performance readout). */
   get stats(): { calls: number; triangles: number } {
     return { calls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles };
   }

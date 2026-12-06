@@ -16,6 +16,7 @@ import type { Roster } from '../net/Roster';
 import { roomLink } from '../net/signalling';
 import { SnapshotBuffer } from '../net/SnapshotBuffer';
 import { OwnCarPredictor } from '../net/OwnCarPredictor';
+import { PerfOverlay } from '../ui/PerfOverlay';
 import { UI, type MenuData, type ResultsExtra } from '../ui/UI';
 import {
   championshipTableHtml, showChampionship, showSettings, showTimeTrial, showTutorial,
@@ -119,6 +120,8 @@ export class Game {
   /** Drives a hidden host tab's simulation (rAF stops in the background). */
   private ticker = new BackgroundTicker(() => this.tick(performance.now(), false));
   private netOverlay!: NetOverlay;
+  /** F3: frame rate, draw calls and the quality in force. */
+  private perfOverlay: PerfOverlay;
   private lastOverlayAt = 0;
   /** A frozen solo scene has been drawn once; skip redrawing it. */
   private pausedRendered = false;
@@ -173,7 +176,7 @@ export class Game {
   private get roster(): Roster { return this.net.roster; }
 
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
-    this.renderer = new GameRenderer(canvas);
+    this.renderer = new GameRenderer(canvas, this.settings.graphics);
     this.ui = new UI(uiRoot, (action, payload) => this.handleAction(action, payload));
     this.input = new InputController({
       canvas,
@@ -199,6 +202,12 @@ export class Game {
     window.addEventListener('resize', () => {
       this.renderer.resize();
       this.pausedRendered = false;
+    });
+    this.perfOverlay = new PerfOverlay(uiRoot);
+    window.addEventListener('keydown', (event) => {
+      if (event.key !== 'F3') return;
+      event.preventDefault();
+      this.perfOverlay.toggle();
     });
     this.netOverlay = new NetOverlay(uiRoot, {
       retry: () => this.net.retryHost(),
@@ -590,8 +599,15 @@ export class Game {
     } else if (!skipDraw) {
       this.renderer.update(dt, [], this.focusIds(), this.cameraModes);
     }
-    if (!skipDraw) this.renderer.render();
+    if (!skipDraw) {
+      this.renderer.render();
+      this.updatePerfOverlay(now);
+    }
     this.returnToMenuWhenIdle();
+  }
+
+  private updatePerfOverlay(now: number): void {
+    this.perfOverlay.frame(now, () => ({ ...this.renderer.stats, ...this.renderer.qualityInfo }));
   }
 
   private updateNetOverlay(): void {
@@ -1070,6 +1086,7 @@ export class Game {
     const startLights = session.phase === 'countdown' && session.type === 'race' ? session.startLights : 0;
     this.renderer.update(dt, cars, [focusCar?.id ?? -1], [mode], safety, startLights);
     this.renderer.render();
+    this.updatePerfOverlay(performance.now());
 
     // The big screen hears the car on camera (silent from the overview and in replays).
     const hearing = !this.menuOpen && !this.ui.hasModal && !this.bcReplay && shot !== 'overview' && !!focusCar
@@ -1207,6 +1224,7 @@ export class Game {
     this.sound.horn(0);
     this.renderer.update(dt, view.cars, this.replayFocus, this.cameraModes[0], view.safety);
     this.renderer.render();
+    this.updatePerfOverlay(performance.now());
     this.ui.replayBar.update(player.time, player.start, player.end, player.paused, player.speed);
   }
 
