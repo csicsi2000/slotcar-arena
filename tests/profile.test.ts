@@ -17,12 +17,26 @@ describe('player profile', () => {
   it('round-trips name, paint and body through storage', () => {
     const store = memory();
     saveProfile({ name: 'Zoe', colorIndex: 3, design: 5, setup: { magnet: 0.5, gear: 0.5 } }, store);
-    expect(loadProfile(store)).toEqual({ name: 'Zoe', colorIndex: 3, design: 5, setup: { magnet: 0.5, gear: 0.5 } });
+    expect(loadProfile(store)).toMatchObject({ name: 'Zoe', colorIndex: 3, design: 5, setup: { magnet: 0.5, gear: 0.5 } });
+  });
+
+  it('gives a driver a lasting id on first load and keeps it', () => {
+    const store = memory();
+    const first = loadProfile(store);
+    expect(first.id).toMatch(/^[A-Za-z0-9-]{8,40}$/);
+    expect(loadProfile(store).id).toBe(first.id);
+    // A rename keeps the identity.
+    saveProfile({ ...first, name: 'Renamed' }, store);
+    expect(loadProfile(store).id).toBe(first.id);
+    // Junk from the network is dropped.
+    expect(sanitizeProfile({ name: 'X', id: '<script>' }).id).toBeUndefined();
   });
 
   it('falls back to defaults for a missing or corrupt entry', () => {
-    expect(loadProfile(memory())).toEqual(defaultProfile());
-    expect(loadProfile(memory({ [PROFILE_KEY]: '{not json' }))).toEqual(defaultProfile());
+    const { id: _a, ...fresh } = loadProfile(memory());
+    expect(fresh).toEqual(defaultProfile());
+    const { id: _b, ...corrupt } = loadProfile(memory({ [PROFILE_KEY]: '{not json' }));
+    expect(corrupt).toEqual(defaultProfile());
   });
 
   it('migrates the racer name saved before profiles existed', () => {

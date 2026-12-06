@@ -44,6 +44,31 @@ describe('championship', () => {
     expect(table.find((d) => d.name === 'DNF')!.points).toBe(0);
   });
 
+  it('keeps namesakes apart and follows a renamed driver by id', () => {
+    let c = createChampionship('Cup', ['a', 'b', 'c']);
+    const ids = new Map([[0, 'driver-aaaa-1111'], [1, 'driver-bbbb-2222']]);
+    c = recordRound(c, [row(0, 'Alex', 1), row(1, 'Alex', 2)], new Set(), ids);
+    expect(c.drivers.length).toBe(2);
+    // Car numbers change between rounds; the ids do not. Driver 1 renamed.
+    const swapped = new Map([[5, 'driver-aaaa-1111'], [4, 'driver-bbbb-2222']]);
+    c = recordRound(c, [row(4, 'Sam', 1), row(5, 'Alex', 2)], new Set(), swapped);
+    const table = standings(c);
+    expect(table.length).toBe(2);
+    const sam = table.find((d) => d.name === 'Sam')!;
+    expect(sam.points).toBe(18 + 25 + 1); // + fastest lap (first of equal times)
+    expect(sam.results.slice(0, 2)).toEqual([2, 1]);
+  });
+
+  it('adopts a name-keyed entry from an older save once', () => {
+    let c = createChampionship('Cup', ['a', 'b']);
+    c = recordRound(c, [row(0, 'Ana', 1)], new Set());
+    expect(c.drivers[0].key).toBe('human:ana');
+    c = recordRound(c, [row(0, 'Ana', 1)], new Set(), new Map([[0, 'driver-ana-12345']]));
+    expect(c.drivers.length).toBe(1);
+    expect(c.drivers[0].key).toBe('human:id:driver-ana-12345');
+    expect(c.drivers[0].points).toBe(2 * (25 + 1));
+  });
+
   it('breaks ties on wins and survives a storage round trip', () => {
     let c = createChampionship('Cup', ['a', 'b']);
     c = recordRound(c, [row(0, 'Ana', 1), row(1, 'Bo', 2)], new Set());

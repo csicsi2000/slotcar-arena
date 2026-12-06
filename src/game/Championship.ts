@@ -8,7 +8,8 @@ export const FASTEST_LAP_POINT = 1;
 export type RoundFormat = 'race' | 'weekend';
 
 export interface ChampionshipDriver {
-  /** Stable across sessions: humans by name, robots by their seat. */
+  /** Stable across sessions: humans by their persistent driver id (older
+   * saves: by lower-cased name), robots by their seat. */
   key: string;
   name: string;
   colorIndex: number;
@@ -40,8 +41,14 @@ export function createChampionship(name: string, rounds: string[], roundFormat: 
   return { format: 'slotcar-championship', version: 1, name, rounds: [...rounds], roundFormat, round: 0, drivers: [] };
 }
 
-export function driverKey(row: { name: string; carId: number }, robot: boolean): string {
-  return robot ? `ai:${row.carId}` : `human:${row.name.toLowerCase()}`;
+export function driverKey(row: { name: string; carId: number }, robot: boolean, id?: string): string {
+  if (robot) return `ai:${row.carId}`;
+  return id ? `human:id:${id}` : legacyKey(row.name);
+}
+
+/** How humans were keyed before driver ids: by lower-cased display name. */
+function legacyKey(name: string): string {
+  return `human:${name.toLowerCase()}`;
 }
 
 export function isFinished(state: ChampionshipState): boolean {
@@ -60,6 +67,8 @@ export function recordRound(
   state: ChampionshipState,
   results: ResultRow[],
   robots: Set<number>,
+  /** Persistent driver id per human car, where known. */
+  ids: ReadonlyMap<number, string> = new Map(),
 ): ChampionshipState {
   if (isFinished(state)) return state;
   const next: ChampionshipState = JSON.parse(JSON.stringify(state));
@@ -72,8 +81,14 @@ export function recordRound(
   }
   for (const row of results) {
     const robot = robots.has(row.carId);
-    const key = driverKey(row, robot);
+    const key = driverKey(row, robot, ids.get(row.carId));
     let driver = next.drivers.find((d) => d.key === key);
+    if (!driver && !robot && key !== legacyKey(row.name)) {
+      // A save from before driver ids: this driver's history sits under
+      // their name. Adopt it once; from now on the id is what counts.
+      driver = next.drivers.find((d) => d.key === legacyKey(row.name));
+      if (driver) driver.key = key;
+    }
     if (!driver) {
       driver = {
         key, name: row.name, colorIndex: row.colorIndex, robot,

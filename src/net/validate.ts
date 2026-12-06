@@ -1,3 +1,4 @@
+import { cleanProfileId } from '../core/Profile';
 import type {
   CarSetup, CarVisual, GameEvent, MapDefinition, RaceSnapshot, ResultRow, SafetyCarState,
   SessionState, SessionType, WeekendStage,
@@ -256,6 +257,7 @@ export function validateNetMessage(raw: unknown): NetMessage | null {
         ...(Number.isFinite(Number(r.design)) ? { design: int(r.design) } : {}),
         ...(r.setup && typeof r.setup === 'object' ? { setup: carSetup(r.setup) } : {}),
         ...(typeof r.token === 'string' ? { token: str(r.token, '', 80) } : {}),
+        ...(cleanProfileId(r.pid) ? { pid: cleanProfileId(r.pid) } : {}),
         ...(r.spectator === true ? { spectator: true } : {}),
         ...(Number.isFinite(Number(r.resume)) ? { resume: Math.max(0, int(r.resume)) } : {}),
         ...(typeof r.pin === 'string' ? { pin: str(r.pin, '', 12) } : {}),

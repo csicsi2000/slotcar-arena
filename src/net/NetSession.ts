@@ -409,6 +409,7 @@ export class NetSession {
       this._p2p.sendToHost({
         type: 'hello', name: profile.name,
         colorIndex: profile.colorIndex, design: profile.design, setup: profile.setup,
+        ...(profile.id ? { pid: profile.id } : {}),
         token: netToken(), spectator: this.spectatorJoin,
         // Resume: what we saw last, so the host can fill the gap.
         ...(this.snapshotN > 0 ? { resume: this.snapshotN } : {}),
@@ -486,6 +487,7 @@ export class NetSession {
           colorIndex: msg.colorIndex ?? carId % CAR_COLORS.length,
           design: msg.design,
           setup: msg.setup,
+          id: msg.pid,
         });
         roster.admit(peerId, carId, profile, msg.token);
         // A guest can arrive at any time: between sessions they take the next
@@ -522,7 +524,10 @@ export class NetSession {
       case 'profile': {
         const carId = roster.carOf(peerId);
         if (carId === undefined) return;
-        const profile = sanitizeProfile(msg);
+        // A profile change (rename, new paint) keeps the driver's identity
+        // from the hello: only that one counts.
+        const id = roster.profiles.get(peerId)?.id;
+        const profile = { ...sanitizeProfile(msg), ...(id ? { id } : {}) };
         roster.profiles.set(peerId, profile);
         host.applyGuestProfile(carId, peerId, profile);
         host.peersChanged();

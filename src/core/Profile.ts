@@ -9,6 +9,26 @@ export interface PlayerProfile {
   design: number;
   /** Garage setup: magnet strength and gear ratio (0..1 each). */
   setup: CarSetup;
+  /** Persistent, random identity of this browser's driver: it keeps
+   * championship history across renames and apart from namesakes. */
+  id?: string;
+}
+
+const ID_PATTERN = /^[A-Za-z0-9-]{8,40}$/;
+
+/** A fresh random driver id. */
+export function newProfileId(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  } catch { /* insecure context: fall back below */ }
+  let out = '';
+  for (let i = 0; i < 24; i++) out += Math.floor(Math.random() * 36).toString(36);
+  return out;
+}
+
+/** A driver id from the network or storage, or undefined if malformed. */
+export function cleanProfileId(raw: unknown): string | undefined {
+  return typeof raw === 'string' && ID_PATTERN.test(raw) ? raw : undefined;
 }
 
 export const PROFILE_KEY = 'slotcar.profile';
@@ -38,24 +58,35 @@ export function sanitizeProfile(raw: unknown): PlayerProfile {
   if (!raw || typeof raw !== 'object') return base;
   const r = raw as Record<string, unknown>;
   const colorIndex = sanitizeColor(r.colorIndex, base.colorIndex);
+  const id = cleanProfileId(r.id);
   return {
     name: cleanName(r.name, base.name),
     colorIndex,
     design: sanitizeDesign(r.design, colorIndex),
     setup: sanitizeSetup(r.setup),
+    ...(id ? { id } : {}),
   };
 }
 
 export function loadProfile(storage: ProfileStorage | null = safeStorage()): PlayerProfile {
-  if (!storage) return defaultProfile();
+  if (!storage) return { ...defaultProfile(), id: newProfileId() };
+  let profile: PlayerProfile | null = null;
   try {
     const stored = storage.getItem(PROFILE_KEY);
-    if (stored) return sanitizeProfile(JSON.parse(stored));
+    if (stored) profile = sanitizeProfile(JSON.parse(stored));
   } catch {
     /* corrupt entry: fall through to the defaults */
   }
-  const legacyName = storage.getItem(LEGACY_NAME_KEY);
-  return legacyName ? { ...defaultProfile(), name: cleanName(legacyName) } : defaultProfile();
+  if (!profile) {
+    const legacyName = storage.getItem(LEGACY_NAME_KEY);
+    profile = legacyName ? { ...defaultProfile(), name: cleanName(legacyName) } : defaultProfile();
+  }
+  // Every driver gets a lasting identity the first time it is loaded.
+  if (!profile.id) {
+    profile.id = newProfileId();
+    saveProfile(profile, storage);
+  }
+  return profile;
 }
 
 export function saveProfile(profile: PlayerProfile, storage: ProfileStorage | null = safeStorage()): void {

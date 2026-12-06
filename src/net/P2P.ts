@@ -22,6 +22,8 @@ export type NetMessage =
   | {
     type: 'hello'; name: string; colorIndex?: number; design?: number; setup?: CarSetup;
     token?: string; spectator?: boolean;
+    /** The guest's persistent driver id (championship identity). */
+    pid?: string;
     /** Resume handshake: the newest snapshot counter this guest saw before
      * its link dropped, so the host can replay what it missed. */
     resume?: number;

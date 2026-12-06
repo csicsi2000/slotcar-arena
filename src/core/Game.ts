@@ -856,7 +856,7 @@ export class Game {
     if (snap.session.phase === 'finished' && snap.session.type === 'race'
       && this.championshipLive && this.championship && this.role !== 'guest') {
       const robots = new Set(snap.session.results.filter((r) => r.carId >= AI_BASE).map((r) => r.carId));
-      this.championship = recordRound(this.championship, snap.session.results, robots);
+      this.championship = recordRound(this.championship, snap.session.results, robots, this.driverIds());
       saveChampionship(this.championship);
       this.championshipLive = false;
       this.championshipScored = true;
@@ -883,6 +883,17 @@ export class Game {
     }
   }
 
+  /** Persistent driver ids of the human cars: ours and the guests'. */
+  private driverIds(): Map<number, string> {
+    const ids = new Map<number, string>();
+    if (this.profile.id) ids.set(this.localId, this.profile.id);
+    for (const [peerId, carId] of this.roster.peerCars) {
+      const id = this.roster.profiles.get(peerId)?.id;
+      if (id) ids.set(carId, id);
+    }
+    return ids;
+  }
+
   /** Replay, championship and rematch additions to the results screen. */
   private resultsExtra(snap: RaceSnapshot): ResultsExtra {
     const extra: ResultsExtra = { buttons: [] };
@@ -891,7 +902,7 @@ export class Game {
       extra.buttons!.push({ action: 'replay', label: photo ? `Photo finish! (${formatPhotoGap(photo.gap)})` : 'Watch replay' });
     }
     if (snap.session.type === 'race' && this.championshipScored && this.championship) {
-      const me = driverKey({ name: this.profile.name, carId: this.localId }, false);
+      const me = driverKey({ name: this.profile.name, carId: this.localId }, false, this.profile.id);
       const done = isFinished(this.championship);
       extra.html = `<h3 style="margin-top:14px">${done ? 'Final standings' : 'Championship standings'} — ${this.championship.name}</h3>${championshipTableHtml(this.championship, me)}`;
       extra.hideNext = true;
