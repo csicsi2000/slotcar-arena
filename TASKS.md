@@ -177,7 +177,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Make tyre smoke one draw call: the 160 pooled sprites each have their own `SpriteMaterial` (`SmokeSystem.ts:54`), so a multi-car slide issues up to 160 transparent draws. Use one `Points`/`InstancedMesh` with per-instance size and alpha.
 - [x] Feed `GameRenderer.stats` (`GameRenderer.ts:282`) into adaptive quality: drop DPR/shadow size/smoke from a frame-time EMA before the player notices.
 - [x] Add an F3 performance overlay showing draw calls, triangles and quality.
-- [ ] Self-host the Google Fonts `@import` (`style.css:1`): it is render-blocking and the service worker only caches same-origin, so a cold offline launch falls back to system fonts and shifts layout. Ship woff2 files and preload them.
+- [x] Self-host the Google Fonts `@import` (`style.css:1`): it is render-blocking and the service worker only caches same-origin, so a cold offline launch falls back to system fonts and shifts layout. Ship woff2 files and preload them.
 - [x] Add an update prompt instead of `skipWaiting()`/`clients.claim()`: the service worker deletes old caches on activate, and a long-lived tab that lazily imports `peerjs` (`P2P.ts:100`) can request a chunk that no longer exists, breaking Host/Join after a deploy.
 - [x] Surface storage failures: `MapStore.persist` (`MapStore.ts:29`) only logs quota errors, so a player can "save" a track and lose it. Show the error and offer file export.
 - [x] Handle WebGL failure and context loss: `main.ts:12` constructs `Game` unguarded and there is no `webglcontextlost` listener, so unsupported devices or a mobile context loss get a blank screen.
@@ -186,7 +186,7 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 
 - [x] Allow pinch zoom: `index.html:5` sets `maximum-scale=1, user-scalable=no`.
 - [x] Announce race events to screen readers: toasts (`UI.ts:308`) and centre banners have no `aria-live`, so "Fuel critical" and "BOX, BOX!" are silent. Label the canvas too.
-- [ ] Honour `prefers-reduced-motion` (many CSS animations) and add UI scale and high-contrast/colorblind-safe car markers.
+- [x] Honour `prefers-reduced-motion` (many CSS animations) and add UI scale and high-contrast/colorblind-safe car markers.
 - [x] Fix keybinding listeners accumulating: each "Press a key…" click in `Panels.ts:110` adds a capture-phase handler that is only removed when it fires, so closing/re-arming leaves stale listeners that swallow the next key.
 - [x] Add Open Graph/Twitter meta tags and a preview image, since link sharing is a core feature.
 

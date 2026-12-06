@@ -111,16 +111,20 @@ function numberTexture(n: number, accentHex: number): THREE.CanvasTexture {
 }
 
 /** Name tag drawn above each car so racers can tell who is who. */
-function nameTexture(name: string, accentHex: number, local: boolean): THREE.CanvasTexture {
+function nameTexture(name: string, accentHex: number, local: boolean, position = 0): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 112;
   const ctx = canvas.getContext('2d')!;
   ctx.font = 'bold 56px Rajdhani, Inter, sans-serif';
-  const text = name.length > 16 ? `${name.slice(0, 15)}…` : name;
+  // High-contrast markers lead with the race position, the same number the
+  // standings show, so a car is never told apart by its paint alone.
+  const tag = position > 0 ? `P${position} ` : '';
+  const text = tag + (name.length > 16 ? `${name.slice(0, 15)}…` : name);
   const width = Math.min(500, ctx.measureText(text).width + 64);
   const x0 = (512 - width) / 2;
-  ctx.fillStyle = local ? 'rgba(10,40,52,0.88)' : 'rgba(10,13,20,0.82)';
+  const contrast = position > 0;
+  ctx.fillStyle = contrast ? '#000' : local ? 'rgba(10,40,52,0.88)' : 'rgba(10,13,20,0.82)';
   ctx.beginPath();
   ctx.roundRect(x0, 14, width, 84, 20);
   ctx.fill();
@@ -128,14 +132,14 @@ function nameTexture(name: string, accentHex: number, local: boolean): THREE.Can
   ctx.beginPath();
   ctx.roundRect(x0, 14, 18, 84, [20, 0, 0, 20]);
   ctx.fill();
-  if (local) {
-    ctx.strokeStyle = '#2ee6ff';
-    ctx.lineWidth = 5;
+  if (local || contrast) {
+    ctx.strokeStyle = local ? (contrast ? '#ffe600' : '#2ee6ff') : '#fff';
+    ctx.lineWidth = contrast ? 7 : 5;
     ctx.beginPath();
-    ctx.roundRect(x0 + 2.5, 16.5, width - 5, 79, 18);
+    ctx.roundRect(x0 + 3.5, 17.5, width - 7, 77, 18);
     ctx.stroke();
   }
-  ctx.fillStyle = '#f4f7fc';
+  ctx.fillStyle = contrast ? '#fff' : '#f4f7fc';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(text, 256 + 9, 58, width - 40);
@@ -414,6 +418,12 @@ export class CarRenderer {
   private cars = new Map<number, CarObject>();
   /** Night maps switch on every car's lamps and road-light pools. */
   private night = false;
+  /** Accessibility: bold, position-numbered name tags. */
+  private contrastMarkers = false;
+
+  setContrastMarkers(on: boolean): void {
+    this.contrastMarkers = on;
+  }
 
   /** Toggle the night lighting rig (headlight bulbs, road pools, spot light). */
   setNight(night: boolean): void {
@@ -1038,17 +1048,19 @@ export class CarRenderer {
       obj.spot.visible = headOn && isLocal;
       obj.ring.visible = isLocal && !visual.ghost;
 
-      const key = `${visual.name}|${isLocal}`;
+      const position = this.contrastMarkers && !visual.ghost ? visual.position : 0;
+      const key = `${visual.name}|${isLocal}|${position}`;
       if (key !== obj.labelKey) {
         const mat = obj.label.material;
         mat.map?.dispose();
-        mat.map = nameTexture(visual.name, CAR_COLORS[visual.colorIndex % CAR_COLORS.length], isLocal);
+        mat.map = nameTexture(visual.name, CAR_COLORS[visual.colorIndex % CAR_COLORS.length], isLocal, position);
         mat.needsUpdate = true;
         obj.labelKey = key;
       }
       // sizeAttenuation=false: scale is in screen units, so tags stay readable
       // but small at every zoom level (the group scale also applies).
-      obj.label.scale.set(0.016 * (512 / 112), 0.016, 1);
+      const tagScale = this.contrastMarkers ? 0.021 : 0.016;
+      obj.label.scale.set(tagScale * (512 / 112), tagScale, 1);
       obj.alert.visible = visual.deslotted;
       if (obj.alert.visible) obj.alert.position.y = 2.3 + Math.sin(time * 5) * 0.18;
 

@@ -200,6 +200,7 @@ export class Game {
     this.applySettings();
     this.createAuthority();
     window.addEventListener('resize', () => {
+      if (this.settings.uiScale > 1) this.applyAccessibility();
       this.renderer.resize();
       this.pausedRendered = false;
     });
@@ -253,8 +254,36 @@ export class Game {
   private applySettings(): void {
     this.sound.setLevels(this.settings.sound);
     this.renderer.setQuality(this.settings.graphics);
+    this.applyAccessibility();
     this.ui.setThrottleMode(this.settings.throttleMode);
     this.applyRaceLength();
+  }
+
+  private reducedMotionQuery = typeof window !== 'undefined' && window.matchMedia
+    ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  private motionListening = false;
+
+  /** Motion, interface size and car markers (see Settings). */
+  private applyAccessibility(): void {
+    const root = document.documentElement;
+    const { reduceMotion, uiScale, contrastMarkers } = this.settings;
+    const reduce = reduceMotion === 'on' || (reduceMotion === 'auto' && !!this.reducedMotionQuery?.matches);
+    root.classList.toggle('reduce-motion', reduce);
+    // A bigger interface only as far as the screen still fits the HUD
+    // laid out side by side (desktop ~1024 x 680 logical px, phones ~340
+    // wide); smaller sizes always apply.
+    const mobile = root.classList.contains('mobile-ui');
+    const fit = Math.min(window.innerWidth / (mobile ? 340 : 1024), mobile ? Infinity : window.innerHeight / 680);
+    const scale = uiScale > 1 ? Math.max(1, Math.min(uiScale, Math.floor(fit * 100) / 100)) : uiScale;
+    root.style.setProperty('--ui-scale', String(scale));
+    root.classList.toggle('ui-scaled', scale !== 1);
+    root.classList.toggle('hi-contrast', contrastMarkers);
+    this.renderer.setContrastMarkers(contrastMarkers);
+    if (!this.motionListening && this.reducedMotionQuery) {
+      // 'auto' follows the system setting live.
+      this.motionListening = true;
+      this.reducedMotionQuery.addEventListener?.('change', () => this.applyAccessibility());
+    }
   }
 
   private applyRaceLength(): void {

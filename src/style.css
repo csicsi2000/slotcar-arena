@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap');
-
 :root {
   --bg: #070910;
   --panel: rgba(14, 19, 29, 0.92);
@@ -1139,3 +1137,34 @@ html.mobile-ui .pit-qte svg { width: 120px; height: 120px; }
   color: #d8f5e0; background: rgba(8, 11, 18, 0.72); border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 8px; padding: 6px 9px;
 }
+
+/* ---------- Accessibility ---------- */
+/* Reduced motion: the setting, or the system preference when it is 'auto'
+ * (Game toggles the class). Animations end at once on their final frame. */
+html.reduce-motion *,
+html.reduce-motion *::before,
+html.reduce-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  animation-delay: 0s !important;
+  transition-duration: 0.001ms !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
+/* Interface size: the whole overlay is zoomed, and sized so that after the
+ * zoom it still covers exactly the screen. */
+html.ui-scaled #ui-root {
+  zoom: var(--ui-scale, 1);
+  inset: auto;
+  top: 0;
+  left: 0;
+  width: calc(100vw / var(--ui-scale, 1));
+  height: calc(100dvh / var(--ui-scale, 1));
+}
+/* High-contrast markers: standings carry a bold outline and the number
+ * leads every row, never the paint dot alone. */
+html.hi-contrast .stand-row .dot,
+html.hi-contrast .react-row .dot,
+html.hi-contrast .bc-row .c { outline: 2px solid #fff; outline-offset: 1px; }
+html.hi-contrast .stand-row .pos { font-weight: 800; color: #fff; }
+html.hi-contrast .stand-row.me { outline: 2px solid #ffe600; outline-offset: -2px; }

@@ -1,3 +1,4 @@
+import './fonts.css';
 import './style.css';
 import './pwa';
 import { Game } from './core/Game';

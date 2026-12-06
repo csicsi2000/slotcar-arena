@@ -277,6 +277,11 @@ function setText(el: HTMLElement | null | undefined, text: string): void {
 function setStyle(el: HTMLElement | null | undefined, prop: 'display' | 'width' | 'color' | 'background' | 'top' | 'bottom', value: string): void {
   if (el && el.style[prop] !== value) el.style[prop] = value;
 }
+/** The interface-size zoom (Settings.uiScale) in force. */
+function uiZoom(): number {
+  if (!document.documentElement.classList.contains('ui-scaled')) return 1;
+  return parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ui-scale')) || 1;
+}
 function setClass(el: HTMLElement | null | undefined, name: string): void {
   if (el && el.className !== name) el.className = name;
 }
@@ -1554,7 +1559,7 @@ export class UI {
       const top = rect.top - origin;
       const gap = 6;
       if (top < floor + gap) {
-        setStyle(el, 'top', `${Math.round(parseFloat(getComputedStyle(el).top) + floor + gap - top)}px`);
+        setStyle(el, 'top', `${Math.round(parseFloat(getComputedStyle(el).top) + (floor + gap - top) / uiZoom())}px`);
         floor += gap + rect.height;
       } else {
         floor = top + rect.height;
@@ -1583,8 +1588,10 @@ export class UI {
       // Correct for transforms (the start lights are scaled): move the CSS
       // bottom by however far the drawn box is from where it should be.
       const cssBottom = parseFloat(getComputedStyle(el).bottom) || 0;
-      const bottom = cssBottom + (rect.bottom - (ceiling - gap));
-      setStyle(el, 'bottom', `${Math.round(Math.min(bottom, hudRect.height - rect.height))}px`);
+      // Rects are screen pixels; CSS offsets are in the zoomed UI's pixels.
+      const zoom = uiZoom();
+      const bottom = cssBottom + (rect.bottom - (ceiling - gap)) / zoom;
+      setStyle(el, 'bottom', `${Math.round(Math.min(bottom, (hudRect.height - rect.height) / zoom))}px`);
       ceiling = ceiling - gap - rect.height;
     }
   }

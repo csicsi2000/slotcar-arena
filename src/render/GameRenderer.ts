@@ -175,6 +175,11 @@ export class GameRenderer {
     this.resize();
   }
 
+  /** Accessibility: bold, position-numbered car name tags. */
+  setContrastMarkers(on: boolean): void {
+    this.carRenderer.setContrastMarkers(on);
+  }
+
   /** What the performance overlay shows. */
   get qualityInfo(): { preset: string; level: number; pixelRatio: number; frameMs: number; antialias: boolean; smoke: number } {
     return {

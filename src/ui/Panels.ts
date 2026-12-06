@@ -1,6 +1,6 @@
 import { CAR_COLORS, formatTime } from '../core/types';
 import {
-  DEFAULT_KEYS, DEFAULT_KEYS_P2, RESERVED_KEYS, keyLabel, keysLabel,
+  DEFAULT_KEYS, DEFAULT_KEYS_P2, RESERVED_KEYS, UI_SCALES, keyLabel, keysLabel,
   type GameSettings, type KeyAction, type KeyBindings,
 } from '../core/Settings';
 import { standings, type ChampionshipState } from '../game/Championship';
@@ -83,6 +83,25 @@ export function showSettings(api: ModalApi, current: GameSettings): void {
             </select>
           </label>
           <p class="hint">Low is the one to pick on an older phone; it keeps the frame rate up with a full grid. Antialiasing follows the setting from the next launch. The game also trims detail by itself if frames run slow; press F3 to see what is in force.</p>
+          <h3>Accessibility</h3>
+          <label class="setting-row"><span>Motion</span>
+            <select id="set-motion">
+              <option value="auto" ${settings.reduceMotion === 'auto' ? 'selected' : ''}>Follow the system</option>
+              <option value="on" ${settings.reduceMotion === 'on' ? 'selected' : ''}>Reduced — no animations</option>
+              <option value="off" ${settings.reduceMotion === 'off' ? 'selected' : ''}>Full</option>
+            </select>
+          </label>
+          <label class="setting-row"><span>Interface size</span>
+            <select id="set-ui-scale">
+              ${UI_SCALES.map((v) => `<option value="${v}" ${settings.uiScale === v ? 'selected' : ''}>${Math.round(v * 100)}%</option>`).join('')}
+            </select>
+          </label>
+          <label class="setting-row"><span>Car markers</span>
+            <select id="set-markers">
+              <option value="0" ${!settings.contrastMarkers ? 'selected' : ''}>Standard</option>
+              <option value="1" ${settings.contrastMarkers ? 'selected' : ''}>High contrast — numbered, not by colour alone</option>
+            </select>
+          </label>
           <h3>On-screen throttle</h3>
           <label class="setting-row"><span>Throttle</span>
             <select id="set-throttle">
@@ -112,6 +131,12 @@ export function showSettings(api: ModalApi, current: GameSettings): void {
     });
     const graphics = modal.querySelector<HTMLSelectElement>('#set-graphics')!;
     graphics.onchange = () => { settings.graphics = graphics.value as GameSettings['graphics']; commit(); };
+    const motion = modal.querySelector<HTMLSelectElement>('#set-motion')!;
+    motion.onchange = () => { settings.reduceMotion = motion.value as GameSettings['reduceMotion']; commit(); };
+    const uiScale = modal.querySelector<HTMLSelectElement>('#set-ui-scale')!;
+    uiScale.onchange = () => { settings.uiScale = Number(uiScale.value); commit(); };
+    const markers = modal.querySelector<HTMLSelectElement>('#set-markers')!;
+    markers.onchange = () => { settings.contrastMarkers = markers.value === '1'; commit(); };
     const throttle = modal.querySelector<HTMLSelectElement>('#set-throttle')!;
     throttle.onchange = () => { settings.throttleMode = throttle.value as GameSettings['throttleMode']; commit(); };
     modal.querySelector<HTMLButtonElement>('[data-reset-keys]')!.onclick = () => {

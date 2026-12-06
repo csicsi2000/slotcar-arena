@@ -32,7 +32,15 @@ export interface GameSettings {
   tutorialDone: boolean;
   /** Show the network-quality strip in multiplayer. */
   netOverlay?: boolean;
+  /** Calm the UI's animations: 'auto' follows the system setting. */
+  reduceMotion: 'auto' | 'on' | 'off';
+  /** Size of the on-screen interface (HUD, menus), 1 = as designed. */
+  uiScale: number;
+  /** Bold, numbered car markers that never rely on colour alone. */
+  contrastMarkers: boolean;
 }
+
+export const UI_SCALES = [0.85, 1, 1.15, 1.3] as const;
 
 export const SETTINGS_KEY = 'slotcar.settings';
 
@@ -64,6 +72,9 @@ export function defaultSettings(): GameSettings {
     raceLength: 'l8',
     raceMode: 'joker',
     tutorialDone: false,
+    reduceMotion: 'auto',
+    uiScale: 1,
+    contrastMarkers: false,
   };
 }
 
@@ -118,6 +129,9 @@ export function sanitizeSettings(raw: unknown): GameSettings {
     raceMode: RACE_MODE_OPTIONS.some((o) => o.id === r.raceMode) ? r.raceMode : base.raceMode,
     tutorialDone: r.tutorialDone === true,
     netOverlay: r.netOverlay !== false,
+    reduceMotion: r.reduceMotion === 'on' || r.reduceMotion === 'off' ? r.reduceMotion : 'auto',
+    uiScale: UI_SCALES.includes(r.uiScale) ? r.uiScale : 1,
+    contrastMarkers: r.contrastMarkers === true,
   };
 }
 
