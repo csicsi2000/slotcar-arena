@@ -266,6 +266,19 @@ export interface WeekendReadyInfo {
 }
 
 /** All DOM overlays: menu, HUD, modals and toasts. */
+
+/** DOM writes only when the value changed: the HUD updates every frame,
+ * and most of it changes a few times a second at most. */
+function setText(el: HTMLElement | null | undefined, text: string): void {
+  if (el && el.textContent !== text) el.textContent = text;
+}
+function setStyle(el: HTMLElement | null | undefined, prop: 'display' | 'width' | 'color' | 'background' | 'top' | 'bottom', value: string): void {
+  if (el && el.style[prop] !== value) el.style[prop] = value;
+}
+function setClass(el: HTMLElement | null | undefined, name: string): void {
+  if (el && el.className !== name) el.className = name;
+}
+
 export class UI {
   private root: HTMLElement;
   private emit: (action: string, payload?: any) => any;
@@ -1134,27 +1147,27 @@ export class UI {
 
   updateHUD(data: HUDData): void {
     if (this.hud.style.display === 'none') return;
-    const $ = (id: string) => this.hud.querySelector<HTMLElement>(`#${id}`)!;
+    const $ = this.hudById;
     const gridStage = data.weekend.active && data.weekend.stage === 'grid';
-    $('hud-session').textContent = gridStage ? 'GRID' : data.session.type.toUpperCase();
+    setText($('hud-session'), gridStage ? 'GRID' : data.session.type.toUpperCase());
 
     if (data.session.phase === 'countdown') {
-      $('hud-clock').textContent = data.session.type === 'race'
+      setText($('hud-clock'), data.session.type === 'race'
         ? 'LIGHTS'
-        : Math.ceil(data.session.countdown).toString();
+        : Math.ceil(data.session.countdown).toString());
     } else if (data.session.type === 'race') {
-      $('hud-clock').textContent = formatTime(data.session.clock);
+      setText($('hud-clock'), formatTime(data.session.clock));
     } else if (data.session.timeLimit <= 0) {
-      $('hud-clock').textContent = formatTime(data.session.clock);
+      setText($('hud-clock'), formatTime(data.session.clock));
     } else {
       const remaining = Math.max(0, data.session.timeLimit - data.session.clock);
-      $('hud-clock').textContent = formatTime(remaining);
+      setText($('hud-clock'), formatTime(remaining));
     }
     // The big lap counter carries the lap number while a session runs, so
     // the line under the clock only adds what it does not say.
     const lapBanner = this.lapBannerLive(data);
     const sub = $('hud-sub');
-    sub.textContent = data.session.phase === 'countdown'
+    setText(sub, data.session.phase === 'countdown'
       ? data.session.type === 'race' ? 'Watch the lights — do not jump it' : 'Grid forming'
       : gridStage
         ? 'On the grid — ready up for the race'
@@ -1164,20 +1177,20 @@ export class UI {
           ? `${lapBanner ? '' : `Lap ${Math.max(1, data.lap)} · `}${data.session.clock >= data.session.timeLimit ? 'last lap' : `${formatTime(Math.max(0, data.session.timeLimit - data.session.clock))} left`}`
         : data.session.type === 'race'
           ? lapBanner ? '' : `Lap ${Math.min(Math.max(1, data.lap), Math.max(1, data.totalLaps))} of ${data.totalLaps}`
-          : lapBanner ? '' : data.session.phase === 'running' ? 'Session running' : 'Session complete';
-    sub.style.display = sub.textContent ? '' : 'none';
+          : lapBanner ? '' : data.session.phase === 'running' ? 'Session running' : 'Session complete');
+    setStyle(sub, 'display', sub.textContent ? '' : 'none');
 
     // F1 start lights for races; the plain 3-2-1 number for other sessions.
     const raceCountdown = data.session.phase === 'countdown' && data.session.type === 'race';
     const countdown = $('hud-countdown');
-    countdown.style.display = data.session.phase === 'countdown' && !raceCountdown ? '' : 'none';
+    setStyle(countdown, 'display', data.session.phase === 'countdown' && !raceCountdown ? '' : 'none');
     if (data.session.phase === 'countdown' && !raceCountdown) {
-      countdown.textContent = String(Math.max(1, Math.ceil(data.session.countdown)));
+      setText(countdown, String(Math.max(1, Math.ceil(data.session.countdown))));
     }
     const lights = $('hud-start-lights');
-    lights.style.display = raceCountdown ? '' : 'none';
+    setStyle(lights, 'display', raceCountdown ? '' : 'none');
     if (raceCountdown) {
-      lights.querySelectorAll<HTMLElement>('.light-pod').forEach((pod, i) => {
+      this.hudAll<HTMLElement>('#hud-start-lights .light-pod').forEach((pod, i) => {
         pod.classList.toggle('lit', i < data.session.startLights);
       });
     }
@@ -1189,64 +1202,64 @@ export class UI {
     // Guests never see session controls at all — only the host runs them.
     const manual = !data.weekend.active;
     const controlsSessions = data.role !== 'guest';
-    this.hud.querySelectorAll<HTMLButtonElement>('[data-hud="practice"], [data-hud="qualifying"], [data-hud="race"]').forEach((btn) => {
-      btn.style.display = manual && controlsSessions ? '' : 'none';
+    this.hudAll<HTMLButtonElement>('[data-hud="practice"], [data-hud="qualifying"], [data-hud="race"]').forEach((btn) => {
+      setStyle(btn, 'display', manual && controlsSessions ? '' : 'none');
     });
-    this.hud.querySelectorAll<HTMLButtonElement>('[data-hud="skip"]').forEach((btn) => {
-      btn.style.display = controlsSessions ? '' : 'none';
+    this.hudAll<HTMLButtonElement>('[data-hud="skip"]').forEach((btn) => {
+      setStyle(btn, 'display', controlsSessions ? '' : 'none');
     });
-    this.hud.querySelectorAll<HTMLButtonElement>('.host-only').forEach((btn) => {
-      btn.style.display = data.role === 'host' ? '' : 'none';
+    this.hudAll<HTMLButtonElement>('.host-only').forEach((btn) => {
+      setStyle(btn, 'display', data.role === 'host' ? '' : 'none');
     });
     this.hud.classList.toggle('role-host', data.role === 'host');
     this.hud.classList.toggle('role-guest', data.role === 'guest');
     const roleLabel = $('hud-role-label');
-    roleLabel.textContent = data.role === 'host' ? 'Hosting' : data.role === 'guest' ? 'Guest' : 'Network';
+    setText(roleLabel, data.role === 'host' ? 'Hosting' : data.role === 'guest' ? 'Guest' : 'Network');
     // While the grid-stage results modal is open, keep its READY state live.
     if (data.weekend.ready) this.syncWeekendModal(data.weekend.ready);
 
     const delta = $('hud-delta');
-    delta.style.display = data.timeTrial ? '' : 'none';
+    setStyle(delta, 'display', data.timeTrial ? '' : 'none');
     if (data.timeTrial) {
       const d = data.timeTrial.delta;
-      delta.textContent = d === null ? `vs ${data.timeTrial.vs}` : `${d <= 0 ? '−' : '+'}${Math.abs(d).toFixed(2)} vs ${data.timeTrial.vs}`;
+      setText(delta, d === null ? `vs ${data.timeTrial.vs}` : `${d <= 0 ? '−' : '+'}${Math.abs(d).toFixed(2)} vs ${data.timeTrial.vs}`);
       delta.classList.toggle('ahead', d !== null && d <= 0);
       delta.classList.toggle('behind', d !== null && d > 0);
     }
 
     const banner = $('hud-safety-banner');
-    banner.style.display = data.safety.active ? '' : 'none';
+    setStyle(banner, 'display', data.safety.active ? '' : 'none');
 
-    $('hud-speed').textContent = String(Math.round(data.speed * 3.6));
-    ($('hud-speed-bar') as HTMLElement).style.width = `${Math.min(100, (data.speed / data.maxSpeed) * 100)}%`;
+    setText($('hud-speed'), String(Math.round(data.speed * 3.6)));
+    setStyle($('hud-speed-bar'), 'width', `${Math.min(100, (data.speed / data.maxSpeed) * 100)}%`);
     // Slipstream tag: a tandem (bumpers locked together) outranks a plain tow.
     const draftEl = $('hud-draft');
     const draftMode = data.tandem > 0.5 ? 'tandem' : data.draft > 0.25 ? 'tow' : '';
-    draftEl.textContent = draftMode === 'tandem' ? 'BUMP DRAFT' : draftMode === 'tow' ? 'SLIPSTREAM' : '';
-    draftEl.className = `draft-badge${draftMode ? ` on ${draftMode}` : ''}`;
+    setText(draftEl, draftMode === 'tandem' ? 'BUMP DRAFT' : draftMode === 'tow' ? 'SLIPSTREAM' : '');
+    setClass(draftEl, `draft-badge${draftMode ? ` on ${draftMode}` : ''}`);
     // The lap being driven, matching the session bar's "Lap N of M". The grid
     // sits behind the line, so `lap` already counts the lap under way (0 on
     // the grid, 1 after the first crossing).
     const currentLap = data.totalLaps > 0 ? Math.min(Math.max(1, data.lap), data.totalLaps) : Math.max(1, data.lap);
     this.updateLapTimes(data);
-    $('hud-lane').textContent = data.inPit ? (data.pitLine === 2 ? 'PIT 2' : 'PIT') : String(data.lane + 1);
+    setText($('hud-lane'), data.inPit ? (data.pitLine === 2 ? 'PIT 2' : 'PIT') : String(data.lane + 1));
     const tyreHealth = Math.round(Math.max(0, 1 - data.wear) * 100);
     const tyreColor = tyreHealth < 35 ? 'var(--red)' : tyreHealth < 65 ? 'var(--amber)' : 'var(--green)';
     const tyresEl = $('hud-tyres');
-    tyresEl.textContent = `${tyreHealth}%`;
-    tyresEl.style.color = tyreColor;
+    setText(tyresEl, `${tyreHealth}%`);
+    setStyle(tyresEl, 'color', tyreColor);
     const tyreBar = $('hud-tyre-bar');
-    tyreBar.style.width = `${tyreHealth}%`;
-    tyreBar.style.background = tyreColor;
+    setStyle(tyreBar, 'width', `${tyreHealth}%`);
+    setStyle(tyreBar, 'background', tyreColor);
 
     const fuel = Math.round(Math.max(0, data.fuel) * 100);
     const fuelColor = fuel < 22 ? 'var(--red)' : fuel < 45 ? 'var(--amber)' : 'var(--green)';
     const fuelEl = $('hud-fuel');
-    fuelEl.textContent = fuel <= 0 ? 'EMPTY' : `${fuel}%`;
-    fuelEl.style.color = fuelColor;
+    setText(fuelEl, fuel <= 0 ? 'EMPTY' : `${fuel}%`);
+    setStyle(fuelEl, 'color', fuelColor);
     const fuelBar = $('hud-fuel-bar');
-    fuelBar.style.width = `${fuel}%`;
-    fuelBar.style.background = fuelColor;
+    setStyle(fuelBar, 'width', `${fuel}%`);
+    setStyle(fuelBar, 'background', fuelColor);
 
     // Big, colour-coded cards stay on screen all the time so players actually
     // watch the consumables instead of discovering them in the standings.
@@ -1261,18 +1274,18 @@ export class UI {
     // joker card — and a joker still owed when the host calls the car in
     // (its last chance before the flag) gets the big BOX alert.
     const joker = data.session.type === 'race' ? data.joker : null;
-    fuelCard.style.display = joker ? 'none' : '';
-    tyreCard.style.display = joker ? 'none' : '';
+    setStyle(fuelCard, 'display', joker ? 'none' : '');
+    setStyle(tyreCard, 'display', joker ? 'none' : '');
     const jokerCard = $('hud-joker-card');
-    jokerCard.style.display = joker ? '' : 'none';
+    setStyle(jokerCard, 'display', joker ? '' : 'none');
     const jokerCalled = joker === 'todo' && data.pitRequest && !data.inPit;
     if (joker) {
       const jokerEl = $('hud-joker');
-      jokerEl.textContent = joker === 'done' ? 'PIT DONE' : '1 PIT TO GO';
-      jokerEl.style.color = joker === 'done' ? 'var(--green)' : jokerCalled ? 'var(--red)' : 'var(--amber)';
+      setText(jokerEl, joker === 'done' ? 'PIT DONE' : '1 PIT TO GO');
+      setStyle(jokerEl, 'color', joker === 'done' ? 'var(--green)' : jokerCalled ? 'var(--red)' : 'var(--amber)');
       const jokerBar = $('hud-joker-bar');
-      jokerBar.style.width = joker === 'done' ? '100%' : '0%';
-      jokerBar.style.background = 'var(--green)';
+      setStyle(jokerBar, 'width', joker === 'done' ? '100%' : '0%');
+      setStyle(jokerBar, 'background', 'var(--green)');
       jokerCard.classList.toggle('warn', joker === 'todo' && !jokerCalled);
       jokerCard.classList.toggle('urgent', jokerCalled);
     }
@@ -1281,23 +1294,23 @@ export class UI {
     const wornTyres = !joker && tyreHealth < 35;
     const needsPit = !data.inPit && data.pitTimer <= 0 && !data.pitRequest && (lowFuel || wornTyres);
     const alert = $('hud-pit-alert');
-    alert.style.display = needsPit || jokerCalled ? '' : 'none';
+    setStyle(alert, 'display', needsPit || jokerCalled ? '' : 'none');
     if (jokerCalled) {
-      $('hud-pit-alert-detail').textContent = '1 pit to go — you are called in this lap!';
+      setText($('hud-pit-alert-detail'), '1 pit to go — you are called in this lap!');
     } else if (needsPit) {
-      $('hud-pit-alert-detail').textContent = lowFuel && wornTyres
+      setText($('hud-pit-alert-detail'), lowFuel && wornTyres
         ? 'Fuel and tyres are gone — pit NOW!'
-        : lowFuel ? 'Fuel is critical — pit this lap!' : 'Tyres are worn — pit this lap!';
+        : lowFuel ? 'Fuel is critical — pit this lap!' : 'Tyres are worn — pit this lap!');
     }
 
     // The jump-start verdict stays up for the whole light sequence — the
     // demoted driver must see why they are suddenly at the back.
     const jumped = data.jumpStart
       && data.session.phase === 'countdown' && data.session.type === 'race';
-    $('hud-jump-alert').style.display = jumped ? '' : 'none';
+    setStyle($('hud-jump-alert'), 'display', jumped ? '' : 'none');
 
     const pit = $('hud-pit');
-    pit.textContent = data.pitTimer > 0
+    setText(pit, data.pitTimer > 0
       ? 'PIT STOP — hit the crew dial to leave'
       : data.pitLineHint ? 'BOX LANE — press lane change for box line 2'
       : jokerCalled ? '1 PIT TO GO — the car turns into the box by itself'
@@ -1305,59 +1318,76 @@ export class UI {
         : data.inPit ? 'BOX LANE — speed limited'
           : needsPit ? 'BOX, BOX — hold lane change at the pit line'
             : joker === 'todo' && data.session.phase === 'running'
-              ? '1 PIT TO GO — hold lane change at the pit line on any lap' : '';
+              ? '1 PIT TO GO — hold lane change at the pit line on any lap' : '');
     pit.classList.toggle('urgent', needsPit || jokerCalled);
-    $('hud-net').textContent = data.netStatus;
+    setText($('hud-net'), data.netStatus);
 
     const corner = $('hud-corner');
-    if (data.deslotted) corner.textContent = '';
+    if (data.deslotted) setText(corner, '');
     else if (isFinite(data.cornerLimit) && data.speed > data.cornerLimit * 0.86) {
-      corner.textContent = `⚠ CORNER — LIFT OFF (target ${Math.round(data.cornerLimit * 3.6)} km/h)`;
-    } else corner.textContent = '';
+      setText(corner, `⚠ CORNER — LIFT OFF (target ${Math.round(data.cornerLimit * 3.6)} km/h)`);
+    } else setText(corner, '');
 
     const deslot = $('hud-deslot');
-    deslot.textContent = data.spectating
+    setText(deslot, data.spectating
       ? 'SITTING OUT — you were not READY when the grid timer ran out. You are back for the next session.'
       : data.deslotted
       ? 'DESLOTTED — hold on, the marshal is coming…'
-      : data.penalties > 0 ? `Penalties +${data.penalties.toFixed(0)}s` : '';
+      : data.penalties > 0 ? `Penalties +${data.penalties.toFixed(0)}s` : '');
 
     const next = $('hud-next-change');
     if (data.nextLaneChange) {
       // Lane numbers grow toward the driver's left (+lateral is the left of
       // the direction of travel), so a +1 switch steers left.
       const arrow = data.nextLaneChange.dir === 0 ? '⇄' : data.nextLaneChange.dir > 0 ? '←' : '→';
-      next.textContent = `${arrow} ${Math.round(data.nextLaneChange.distance)} m`;
-      next.style.color = data.nextLaneChange.distance < 40 ? 'var(--amber)' : '';
+      setText(next, `${arrow} ${Math.round(data.nextLaneChange.distance)} m`);
+      setStyle(next, 'color', data.nextLaneChange.distance < 40 ? 'var(--amber)' : '');
     } else {
-      next.textContent = '—';
-      next.style.color = '';
+      setText(next, '—');
+      setStyle(next, 'color', '');
     }
 
     const viewLabel = data.cameraMode === 'driver' ? 'Cockpit' : data.cameraMode === 'follow' ? 'Follow' : 'Overview';
-    this.hud.querySelectorAll<HTMLButtonElement>('[data-hud="camera"]').forEach((btn) => {
-      btn.textContent = btn.classList.contains('mobile-follow')
+    this.hudAll<HTMLButtonElement>('[data-hud="camera"]').forEach((btn) => {
+      setText(btn, btn.classList.contains('mobile-follow')
         ? (data.cameraMode === 'driver' ? 'COCKPIT VIEW' : data.cameraMode === 'follow' ? 'FOLLOW VIEW' : 'OVERVIEW')
-        : `View: ${viewLabel}`;
+        : `View: ${viewLabel}`);
       btn.classList.toggle('active-mode', data.cameraMode !== 'overview');
     });
     // The way back into the editor exists only during an editor test drive.
-    this.hud.querySelectorAll<HTMLButtonElement>('[data-hud="edit-track"]').forEach((btn) => {
-      btn.style.display = data.testingCustom ? '' : 'none';
+    this.hudAll<HTMLButtonElement>('[data-hud="edit-track"]').forEach((btn) => {
+      setStyle(btn, 'display', data.testingCustom ? '' : 'none');
     });
-    const pad = this.hud.querySelector<HTMLElement>('#ctrl-pad');
-    if (pad) pad.textContent = data.gamepadConnected ? '🎮 Controller connected' : '⌨ Keyboard + mouse';
-    const soundBtn = this.hud.querySelector<HTMLButtonElement>('[data-hud="sound"]');
-    if (soundBtn) soundBtn.textContent = data.soundEnabled ? 'Sound: On' : 'Sound: Off';
+    const pad = this.hudById('ctrl-pad');
+    if (pad) setText(pad, data.gamepadConnected ? '🎮 Controller connected' : '⌨ Keyboard + mouse');
+    const soundBtn = this.hudAll<HTMLButtonElement>('[data-hud="sound"]')[0];
+    if (soundBtn) setText(soundBtn, data.soundEnabled ? 'Sound: On' : 'Sound: Off');
 
-    this.hud.querySelectorAll<HTMLButtonElement>('[data-hud="safety"]').forEach((btn) => {
-      btn.style.display = data.safety.enabled && data.role !== 'guest' ? '' : 'none';
+    this.hudAll<HTMLButtonElement>('[data-hud="safety"]').forEach((btn) => {
+      setStyle(btn, 'display', data.safety.enabled && data.role !== 'guest' ? '' : 'none');
     });
 
     this.updateLapBanner(data, currentLap);
     this.updateReactions(data);
 
-    $('hud-standings').innerHTML = data.standings.map((s) => `
+    // The standings table is the costliest part of the HUD: rebuild it at
+    // most ~8 times a second, never while hidden (phones), and only when
+    // its markup actually changed.
+    const now = performance.now();
+    if (now - this.standingsAt >= 125 && !document.documentElement.classList.contains('mobile-ui')) {
+      this.standingsAt = now;
+      this.renderStandings(data);
+    }
+
+    this.syncToasts(data.events);
+    this.stackCenterBanners();
+  }
+
+  private standingsAt = -Infinity;
+  private standingsHtml = '';
+
+  private renderStandings(data: HUDData): void {
+    const html = data.standings.map((s) => `
       <div class="stand-row ${s.prefix === 'me' ? 'me' : ''}">
         <span class="pos">${s.position}</span>
         <span class="dot" style="background:${hex(CAR_COLORS[s.colorIndex % CAR_COLORS.length])}"></span>
@@ -1365,15 +1395,37 @@ export class UI {
         ${s.jokerDone !== undefined ? `<span class="jk ${s.jokerDone ? 'done' : ''}" title="${s.jokerDone ? 'Joker lap: pit done' : 'Joker lap: 1 pit to go'}">J</span>` : ''}
         <span class="lap">L${data.totalLaps > 0 ? Math.min(Math.max(1, s.lap), data.totalLaps) : Math.max(1, s.lap)}${data.totalLaps > 0 && data.session.type === 'race' ? `/${data.totalLaps}` : ''} · ${formatTime(s.bestLap)}${s.ping !== undefined ? ` · <span class="ping ${s.ping > 150 ? 'bad' : ''}">${Math.round(s.ping)}ms</span>` : ''}</span>
       </div>`).join('');
+    if (html === this.standingsHtml) return;
+    this.standingsHtml = html;
+    this.hudById('hud-standings').innerHTML = html;
+  }
 
-    this.syncToasts(data.events);
-    this.stackCenterBanners();
+  /** HUD elements by id, looked up once (the HUD markup is built once). */
+  private hudEls = new Map<string, HTMLElement>();
+  private readonly hudById = <T extends HTMLElement = HTMLElement>(id: string): T => {
+    let el = this.hudEls.get(id);
+    if (!el || !el.isConnected) {
+      el = this.hud.querySelector<HTMLElement>(`#${id}`)!;
+      if (el) this.hudEls.set(id, el);
+    }
+    return el as T;
+  };
+
+  /** HUD element lists by selector, looked up once. */
+  private hudLists = new Map<string, HTMLElement[]>();
+  private hudAll<T extends HTMLElement = HTMLElement>(selector: string): T[] {
+    let list = this.hudLists.get(selector);
+    if (!list || list.some((el) => !el.isConnected)) {
+      list = [...this.hud.querySelectorAll<HTMLElement>(selector)];
+      this.hudLists.set(selector, list);
+    }
+    return list as T[];
   }
 
   /** Race panel timing: the lap under way, the last and best laps, and the
    * best (purple when it is the fastest of the session). */
   private updateLapTimes(data: HUDData): void {
-    const $ = (id: string) => this.hud.querySelector<HTMLElement>(`#${id}`)!;
+    const $ = this.hudById;
     const running = data.session.phase === 'running';
     // The current lap's clock restarts whenever the lap count ticks over.
     const key = `${data.session.type}:${data.session.startTime ?? ''}:${data.lap}`;
@@ -1382,18 +1434,18 @@ export class UI {
       this.lapClockStart = data.session.clock;
     }
     const finished = data.session.type === 'race' && data.totalLaps > 0 && data.lap > data.totalLaps;
-    $('hud-cur-lap').textContent = running && !data.spectating && !finished
-      ? formatTime(Math.max(0, data.session.clock - this.lapClockStart)) : '--:--.---';
+    setText($('hud-cur-lap'), running && !data.spectating && !finished
+      ? formatTime(Math.max(0, data.session.clock - this.lapClockStart)) : '--:--.---');
 
     const fastest = data.standings.filter((s) => s.bestLap > 0).sort((a, b) => a.bestLap - b.bestLap)[0];
     const last = $('hud-last-lap');
-    last.textContent = formatTime(data.lastLap);
+    setText(last, formatTime(data.lastLap));
     // F1 colours: purple for the session's fastest lap, green for a personal best.
     const lastIsBest = data.lastLap > 0 && Math.abs(data.lastLap - data.bestLap) < 1e-6;
-    last.className = lastIsBest && fastest?.prefix === 'me' ? 'purple' : lastIsBest ? 'green' : '';
+    setClass(last, lastIsBest && fastest?.prefix === 'me' ? 'purple' : lastIsBest ? 'green' : '');
     const best = $('hud-best');
-    best.textContent = formatTime(data.bestLap);
-    best.className = data.bestLap > 0 && fastest?.prefix === 'me' ? 'purple' : '';
+    setText(best, formatTime(data.bestLap));
+    setClass(best, data.bestLap > 0 && fastest?.prefix === 'me' ? 'purple' : '');
 
     const pos = $('hud-pos-big');
     const html = data.spectating ? '' : `<small>POS</small><b>P${data.position}</b><span>/${data.carCount}</span>`;
@@ -1412,9 +1464,9 @@ export class UI {
   /** The big lap counter under the session name: everyone can see at a
    * glance which lap they are on, and the last one stands out. */
   private updateLapBanner(data: HUDData, currentLap: number): void {
-    const el = this.hud.querySelector<HTMLElement>('#hud-lap-big')!;
+    const el = this.hudById('hud-lap-big');
     const live = this.lapBannerLive(data);
-    el.style.display = live ? '' : 'none';
+    setStyle(el, 'display', live ? '' : 'none');
     if (!live) return;
     const race = data.session.type === 'race';
     const me = data.standings.find((s) => s.prefix === 'me');
@@ -1431,7 +1483,7 @@ export class UI {
 
   /** Lights-out reaction times, shown for a few seconds after the start. */
   private updateReactions(data: HUDData): void {
-    const el = this.hud.querySelector<HTMLElement>('#hud-reactions')!;
+    const el = this.hudById('hud-reactions');
     const list = data.session.reactions ?? [];
     // Phones have no room for the whole grid's times over the track: they
     // get a one-line chip with the player's own time, and for less long.
@@ -1442,7 +1494,7 @@ export class UI {
       : sorted;
     const show = data.session.type === 'race' && data.session.phase === 'running'
       && data.session.clock < (mobile ? 3 : 5) && shown.length > 0;
-    el.style.display = show ? '' : 'none';
+    setStyle(el, 'display', show ? '' : 'none');
     if (!show) return;
     if (mobile) {
       const r = shown[0];
@@ -1485,21 +1537,21 @@ export class UI {
     }
     // Centre banners start under the top button row (the race panel now
     // sits on the left, out of their way).
-    const session = this.hud.querySelector<HTMLElement>('.hud-top');
+    const session = this.hudAll<HTMLElement>('.hud-top')[0];
     if (!session) return;
     const origin = this.hud.getBoundingClientRect().top;
     let floor = session.getBoundingClientRect().bottom - origin;
     for (const id of ids) {
-      const el = this.hud.querySelector<HTMLElement>(`#${id}`);
+      const el = this.hudById(id);
       if (!el) continue;
-      el.style.top = '';
-      el.style.bottom = '';
+      setStyle(el, 'top', '');
+      setStyle(el, 'bottom', '');
       if (el.style.display === 'none') continue;
       const rect = el.getBoundingClientRect();
       const top = rect.top - origin;
       const gap = 6;
       if (top < floor + gap) {
-        el.style.top = `${Math.round(parseFloat(getComputedStyle(el).top) + floor + gap - top)}px`;
+        setStyle(el, 'top', `${Math.round(parseFloat(getComputedStyle(el).top) + floor + gap - top)}px`);
         floor += gap + rect.height;
       } else {
         floor = top + rect.height;
@@ -1513,36 +1565,36 @@ export class UI {
    * of the car clear.
    */
   private stackCenterBannersUp(ids: string[]): void {
-    const panel = this.hud.querySelector<HTMLElement>('#hud-race-panel');
+    const panel = this.hudById('hud-race-panel');
     if (!panel) return;
     const hudRect = this.hud.getBoundingClientRect();
     const gap = 6;
     let ceiling = panel.getBoundingClientRect().top;
     for (const id of [...ids].reverse()) {
-      const el = this.hud.querySelector<HTMLElement>(`#${id}`);
+      const el = this.hudById(id);
       if (!el) continue;
-      el.style.top = '';
-      el.style.bottom = '';
+      setStyle(el, 'top', '');
+      setStyle(el, 'bottom', '');
       if (el.style.display === 'none') continue;
       const rect = el.getBoundingClientRect();
       // Correct for transforms (the start lights are scaled): move the CSS
       // bottom by however far the drawn box is from where it should be.
       const cssBottom = parseFloat(getComputedStyle(el).bottom) || 0;
       const bottom = cssBottom + (rect.bottom - (ceiling - gap));
-      el.style.bottom = `${Math.round(Math.min(bottom, hudRect.height - rect.height))}px`;
+      setStyle(el, 'bottom', `${Math.round(Math.min(bottom, hudRect.height - rect.height))}px`);
       ceiling = ceiling - gap - rect.height;
     }
   }
 
   /** Weekend progress chips: the live stage glows, finished stages tick off. */
   private updateWeekendChips(weekend: HUDData['weekend']): void {
-    const chips = this.hud.querySelector<HTMLElement>('#hud-weekend');
+    const chips = this.hudById('hud-weekend');
     if (!chips) return;
-    chips.style.display = weekend.active ? '' : 'none';
+    setStyle(chips, 'display', weekend.active ? '' : 'none');
     if (!weekend.active) return;
     const order: WeekendStage[] = ['practice', 'qualifying', 'grid', 'race'];
     const current = order.indexOf(weekend.stage ?? 'done');
-    chips.querySelectorAll<HTMLElement>('[data-stage]').forEach((chip) => {
+    this.hudAll<HTMLElement>('#hud-weekend [data-stage]').forEach((chip) => {
       const stage = order.indexOf(chip.dataset.stage as WeekendStage);
       chip.classList.toggle('active', stage === current);
       chip.classList.toggle('done', stage < current);
@@ -1551,19 +1603,19 @@ export class UI {
 
   /** The READY gate of a weekend practice or grid stage. */
   private updateReadyBar(ready: HUDData['weekend']['ready']): void {
-    const bar = this.hud.querySelector<HTMLElement>('#hud-ready');
+    const bar = this.hudById('hud-ready');
     if (!bar) return;
-    bar.style.display = ready ? '' : 'none';
+    setStyle(bar, 'display', ready ? '' : 'none');
     if (!ready) return;
-    const count = this.hud.querySelector<HTMLElement>('#hud-ready-count');
-    if (count) count.textContent = `${ready.readyCount}/${ready.humans} READY`;
-    const btn = this.hud.querySelector<HTMLButtonElement>('#hud-ready-btn');
+    const count = this.hudById('hud-ready-count');
+    if (count) setText(count, `${ready.readyCount}/${ready.humans} READY`);
+    const btn = this.hudById<HTMLButtonElement>('hud-ready-btn');
     if (btn) {
-      btn.textContent = ready.youReady ? 'READY ✓' : 'READY';
+      setText(btn, ready.youReady ? 'READY ✓' : 'READY');
       btn.classList.toggle('armed', ready.youReady);
     }
-    const auto = this.hud.querySelector<HTMLElement>('#hud-ready-auto');
-    if (auto) auto.textContent = ready.autoIn != null ? `auto in ${Math.max(0, Math.ceil(ready.autoIn))}s` : '';
+    const auto = this.hudById('hud-ready-auto');
+    if (auto) setText(auto, ready.autoIn != null ? `auto in ${Math.max(0, Math.ceil(ready.autoIn))}s` : '');
   }
 
   /** Keep the grid-stage results modal's READY button and status in sync. */

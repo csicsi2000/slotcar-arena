@@ -24,6 +24,20 @@ function gapText(gap: number | null, lapsDown: number): string {
 }
 
 /** Short clock for the top bar: 4:07 or 1:02:09. */
+/** DOM writes only when the value changed (the TV HUD updates every frame). */
+function setText(el: HTMLElement | null | undefined, text: string): void {
+  if (el && el.textContent !== text) el.textContent = text;
+}
+function setStyle(el: HTMLElement | null | undefined, prop: 'display' | 'opacity', value: string): void {
+  if (el && el.style[prop] !== value) el.style[prop] = value;
+}
+function setClass(el: HTMLElement | null | undefined, name: string): void {
+  if (el && el.className !== name) el.className = name;
+}
+function setAttr(el: Element, name: string, value: string): void {
+  if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+}
+
 function shortClock(seconds: number): string {
   const t = Math.max(0, Math.floor(seconds));
   const m = Math.floor(t / 60);
@@ -57,6 +71,32 @@ export class BroadcastHud {
   private emit: (action: string, payload?: any) => any;
   private track: TrackModel | null = null;
   private mapDots = new Map<number, SVGCircleElement>();
+  private mapOrder = '';
+  private lastCard = -Infinity;
+  private cardCarId = -1;
+  private cardHtmlNow = '';
+  private rowsHtml = '';
+  private elCache = new Map<string, HTMLElement>();
+  private listCache = new Map<string, HTMLElement[]>();
+
+  /** Elements by id, looked up once. */
+  private readonly byIdCached = (id: string): HTMLElement => {
+    let el = this.elCache.get(id);
+    if (!el || !el.isConnected) {
+      el = this.el.querySelector<HTMLElement>(`#${id}`)!;
+      if (el) this.elCache.set(id, el);
+    }
+    return el;
+  };
+
+  private allCached(selector: string): HTMLElement[] {
+    let list = this.listCache.get(selector);
+    if (!list || list.some((el) => !el.isConnected)) {
+      list = [...this.el.querySelectorAll<HTMLElement>(selector)];
+      this.listCache.set(selector, list);
+    }
+    return list;
+  }
   private lastTower = 0;
   private towerMode: 'interval' | 'leader' = 'interval';
   private towerModeAt = 0;
@@ -135,6 +175,7 @@ export class BroadcastHud {
   setTrack(track: TrackModel): void {
     this.track = track;
     this.mapDots.clear();
+    this.mapOrder = '';
     const pts: { x: number; z: number }[] = [];
     const n = 220;
     for (let i = 0; i <= n; i++) pts.push(track.pointAt((i / n) * track.length, 0));
@@ -176,47 +217,47 @@ export class BroadcastHud {
     const { snap } = data;
     const s = snap.session;
     const now = performance.now();
-    const $ = (id: string) => this.el.querySelector<HTMLElement>(`#${id}`)!;
+    const $ = this.byIdCached;
     const byId = new Map(snap.cars.map((c) => [c.id, c]));
     const race = s.type === 'race';
     const order = [...snap.cars].filter((c) => !c.ghost).sort((a, b) => a.position - b.position);
     const leader = order[0];
 
     // ----- Top bar -----
-    $('bc-circuit').textContent = data.mapName;
+    setText($('bc-circuit'), data.mapName);
     const wk = snap.weekend;
-    $('bc-session').textContent = wk.active && wk.stage === 'grid' ? 'Starting grid' : s.type;
+    setText($('bc-session'), wk.active && wk.stage === 'grid' ? 'Starting grid' : s.type);
     let clock: string;
     if (race && s.totalLaps === 0 && s.timeLimit > 0) clock = shortClock(s.timeLimit - s.clock);
     else if (!race && s.timeLimit > 0) clock = shortClock(s.timeLimit - s.clock);
     else clock = shortClock(s.clock);
-    $('bc-clock').textContent = s.phase === 'countdown' || s.phase === 'finished' ? '' : clock;
+    setText($('bc-clock'), s.phase === 'countdown' || s.phase === 'finished' ? '' : clock);
     const lapNow = Math.min(s.totalLaps || Infinity, Math.max(1, leader?.lap ?? 1));
-    $('bc-lap').textContent = race
+    setText($('bc-lap'), race
       ? s.totalLaps > 0 ? `LAP ${s.phase === 'countdown' ? 1 : lapNow}/${s.totalLaps}` : `LAP ${lapNow}`
-      : s.type === 'qualifying' ? 'QUALIFYING' : 'PRACTICE';
+      : s.type === 'qualifying' ? 'QUALIFYING' : 'PRACTICE');
 
     const flag = $('bc-flag');
-    if (s.phase === 'finished' && race) { flag.textContent = 'CHEQUERED FLAG'; flag.className = 'bc-flag chequered'; flag.style.display = ''; }
-    else if (snap.safety.active) { flag.textContent = 'SAFETY CAR'; flag.className = 'bc-flag sc'; flag.style.display = ''; }
+    if (s.phase === 'finished' && race) { setText(flag, 'CHEQUERED FLAG'); setClass(flag, 'bc-flag chequered'); setStyle(flag, 'display', ''); }
+    else if (snap.safety.active) { setText(flag, 'SAFETY CAR'); setClass(flag, 'bc-flag sc'); setStyle(flag, 'display', ''); }
     else if (race && s.phase === 'running' && s.totalLaps > 0 && leader && leader.lap === s.totalLaps && !leader.finished) {
-      flag.textContent = 'FINAL LAP'; flag.className = 'bc-flag final'; flag.style.display = '';
-    } else flag.style.display = 'none';
+      setText(flag, 'FINAL LAP'); setClass(flag, 'bc-flag final'); setStyle(flag, 'display', '');
+    } else setStyle(flag, 'display', 'none');
 
     // ----- Start lights / countdown -----
     const lights = $('bc-lights');
     const countdown = $('bc-countdown');
     if (s.phase === 'countdown' && race) {
-      lights.style.display = '';
-      lights.querySelectorAll('span').forEach((el, i) => el.classList.toggle('on', i < s.startLights));
-      countdown.style.display = 'none';
+      setStyle(lights, 'display', '');
+      this.allCached('#bc-lights span').forEach((el, i) => el.classList.toggle('on', i < s.startLights));
+      setStyle(countdown, 'display', 'none');
     } else if (s.phase === 'countdown') {
-      lights.style.display = 'none';
-      countdown.style.display = '';
-      countdown.textContent = String(Math.max(1, Math.ceil(s.countdown)));
+      setStyle(lights, 'display', 'none');
+      setStyle(countdown, 'display', '');
+      setText(countdown, String(Math.max(1, Math.ceil(s.countdown))));
     } else {
-      lights.style.display = 'none';
-      countdown.style.display = 'none';
+      setStyle(lights, 'display', 'none');
+      setStyle(countdown, 'display', 'none');
     }
 
     // ----- Timing tower (10 Hz) -----
@@ -232,15 +273,25 @@ export class BroadcastHud {
     // ----- Lower third -----
     const lower = $('bc-lower');
     const replay = $('bc-replay');
-    replay.style.display = data.replay ? '' : 'none';
-    if (data.replay) $('bc-replay-label').textContent = data.replay;
+    setStyle(replay, 'display', data.replay ? '' : 'none');
+    if (data.replay) setText($('bc-replay-label'), data.replay);
     const focus = data.call.carId !== null ? byId.get(data.call.carId) : undefined;
     const showLower = s.phase !== 'finished' && !!data.call.caption;
-    lower.style.display = showLower ? '' : 'none';
+    setStyle(lower, 'display', showLower ? '' : 'none');
     if (showLower) {
-      $('bc-caption').textContent = data.call.caption;
-      $('bc-card').innerHTML = focus ? this.cardHtml(focus, data, byId) : '';
-      $('bc-card').style.display = focus ? '' : 'none';
+      setText($('bc-caption'), data.call.caption);
+      // The focus card changes a few times a second at most: rebuild it at
+      // the tower's 10 Hz, and only when its markup changed.
+      if (now - this.lastCard > 100 || (focus?.id ?? -1) !== this.cardCarId) {
+        this.lastCard = now;
+        this.cardCarId = focus?.id ?? -1;
+        const html = focus ? this.cardHtml(focus, data, byId) : '';
+        if (html !== this.cardHtmlNow) {
+          this.cardHtmlNow = html;
+          $('bc-card').innerHTML = html;
+        }
+      }
+      setStyle($('bc-card'), 'display', focus ? '' : 'none');
     }
 
     // ----- Map -----
@@ -254,15 +305,15 @@ export class BroadcastHud {
         this.joinKey = key;
         join.innerHTML = `${qrSvg(data.join.link, 'Scan to join the race')}<div><small>Scan to join</small><b>${esc(data.join.code)}</b></div>`;
       }
-      join.style.display = '';
-    } else join.style.display = 'none';
+      setStyle(join, 'display', '');
+    } else setStyle(join, 'display', 'none');
 
     // ----- Results -----
     this.updateResults(data);
 
     $('bc-auto').classList.toggle('on', data.pinned === null);
-    $('bc-auto').textContent = data.pinned === null ? 'Auto director ✓' : 'Auto director';
-    $('bc-help').style.opacity = now < this.helpUntil ? '1' : '0';
+    setText($('bc-auto'), data.pinned === null ? 'Auto director ✓' : 'Auto director');
+    setStyle($('bc-help'), 'opacity', now < this.helpUntil ? '1' : '0');
   }
 
   private renderTower(data: BroadcastData, order: CarVisual[], byId: Map<number, CarVisual>): void {
@@ -280,8 +331,8 @@ export class BroadcastHud {
     const list = race ? order : [...order].sort((a, b) => (a.bestLap || 1e9) - (b.bestLap || 1e9));
     const fastest = Math.min(...order.map((c) => c.bestLap || Infinity));
     const top = list[0];
-    $(this.el, 'bc-tower-mode').textContent = race ? (this.towerMode === 'interval' ? 'Interval' : 'Gap to leader') : 'Best lap';
-    $(this.el, 'bc-rows').innerHTML = list.map((car, i) => {
+    setText($(this.el, 'bc-tower-mode'), race ? (this.towerMode === 'interval' ? 'Interval' : 'Gap to leader') : 'Best lap');
+    const rowsHtml = list.map((car, i) => {
       const r = rowsById.get(car.id);
       let gap: string;
       if (race && (s.phase === 'countdown' || s.phase === 'idle')) {
@@ -307,6 +358,10 @@ export class BroadcastHud {
         <span class="g">${esc(gap)}</span>
       </div>`;
     }).join('');
+    if (rowsHtml !== this.rowsHtml) {
+      this.rowsHtml = rowsHtml;
+      $(this.el, 'bc-rows').innerHTML = rowsHtml;
+    }
     void byId;
   }
 
@@ -346,23 +401,27 @@ export class BroadcastHud {
     const ns = 'http://www.w3.org/2000/svg';
     // Leaders drawn last so they sit on top.
     const cars = [...snap.cars].filter((c) => !c.ghost && !c.parked).sort((a, b) => b.position - a.position);
+    // Re-stack the dots only when the running order changed: moving SVG
+    // nodes every frame is far costlier than updating their attributes.
+    const orderKey = cars.map((c) => c.id).join(',');
+    const restack = orderKey !== this.mapOrder;
+    this.mapOrder = orderKey;
     for (const car of cars) {
       seen.add(car.id);
       let dot = this.mapDots.get(car.id);
       if (!dot) {
         dot = document.createElementNS(ns, 'circle');
-        dot.setAttribute('r', String(r));
         this.mapDots.set(car.id, dot);
-      }
-      group.appendChild(dot);
+        group.appendChild(dot);
+      } else if (restack || !dot.isConnected) group.appendChild(dot);
       const p = car.deslotted ? car.world : track.pointAt(car.s, car.lateral);
-      dot.setAttribute('cx', p.x.toFixed(1));
-      dot.setAttribute('cy', p.z.toFixed(1));
-      dot.setAttribute('fill', colorOf(car.colorIndex));
       const focused = call.carId === car.id || call.otherId === car.id;
-      dot.setAttribute('r', String(focused ? r * 1.6 : r));
-      dot.setAttribute('stroke', focused ? '#fff' : 'rgba(0,0,0,.6)');
-      dot.setAttribute('stroke-width', String(r * (focused ? 0.5 : 0.3)));
+      setAttr(dot, 'cx', p.x.toFixed(1));
+      setAttr(dot, 'cy', p.z.toFixed(1));
+      setAttr(dot, 'fill', colorOf(car.colorIndex));
+      setAttr(dot, 'r', String(focused ? r * 1.6 : r));
+      setAttr(dot, 'stroke', focused ? '#fff' : 'rgba(0,0,0,.6)');
+      setAttr(dot, 'stroke-width', String(r * (focused ? 0.5 : 0.3)));
     }
     for (const [id, dot] of this.mapDots) {
       if (!seen.has(id)) { dot.remove(); this.mapDots.delete(id); }

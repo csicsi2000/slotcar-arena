@@ -170,8 +170,8 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 
 ## Performance & robustness
 
-- [ ] Cache HUD element references and stop rebuilding per frame: `UI.updateHUD` runs ~30–40 `querySelector`s and regenerates the standings `innerHTML` at 60 Hz (`UI.ts:1130`, `:1355`), even though `.standings` is hidden on phones. Write only changed values, throttle standings to 5–10 Hz, and skip hidden sections.
-- [ ] Do the same for the broadcast HUD: `BroadcastHud.ts:242` rebuilds the focus card every frame and rewrites five SVG attributes per car per frame.
+- [x] Cache HUD element references and stop rebuilding per frame: `UI.updateHUD` runs ~30–40 `querySelector`s and regenerates the standings `innerHTML` at 60 Hz (`UI.ts:1130`, `:1355`), even though `.standings` is hidden on phones. Write only changed values, throttle standings to 5–10 Hz, and skip hidden sections.
+- [x] Do the same for the broadcast HUD: `BroadcastHud.ts:242` rebuilds the focus card every frame and rewrites five SVG attributes per car per frame.
 - [x] Render on demand while paused: the menu/editor freeze simulation (`Game.ts:426`) but `:524` still renders every frame behind a translucent overlay. Render once on pause/resume and skip the loop while `document.hidden`.
 - [ ] Let graphics quality reach the expensive knobs: `setQuality` (`GameRenderer.ts:127`) only changes DPR, shadow on/off and smoke, while the shadow map is always 2048² (`Environment.ts:138`), antialias is always on, and night scenes always allocate 8 point lights (`Environment.ts:405`). Scale all of them per tier.
 - [ ] Make tyre smoke one draw call: the 160 pooled sprites each have their own `SpriteMaterial` (`SmokeSystem.ts:54`), so a multi-car slide issues up to 160 transparent draws. Use one `Points`/`InstancedMesh` with per-instance size and alpha.
