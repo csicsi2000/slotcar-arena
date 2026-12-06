@@ -216,3 +216,57 @@ describe('OwnCarPredictor', () => {
     expect(view.speed).toBeGreaterThan(19);
   });
 });
+
+describe('OwnCarPredictor smoothing', () => {
+  /** Drive one frame with input sequence `seq`, as Game does. */
+  function step(p: OwnCarPredictor, own: CarVisual, wallMs: number, seq: number, inp = input()): CarVisual {
+    return p.update(0.016, inp, snap(own), track, wallMs, [own], seq)!;
+  }
+
+  it('resumes a branch mid-way instead of restarting it', () => {
+    disableDeslots();
+    const p = new OwnCarPredictor();
+    const lat0 = track.laneOffset(0);
+    const lat1 = track.laneOffset(1);
+    const mid = (lat0 + lat1) / 2;
+    p.reconcile(car({ id: 2, s: 20, speed: 10, lane: 0, targetLane: 1, laneT: 0.5, lateral: mid }), track, 1000);
+    const view = step(p, car({ id: 2, s: 20, speed: 10 }), 1010, 1);
+    // Still part-way across, moving toward lane 1 — not back at lane 0.
+    expect(Math.abs(view.lateral - lat0)).toBeGreaterThan(Math.abs(lat1 - lat0) * 0.4);
+    expect(view.targetLane).toBe(1);
+  });
+
+  it('adopts a replayed correction without moving the drawn car', () => {
+    disableDeslots();
+    const p = new OwnCarPredictor();
+    p.reconcile(car({ id: 2, s: 10, speed: 12, ack: 0 }), track, 1000);
+    let view: CarVisual | null = null;
+    for (let i = 1; i <= 6; i++) view = step(p, car({ id: 2, s: 10, speed: 12 }), 1000 + i * 16, i);
+    const before = view!;
+    // The host acknowledges frame 3 with the car 1 m behind where the ghost
+    // had it: the physics corrects, the picture does not jump.
+    p.reconcile(car({ id: 2, s: 10 + 12 * 0.016 * 3 - 1, speed: 12, ack: 3 }), track, 1100);
+    const after = p.update(0, input(), snap(car({ id: 2, s: 10, speed: 12 })), track, 1100, [], -1)!;
+    expect(Math.abs(track.signedDistance(before.s, after.s))).toBeLessThan(0.05);
+    // ...and the correction fades out within a few tenths of a second.
+    for (let i = 0; i < 40; i++) p.update(0.016, input(), snap(car({ id: 2, s: 10, speed: 12 })), track, 1110 + i * 10, [], -1);
+    expect(Math.abs((p as unknown as { visS: number }).visS)).toBeLessThan(0.01);
+  });
+
+  it('glides across when the host settled into a lane the ghost missed', () => {
+    disableDeslots();
+    const p = new OwnCarPredictor();
+    const lat0 = track.laneOffset(0);
+    const lat1 = track.laneOffset(1);
+    p.reconcile(car({ id: 2, s: 30, speed: 12, lane: 0, lateral: lat0, ack: 0 }), track, 1000);
+    step(p, car({ id: 2, s: 30, speed: 12 }), 1016, 1);
+    p.reconcile(car({ id: 2, s: 30.2, speed: 12, lane: 1, targetLane: 1, laneT: 0, lateral: lat1, ack: 1 }), track, 1033);
+    const first = p.update(0.016, input(), snap(car({ id: 2, s: 30, speed: 12 })), track, 1040, [], -1)!;
+    expect(first.lane).toBe(1);
+    // Drawn near where it was, not teleported onto lane 1.
+    expect(Math.abs(first.lateral - lat0)).toBeLessThan(Math.abs(lat1 - lat0) * 0.3);
+    let view = first;
+    for (let i = 0; i < 40; i++) view = p.update(0.016, input(), snap(car({ id: 2, s: 30, speed: 12 })), track, 1050 + i * 10, [], -1)!;
+    expect(view.lateral).toBeCloseTo(lat1, 2);
+  });
+});

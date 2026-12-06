@@ -315,6 +315,15 @@ export interface CarVisual {
   /** Normalised grip demand / available grip (1 = at the deslot threshold). */
   gripLoad: number;
   lane: number;
+  /** Branch state, so a guest predicting its own car can resume a lane
+   * change mid-branch instead of restarting it. Older hosts omit them. */
+  targetLane?: number;
+  laneT?: number;
+  laneCooldown?: number;
+  laneWish?: number;
+  laneLatch?: boolean;
+  /** Pit service already done this visit (box lane). */
+  serviced?: boolean;
   lap: number;
   position: number;
   bestLap: number;

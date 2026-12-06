@@ -17,6 +17,12 @@ const SPEED_TAU = 0.15;
 /** A snapshot older than this pauses prediction: without fresh host truth
  * the ghost would drift while the host itself is stalled (menu, hiccup). */
 const STALE_AFTER = 0.5;
+/** Time constant over which a correction the ghost adopted outright (a
+ * replayed host state, a lane branch it missed) fades from the drawn car,
+ * so the physics jumps but the picture glides. */
+const VIS_TAU = 0.1;
+/** Drawn-position offsets below this are dropped. */
+const VIS_EPS = 1e-4;
 
 /**
  * Client-side prediction for the guest's own car.
@@ -48,9 +54,17 @@ export class OwnCarPredictor {
   private history: { seq: number; dt: number; input: CarInput }[] = [];
   /** The session context of the last predicted frame, for replays. */
   private lastCtx: Omit<PhysicsContext, 'track' | 'cars'> | null = null;
+  /** Drawn-minus-physics offsets along the lap and across it. A correction
+   * moves the physics ghost at once and parks the jump here, where it fades
+   * over VIS_TAU: the guest never sees its car snap back or flick across
+   * lanes, yet keeps predicting from the corrected state. */
+  private visS = 0;
+  private visLat = 0;
 
   /** Forget everything (map change, leave, reconnect). */
   clear(): void {
+    this.visS = 0;
+    this.visLat = 0;
     this.car = null;
     this.suspended = false;
     this.lastReconcile = 0;
@@ -70,8 +84,9 @@ export class OwnCarPredictor {
     const ack = v.ack;
     if (ack === undefined || !this.lastCtx) return null;
     this.history = this.history.filter((h) => h.seq > ack);
-    if (this.history.length === 0) return null;
+    // Nothing pending: the host's state already is the whole truth.
     const car = this.build(v, track);
+    if (this.history.length === 0) return car;
     const ctx: PhysicsContext = { ...this.lastCtx, track, cars: [car] };
     for (const frame of this.history) stepCar(car, frame.input, frame.dt, ctx);
     return car;
@@ -89,37 +104,80 @@ export class OwnCarPredictor {
     this.lastReconcile = at;
     if (v.deslotted) {
       this.suspended = true;
+      this.visS = 0;
+      this.visLat = 0;
       return;
     }
+    // Target: the host's state with our unacknowledged inputs replayed on
+    // top — where the host will have the car once those inputs land.
+    const replayed = this.replayFrom(v, track);
+    const target = replayed && !replayed.deslotted ? replayed : null;
     if (this.suspended || !this.car) {
-      this.seed(v, track);
+      // Fresh seed (first sight, reslot): truth outright, no glide.
+      this.car = target ?? this.build(v, track);
+      this.suspended = false;
+      this.visS = 0;
+      this.visLat = 0;
       return;
     }
     const car = this.car;
-    // Target: the host's state with our unacknowledged inputs replayed on
-    // top. Without an ack (an older host) it is the host state itself.
-    const replayed = this.replayFrom(v, track);
-    const targetS = replayed && !replayed.deslotted ? replayed.s : v.s;
-    const targetSpeed = replayed && !replayed.deslotted ? replayed.speed : v.speed;
-    const ds = track.signedDistance(car.s, targetS);
+    if (target) {
+      // Same physics, same inputs: the replayed state is the best estimate
+      // there is, discrete lane state included. Adopt it, and keep the drawn
+      // car where it was by parking the difference in the visual offsets.
+      const ds = track.signedDistance(car.s, target.s);
+      if (Math.abs(ds) > SNAP_S) {
+        // A teleport (marshal, grid reset): no glide across the track.
+        this.car = target;
+        this.visS = 0;
+        this.visLat = 0;
+        return;
+      }
+      this.visS -= ds;
+      this.visLat += car.lateral - target.lateral;
+      this.clampVisual();
+      this.car = target;
+      return;
+    }
+    // An older host without input acks: ease toward its (round-trip stale)
+    // state instead.
+    const ds = track.signedDistance(car.s, v.s);
     const worldJump = Math.hypot(v.world.x - car.world.x, v.world.z - car.world.z);
-    // Discrete disagreements: the host settled into a lane the ghost never
-    // took (a zone crossing the ghost missed), a pit state it never armed,
-    // or a plain teleport. Truth replaces the ghost.
-    if (Math.abs(ds) > SNAP_S || worldJump > SNAP_S
-        || (v.lane !== car.lane && v.lane !== car.targetLane)
-        || v.inPit !== car.inPit) {
+    if (Math.abs(ds) > SNAP_S || worldJump > SNAP_S) {
       this.seed(v, track);
+      this.visS = 0;
+      this.visLat = 0;
+      return;
+    }
+    // Discrete disagreements: the host settled into a lane the ghost never
+    // took (a zone crossing the ghost missed) or a pit state it never armed.
+    // Truth replaces the ghost, but the drawn car glides across.
+    if ((v.lane !== car.lane && v.lane !== car.targetLane) || v.inPit !== car.inPit) {
+      const lateral = car.lateral;
+      this.seed(v, track);
+      this.car!.s = car.s;
+      this.car!.speed = car.speed;
+      this.visLat += lateral - this.car!.lateral;
+      this.clampVisual();
       return;
     }
     // Continuous errors ease out: the host car glides to its true place
-    // instead of rubber-banding, and the ease is far faster than any drift
-    // the same-physics ghost can accumulate.
+    // instead of rubber-banding.
     const posA = 1 - Math.exp(-dtRec / S_TAU);
     const spdA = 1 - Math.exp(-dtRec / SPEED_TAU);
     car.s = track.wrapS(car.s + ds * posA);
-    car.speed = lerp(car.speed, targetSpeed, spdA);
-    // Host-owned scalars the ghost's physics reads but cannot predict.
+    car.speed = lerp(car.speed, v.speed, spdA);
+    this.copyHostOwned(car, v);
+  }
+
+  /** Keep the visual offsets bounded: a large one is a teleport anyway. */
+  private clampVisual(): void {
+    if (Math.abs(this.visS) > SNAP_S) this.visS = 0;
+    if (Math.abs(this.visLat) > 2 * PHYSICS.carWidth + 4) this.visLat = 0;
+  }
+
+  /** Host-owned scalars the ghost's physics reads but cannot predict. */
+  private copyHostOwned(car: CarState, v: CarVisual): void {
     car.wear = v.wear;
     car.fuel = v.fuel;
     car.finished = v.finished;
@@ -177,18 +235,37 @@ export class OwnCarPredictor {
     }
     stepCar(car, input, dt, ctx);
     this.keepClearOf(others, track);
+    // Fade the parked correction out of the drawn car.
+    const fade = Math.exp(-Math.max(0, dt) / VIS_TAU);
+    this.visS *= fade;
+    this.visLat *= fade;
+    if (Math.abs(this.visS) < VIS_EPS) this.visS = 0;
+    if (Math.abs(this.visLat) < VIS_EPS) this.visLat = 0;
+    // Drawn ahead of the physics car must still never sink into the car
+    // it follows.
+    if (this.visS > 0) this.visS = Math.min(this.visS, this.roomAhead(others, track));
+    const offset = !car.deslotted && (this.visS !== 0 || this.visLat !== 0);
+    const drawnS = offset ? track.wrapS(car.s + this.visS) : car.s;
+    const drawnLat = offset ? car.lateral + this.visLat : car.lateral;
+    // The lateral glide leans the nose into its direction of travel, like a
+    // branch would; the fade rate gives its sideways speed.
+    const latVel = offset ? -this.visLat / VIS_TAU : 0;
+    const extraYaw = offset && car.speed > 0.5 ? Math.atan2(latVel, Math.max(car.speed, 4)) * 0.5 : 0;
+    const worldAngle = car.worldAngle + extraYaw;
     return {
       ...base,
-      s: car.s,
-      lateral: car.lateral,
+      s: drawnS,
+      lateral: drawnLat,
       speed: car.speed,
       lane: car.lane,
+      targetLane: car.targetLane,
+      laneT: car.laneT,
       inPit: car.inPit,
       deslotted: car.deslotted,
-      world: { ...car.world },
+      world: offset ? track.pointAt(drawnS, drawnLat) : { ...car.world },
       worldY: car.worldY,
       falling: car.falling,
-      worldAngle: car.worldAngle,
+      worldAngle,
       ...(car.deslotted ? { roll: car.roll ?? 0, pitch: car.pitch ?? 0 } : {}),
       slide: car.slide,
       gripLoad: car.deslotted ? 0 : gripDemand(track, car) / Math.max(0.001, gripAvailable(car)),
@@ -196,8 +273,22 @@ export class OwnCarPredictor {
       wear: car.wear,
       pitRequest: car.pitRequest,
       pitTimer: car.pitTimer,
-      yawOffset: wrapAngle(car.worldAngle - track.headingAt(car.s)),
+      yawOffset: wrapAngle(worldAngle - track.headingAt(drawnS)),
     };
+  }
+
+  /** How far the drawn car may sit ahead of the physics ghost before it
+   * would overlap the car it follows. */
+  private roomAhead(others: readonly CarVisual[], track: TrackModel): number {
+    const car = this.car!;
+    let room = Infinity;
+    for (const other of others) {
+      if (other.id === car.id || other.deslotted || other.finished || other.ghost) continue;
+      if (Math.abs(other.lateral - (car.lateral + this.visLat)) > PHYSICS.carWidth) continue;
+      const gap = track.forwardDistance(car.s, other.s);
+      if (gap < PHYSICS.carLength * 3) room = Math.min(room, Math.max(0, gap - PHYSICS.carLength));
+    }
+    return room;
   }
 
   /**
@@ -265,25 +356,26 @@ export class OwnCarPredictor {
     car.world = { ...v.world };
     car.worldY = v.worldY;
     car.worldAngle = v.worldAngle;
-    car.wear = v.wear;
-    car.fuel = v.fuel;
-    car.finished = v.finished;
-    car.parked = !!v.parked;
-    car.pitRequest = v.pitRequest;
-    car.pitTimer = v.pitTimer;
-    // The tow depends on the other cars, which only the host simulates.
-    car.draft = v.draft ?? 0;
-    car.tandem = v.tandem ?? 0;
-    car.lap = v.lap;
-    car.bestLap = v.bestLap;
-    car.lastLap = v.lastLap;
-    car.position = v.position;
-    // The visual may sit midway through a branch the host started: re-run
-    // that branch rather than teleporting its lateral offset.
-    car.targetLane = v.inPit && !track.isPitLane(car.lane)
-      ? track.pitLane
-      : car.lane;
-    car.laneT = 0;
+    this.copyHostOwned(car, v);
+    const validLane = (lane: number | undefined): lane is number => lane !== undefined
+      && Number.isFinite(track.laneOffset(lane));
+    if (validLane(v.targetLane) && v.laneT !== undefined) {
+      // Resume the branch exactly where the host has it, instead of
+      // restarting it (which would flick the car back across).
+      car.targetLane = v.targetLane;
+      car.laneT = v.targetLane === v.lane ? 0 : clamp(v.laneT, 0, 0.999);
+      car.laneCooldown = v.laneCooldown ?? 0;
+      car.laneWish = v.laneWish ?? 0;
+      car.laneLatch = !!v.laneLatch;
+      car.serviced = !!v.serviced;
+    } else {
+      // An older host: the visual may sit midway through a branch it
+      // started; re-run that branch rather than teleporting its lateral.
+      car.targetLane = v.inPit && !track.isPitLane(car.lane)
+        ? track.pitLane
+        : car.lane;
+      car.laneT = 0;
+    }
     return car;
   }
 }
