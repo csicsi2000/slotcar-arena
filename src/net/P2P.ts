@@ -3,6 +3,7 @@ import { uid } from '../core/types';
 import type { Handshake } from './signalling';
 import { generateRoomCode, normaliseRoomCode } from './signalling';
 import { validateNetMessage } from './validate';
+import { SnapshotDecoder } from './SnapshotDelta';
 import type { DataConnection, Peer as PeerJsPeer, PeerError } from 'peerjs';
 
 export type P2PRole = 'host' | 'guest';
@@ -347,7 +348,14 @@ export class P2P implements Handshake {
     if (typeof data !== 'string') return;
     this.touch(peer);
     try {
-      const msg = validateNetMessage(JSON.parse(data));
+      const raw = JSON.parse(data) as unknown;
+      // Snapshots leave unchanged slow fields out: fill them back in first.
+      if (raw && typeof raw === 'object' && (raw as { type?: unknown }).type === 'state') {
+        const r = raw as { snapshot?: unknown; n?: unknown };
+        r.snapshot = this.snapshots.decode(r.snapshot, typeof r.n === 'number' ? r.n : undefined);
+        if (!r.snapshot) return;
+      }
+      const msg = validateNetMessage(raw);
       if (msg) this.handlers.onMessage(peer.id || 0, msg);
     } catch (err) {
       console.warn('Malformed network message', err);
@@ -657,6 +665,14 @@ export class P2P implements Handshake {
 
   /** Bytes handed to the transport, for the network overlay. */
   bytesSent = 0;
+
+  /** Guest: rebuilds the host's delta snapshots. */
+  private snapshots = new SnapshotDecoder();
+
+  /** Guest: a new host baseline (fresh welcome). */
+  resetSnapshots(): void {
+    this.snapshots.reset();
+  }
 
   send(peerId: number | null, msg: NetMessage): void {
     const targets = peerId === null

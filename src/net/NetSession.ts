@@ -1,5 +1,6 @@
 import type { CarInput, CarSetup, MapDefinition, RaceSnapshot } from '../core/types';
 import { CAR_COLORS } from '../core/types';
+import { SnapshotEncoder } from './SnapshotDelta';
 import { cleanName, sanitizeProfile, type PlayerProfile } from '../core/Profile';
 import { mapChecksum } from '../track/MapFormat';
 import { P2P, type NetMessage } from './P2P';
@@ -133,6 +134,8 @@ export class NetSession {
   private seq = 0;
   /** Host: snapshot broadcast counter. Guest: the newest one received. */
   private snapshotN = 0;
+  /** Leaves unchanged slow fields out of most snapshots (see SnapshotDelta). */
+  private encoder = new SnapshotEncoder();
   private lastSnapshotAt = 0;
   /** Host: recent race events with the snapshot counter they first rode
    * on, so a resuming guest gets what it missed. */
@@ -215,6 +218,7 @@ export class NetSession {
     window.clearTimeout(this.rematchTimer);
     this.rematchTimer = undefined;
     this.snapshotN = 0;
+    this.encoder.reset();
     this.lastSnapshotAt = 0;
     this.eventLog = [];
     this.reconnectCount = 0;
@@ -353,7 +357,7 @@ export class NetSession {
     if (now - this.lastBroadcast > 33) {
       const n = ++this.snapshotN;
       this.logEvents(snapshot, n);
-      this._p2p.send(null, { type: 'state', snapshot, n });
+      this._p2p.send(null, { type: 'state', snapshot: this.encoder.encode(snapshot) as unknown as RaceSnapshot, n });
       this.lastBroadcast = now;
     }
     if (now - this.lastPing > 2000) {
@@ -450,6 +454,7 @@ export class NetSession {
           const name = cleanName(msg.name) || 'Spectator';
           roster.addSpectator(peerId, name);
           this._p2p.send(peerId, this.mapMessage(host.currentMap()));
+          this.encoder.forceKey();
           this._p2p.send(peerId, {
             type: 'welcome', carId: SPECTATOR_ID, hostName: host.hostName(),
             spectator: true, party: host.isParty(),
@@ -491,6 +496,7 @@ export class NetSession {
         // Map first, then the welcome: loading the map resets the guest's
         // view, and the car id must survive that.
         this._p2p.send(peerId, this.mapMessage(host.currentMap()));
+        this.encoder.forceKey();
         this._p2p.send(peerId, {
           type: 'welcome', carId, hostName: host.hostName(),
           rejoined: reclaimed !== undefined, party: host.isParty(),
@@ -527,6 +533,7 @@ export class NetSession {
         if (this._role !== 'guest') break;
         // A fresh car assignment: count snapshots from this host anew.
         this.snapshotN = 0;
+        this._p2p?.resetSnapshots();
         host.onWelcome(msg);
         break;
       case 'map':

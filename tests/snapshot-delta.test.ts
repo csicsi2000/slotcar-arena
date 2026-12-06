@@ -1,0 +1,77 @@
+import { describe, expect, it } from 'vitest';
+import { RaceManager } from '../src/game/RaceManager';
+import { KEY_EVERY, REPEAT, SnapshotDecoder, SnapshotEncoder } from '../src/net/SnapshotDelta';
+import { validateNetMessage } from '../src/net/validate';
+import { makeTrack } from './helpers';
+
+function race(): RaceManager {
+  const r = new RaceManager(makeTrack());
+  r.addCar(0, 'Host', 0);
+  r.addCar(1, 'Guest', 1);
+  r.startSession('practice');
+  r.update(4, new Map());
+  return r;
+}
+
+/** Send through JSON like the wire does. */
+function wire(value: unknown): unknown {
+  return JSON.parse(JSON.stringify(value));
+}
+
+describe('SnapshotDelta', () => {
+  it('leaves slow fields out between key frames and restores them', () => {
+    const r = race();
+    const enc = new SnapshotEncoder();
+    const dec = new SnapshotDecoder();
+    let fullBytes = 0;
+    let sentBytes = 0;
+    for (let n = 1; n <= KEY_EVERY * 2; n++) {
+      r.update(1 / 30, new Map());
+      const snap = r.snapshot();
+      const encoded = wire(enc.encode(snap));
+      fullBytes += JSON.stringify(snap).length;
+      sentBytes += JSON.stringify(encoded).length;
+      const decoded = dec.decode(encoded, n);
+      expect(decoded).not.toBeNull();
+      const msg = validateNetMessage({ type: 'state', snapshot: decoded, n });
+      expect(msg?.type).toBe('state');
+      if (msg?.type !== 'state') continue;
+      const expected = validateNetMessage(wire({ type: 'state', snapshot: snap, n }));
+      expect(msg).toEqual(expected);
+    }
+    expect(sentBytes).toBeLessThan(fullBytes * 0.9);
+  });
+
+  it('waits for a key frame when it joined between them', () => {
+    const r = race();
+    const enc = new SnapshotEncoder();
+    for (let i = 0; i < REPEAT + 1; i++) enc.encode(r.snapshot());
+    const dec = new SnapshotDecoder();
+    expect(dec.decode(wire(enc.encode(r.snapshot())), 10)).toBeNull();
+    enc.forceKey();
+    expect(dec.decode(wire(enc.encode(r.snapshot())), 11)).not.toBeNull();
+  });
+
+  it('repeats a changed value so one lost packet never loses it', () => {
+    const r = race();
+    const enc = new SnapshotEncoder();
+    const dec = new SnapshotDecoder();
+    for (let n = 1; n <= REPEAT + 2; n++) dec.decode(wire(enc.encode(r.snapshot())), n);
+    r.cars[1].name = 'Renamed';
+    // The first frame carrying the change is lost.
+    enc.encode(r.snapshot());
+    const next = dec.decode(wire(enc.encode(r.snapshot())), 100) as { cars: { id: number; name: string }[] };
+    expect(next.cars.find((c) => c.id === 1)!.name).toBe('Renamed');
+  });
+
+  it('keeps an absent optional field absent', () => {
+    const r = race();
+    const enc = new SnapshotEncoder();
+    const dec = new SnapshotDecoder();
+    let last: { cars: Record<string, unknown>[] } | null = null;
+    for (let n = 1; n <= REPEAT + 3; n++) {
+      last = dec.decode(wire(enc.encode(r.snapshot())), n) as typeof last;
+    }
+    expect('jokerDone' in last!.cars[0]).toBe(false);
+  });
+});
