@@ -6,7 +6,7 @@ import {
 import {
   GHOST_STEP, GhostRecorder, ghostAt, ghostTimeAtDistance, sanitizeGhost, type GhostLap,
 } from '../src/game/Ghost';
-import { photoFinish, ReplayPlayer, ReplayRecorder } from '../src/game/Replay';
+import { formatPhotoGap, photoFinish, ReplayPlayer, ReplayRecorder } from '../src/game/Replay';
 import { makeTrack } from './helpers';
 
 const row = (carId: number, name: string, position: number, bestLap = 20): ResultRow => ({
@@ -117,6 +117,26 @@ describe('instant replay', () => {
     const view = player.sample(track);
     expect(view.cars.length).toBe(2);
     expect(view.cars[0].s).toBeCloseTo((20 * 30) % track.length, 0);
+  });
+
+  it('times a photo finish from the exact crossings, not the 30 Hz frames', () => {
+    const rec = new ReplayRecorder();
+    // Both cars show up finished in the same recorded frame.
+    for (let t = 0; t < 2; t += 1 / 30) rec.record(t, [car(1, t, t > 1), car(2, t, t > 1)]);
+    const frames = rec.take();
+    expect(photoFinish(frames)!.gap).toBe(0);
+    const row = (carId: number, finishTime: number, penaltyTime = 0) => ({
+      carId, name: `C${carId}`, colorIndex: 0, position: carId, bestLap: 0, totalTime: 0,
+      penaltyTime, finishTime, finished: true, laps: 1, lapTimes: [],
+    });
+    // Car 2 crossed 4 ms ahead of car 1 (car 1 carries a penalty, which a
+    // photo finish ignores).
+    const photo = photoFinish(frames, [row(1, 105.0104, 5), row(2, 100.0064)])!;
+    expect(photo.first).toBe(2);
+    expect(photo.second).toBe(1);
+    expect(photo.gap).toBeCloseTo(0.004, 6);
+    expect(formatPhotoGap(photo.gap)).toBe('0.004 s');
+    expect(formatPhotoGap(0)).toBe('< 0.001 s');
   });
 
   it('starts over when the session clock jumps backwards', () => {

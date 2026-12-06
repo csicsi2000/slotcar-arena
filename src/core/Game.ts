@@ -35,7 +35,7 @@ import {
 } from '../game/Championship';
 import { downloadGhost, readGhostFile, saveRivalGhost } from '../game/Ghost';
 import { TimeTrial } from '../game/TimeTrial';
-import { photoFinish, ReplayPlayer, ReplayRecorder } from '../game/Replay';
+import { formatPhotoGap, photoFinish, ReplayPlayer, ReplayRecorder } from '../game/Replay';
 import { canInstall, INSTALLABLE_EVENT, promptInstall } from '../pwa';
 import {
   BroadcastDirector, BroadcastFeed, RaceTiming, type BroadcastMoment, type BroadcastShot,
@@ -887,8 +887,8 @@ export class Game {
   private resultsExtra(snap: RaceSnapshot): ResultsExtra {
     const extra: ResultsExtra = { buttons: [] };
     if (this.replayRecorder.length > 30) {
-      const photo = photoFinish(this.replayRecorder.take());
-      extra.buttons!.push({ action: 'replay', label: photo ? `Photo finish! (${photo.gap.toFixed(3)} s)` : 'Watch replay' });
+      const photo = photoFinish(this.replayRecorder.take(), snap.session.results);
+      extra.buttons!.push({ action: 'replay', label: photo ? `Photo finish! (${formatPhotoGap(photo.gap)})` : 'Watch replay' });
     }
     if (snap.session.type === 'race' && this.championshipScored && this.championship) {
       const me = driverKey({ name: this.profile.name, carId: this.localId }, false);
@@ -1197,7 +1197,7 @@ export class Game {
   private startReplay(): void {
     const frames = this.replayRecorder.take();
     if (frames.length < 10) { this.ui.toast('Nothing recorded yet', 'warn'); return; }
-    const photo = photoFinish(frames);
+    const photo = photoFinish(frames, this.snapshot?.session.results);
     const player = new ReplayPlayer(frames);
     if (photo) {
       // Photo finish: slow motion from just before the line.
@@ -1213,7 +1213,7 @@ export class Game {
     this.ui.closeModal();
     this.ui.setHudVisible(false);
     this.ui.p2Hud.hide();
-    this.ui.replayBar.show(photo ? `PHOTO FINISH · ${photo.gap.toFixed(3)} s` : 'REPLAY');
+    this.ui.replayBar.show(photo ? `PHOTO FINISH · ${formatPhotoGap(photo.gap)}` : 'REPLAY');
   }
 
   private renderReplay(dt: number): void {

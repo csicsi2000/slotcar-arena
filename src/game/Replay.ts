@@ -1,4 +1,4 @@
-import type { CarVisual, SafetyCarState } from '../core/types';
+import type { CarVisual, ResultRow, SafetyCarState } from '../core/types';
 import type { TrackModel } from '../track/TrackModel';
 
 /** Frames are kept at this rate (seconds between frames). */
@@ -65,14 +65,37 @@ export function finishMoments(frames: ReplayFrame[]): Map<number, number> {
 
 /**
  * A photo finish: the first two cars took the flag within `margin` seconds
- * of each other. Returns the pair and the moment to freeze on.
+ * of each other. Returns the pair, the moment to freeze on and the gap.
+ *
+ * Frames are only 30 Hz, so two cars crossing within one frame would show
+ * a gap of 0.000 s. With the session's results the gap comes from the
+ * exact, sub-frame line crossings the race recorded instead (penalties
+ * taken back out: a photo finish is about who reached the line first).
  */
-export function photoFinish(frames: ReplayFrame[], margin = 0.25): { first: number; second: number; t: number; gap: number } | null {
-  const moments = [...finishMoments(frames).entries()].sort((a, b) => a[1] - b[1]);
-  if (moments.length < 2) return null;
-  const [[first, t1], [second, t2]] = moments;
+export function photoFinish(
+  frames: ReplayFrame[], results?: readonly ResultRow[], margin = 0.25,
+): { first: number; second: number; t: number; gap: number } | null {
+  const moments = finishMoments(frames);
+  const crossings = (results ?? [])
+    .filter((r) => r.finished && r.finishTime > 0 && moments.has(r.carId))
+    .map((r) => ({ id: r.carId, at: r.finishTime - r.penaltyTime }))
+    .sort((a, b) => a.at - b.at);
+  if (crossings.length >= 2) {
+    const [a, b] = crossings;
+    const gap = b.at - a.at;
+    if (gap > margin) return null;
+    return { first: a.id, second: b.id, t: moments.get(a.id)!, gap };
+  }
+  const ordered = [...moments.entries()].sort((x, y) => x[1] - y[1]);
+  if (ordered.length < 2) return null;
+  const [[first, t1], [second, t2]] = ordered;
   if (t2 - t1 > margin) return null;
   return { first, second, t: t1, gap: t2 - t1 };
+}
+
+/** A photo-finish gap for display: thousandths, and never a bare zero. */
+export function formatPhotoGap(gap: number): string {
+  return gap < 0.0005 ? '< 0.001 s' : `${gap.toFixed(3)} s`;
 }
 
 /** Playback of recorded frames with interpolation between them. */
