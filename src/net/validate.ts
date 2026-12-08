@@ -1,7 +1,7 @@
 import { cleanProfileId } from '../core/Profile';
 import type {
-  CarSetup, CarVisual, GameEvent, MapDefinition, RaceSnapshot, ResultRow, SafetyCarState,
-  SessionState, SessionType, WeekendStage,
+  CarPursuit, CarSetup, CarVisual, GameEvent, MapDefinition, PursuitGap, PursuitState, RaceSnapshot, ResultRow,
+  SafetyCarState, SessionState, SessionType, WeekendStage,
 } from '../core/types';
 import { sanitizeSetup } from '../core/types';
 import { validateMap } from '../track/MapFormat';
@@ -68,6 +68,74 @@ function eventKind(value: unknown): GameEvent['kind'] {
   return value === 'warn' || value === 'penalty' || value === 'good' ? value : 'info';
 }
 
+// ---------- Pursuit race ----------
+
+/** Cars in a room never exceed this; arrays longer than it are cut. */
+const MAX_PURSUIT_CARS = 64;
+
+function idList(value: unknown): number[] {
+  return Array.isArray(value) ? value.slice(0, MAX_PURSUIT_CARS).map((v) => int(v)) : [];
+}
+
+function sanitizePursuitState(raw: unknown): PursuitState | undefined {
+  const r = obj(raw);
+  if (!r) return undefined;
+  const order = [...new Set(idList(r.order))];
+  if (!order.length) return undefined;
+  const start = Array.isArray(r.start) ? r.start.slice(0, order.length).map((v) => num(v)) : [];
+  while (start.length < order.length) start.push(0);
+  const setback = Array.isArray(r.setback) ? r.setback.slice(0, order.length).map((v) => Math.max(0, num(v))) : [];
+  while (setback.length < order.length) setback.push(0);
+  const out = Array.isArray(r.out)
+    ? r.out.slice(0, order.length).map((item) => {
+      const x = obj(item);
+      return x && order.includes(int(x.id))
+        ? { id: int(x.id), by: Math.max(-1, int(x.by, -1)), lap: Math.max(0, int(x.lap)), at: Math.max(0, num(x.at)) }
+        : null;
+    }).filter((x): x is NonNullable<typeof x> => !!x)
+    : [];
+  return {
+    order,
+    start,
+    setback,
+    spacing: Math.max(0, num(r.spacing)),
+    lapLimit: Math.max(1, int(r.lapLimit, 1)),
+    lap: Math.max(1, int(r.lap, 1)),
+    out,
+    ...(Number.isFinite(Number(r.winner)) && order.includes(int(r.winner)) ? { winner: int(r.winner) } : {}),
+    ...(r.timeout === true ? { timeout: true } : {}),
+  };
+}
+
+function sanitizeCarPursuit(raw: unknown): CarPursuit | undefined {
+  const r = obj(raw);
+  if (!r) return undefined;
+  return {
+    target: Math.max(-1, int(r.target, -1)),
+    chaser: Math.max(-1, int(r.chaser, -1)),
+    ...(Number.isFinite(Number(r.out)) ? { out: Math.max(1, int(r.out, 1)) } : {}),
+  };
+}
+
+function sanitizePursuitGap(raw: unknown): PursuitGap | undefined {
+  const r = obj(raw);
+  if (!r) return undefined;
+  return { gap: Math.max(0, num(r.gap)), time: Math.max(0, num(r.time)), gained: num(r.gained) };
+}
+
+function sanitizeResultPursuit(raw: unknown): ResultRow['pursuit'] {
+  const r = obj(raw);
+  if (!r) return undefined;
+  return {
+    ...(Number.isFinite(Number(r.out)) ? { out: Math.max(1, int(r.out, 1)) } : {}),
+    ...(Number.isFinite(Number(r.by)) ? { by: int(r.by) } : {}),
+    ...(typeof r.byName === 'string' ? { byName: str(r.byName) } : {}),
+    ...(Number.isFinite(Number(r.lap)) ? { lap: Math.max(0, int(r.lap)) } : {}),
+    ...(Number.isFinite(Number(r.gained)) ? { gained: num(r.gained) } : {}),
+    ...(r.timeout === true ? { timeout: true } : {}),
+  };
+}
+
 function sanitizeResult(raw: unknown): ResultRow | null {
   const r = obj(raw);
   if (!r) return null;
@@ -88,6 +156,7 @@ function sanitizeResult(raw: unknown): ResultRow | null {
     ...(Array.isArray(r.pitStops) ? { pitStops: r.pitStops.map((p) => Math.max(0, num(p))) } : {}),
     ...(Number.isFinite(Number(r.topSpeed)) ? { topSpeed: Math.max(0, num(r.topSpeed)) } : {}),
     ...(Number.isFinite(Number(r.deslots)) ? { deslots: Math.max(0, int(r.deslots)) } : {}),
+    ...(obj(r.pursuit) ? { pursuit: sanitizeResultPursuit(r.pursuit) } : {}),
   };
 }
 
@@ -117,7 +186,17 @@ function sanitizeSession(raw: unknown): SessionState | null {
     ...(Number.isFinite(Number(r.consumption)) ? { consumption: Math.max(0, num(r.consumption)) } : {}),
     ...(reactions ? { reactions } : {}),
     ...(r.joker === true ? { joker: true } : {}),
+    ...pursuitSession(r),
   };
+}
+
+function pursuitSession(r: Record<string, unknown>): Pick<SessionState, 'pursuit' | 'pursuitDist'> {
+  const pursuit = sanitizePursuitState(r.pursuit);
+  if (!pursuit) return {};
+  const dist = Array.isArray(r.pursuitDist)
+    ? r.pursuitDist.slice(0, pursuit.order.length).map((v) => num(v))
+    : undefined;
+  return { pursuit, ...(dist ? { pursuitDist: dist } : {}) };
 }
 
 function sanitizeCar(raw: unknown): CarVisual | null {
@@ -180,6 +259,8 @@ function sanitizeCar(raw: unknown): CarVisual | null {
       scPlace: Math.max(0, int(r.scPlace)),
     } : {}),
     ...(Number.isFinite(Number(r.tyreTemp)) ? { tyreTemp: unit(r.tyreTemp, 1) } : {}),
+    ...(obj(r.pursuit) ? { pursuit: sanitizeCarPursuit(r.pursuit) } : {}),
+    ...(obj(r.pursuitGap) ? { pursuitGap: sanitizePursuitGap(r.pursuitGap) } : {}),
   };
 }
 

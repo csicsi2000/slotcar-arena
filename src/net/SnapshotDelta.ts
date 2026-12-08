@@ -18,12 +18,13 @@ import type { RaceSnapshot } from '../core/types';
 /** Per-car fields that rarely change. */
 const SLOW_CAR = [
   'name', 'colorIndex', 'design', 'setup', 'laps', 'bestLap', 'lastLap',
-  'penalties', 'jumpStart', 'jokerDone', 'parked',
+  'penalties', 'jumpStart', 'jokerDone', 'parked', 'pursuit',
 ] as const;
 /** Top-level fields that rarely change. */
 const SLOW_TOP = ['events', 'grid', 'mapId', 'weekend'] as const;
-/** Session fields that rarely change. */
-const SLOW_SESSION = ['results'] as const;
+/** Session fields that rarely change (the pursuit's roles and eliminations
+ * change on a catch; its distances ride as the fast `pursuitDist`). */
+const SLOW_SESSION = ['results', 'pursuit'] as const;
 
 /** Every this many frames everything is sent. */
 export const KEY_EVERY = 15;
