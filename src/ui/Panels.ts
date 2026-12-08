@@ -8,6 +8,8 @@ import type { GhostLap } from '../game/Ghost';
 import type { Medal, MedalTimes } from '../game/Medals';
 import { GHOST_TARGETS, type GhostTarget } from '../game/TimeTrial';
 import { medalTargetsHtml } from './ProgressUi';
+import { pursuitGapText } from '../game/Pursuit';
+import type { PursuitHudData } from './PursuitHud';
 
 /**
  * The newer screens — settings, tutorial, championship, time trial, the
@@ -330,7 +332,7 @@ export function showChampionship(
     const modal = api.open(`
       <div class="modal-head"><h2>${esc(state.name)}</h2><button class="btn ghost small" data-modal="close">Close</button></div>
       <div class="lap-chips">${calendar}</div>
-      <p class="hint">${done ? 'The season is over.' : `Next: round ${state.round + 1} of ${state.rounds.length} — ${esc(nameOf(state.rounds[state.round]))} (${state.roundFormat === 'weekend' ? 'full weekend' : 'race'})`}. Points 25-18-15-12-10-8-6-4-2-1, plus 1 for the fastest lap.</p>
+      <p class="hint">${done ? 'The season is over.' : `Next: round ${state.round + 1} of ${state.rounds.length} — ${esc(nameOf(state.rounds[state.round]))} (${state.roundFormat === 'weekend' ? 'full weekend' : 'race'}${state.pursuit ? ', pursuit' : ''})`}. Points 25-18-15-12-10-8-6-4-2-1, plus 1 for the fastest lap.</p>
       ${championshipTableHtml(state)}
       <div class="modal-actions">
         ${!done && canRun ? '<button class="btn primary" data-champ="start">Start next round</button>' : ''}
@@ -356,7 +358,13 @@ export function showChampionship(
         <option value="weekend">Practice → qualifying → race</option>
       </select>
     </label>
-    <p class="hint">Pick the circuits, raced in this order. The race length and AI field from the menu apply to every round. Robots and humans score the same F1 points.</p>
+    <label class="setting-row"><span>Race type</span>
+      <select id="champ-pursuit">
+        <option value="">Normal races (mode from the menu)</option>
+        <option value="pursuit">Pursuit races</option>
+      </select>
+    </label>
+    <p class="hint">Pick the circuits, raced in this order. The race length and AI field from the menu apply to every round. Robots and humans score the same F1 points. Pursuit races only score in a championship set to pursuit.</p>
     <div class="champ-grid">${options}</div>
     <div class="modal-actions"><button class="btn primary" data-champ="create" ${canRun ? '' : 'disabled'}>Start the season</button></div>`);
   modal.querySelectorAll<HTMLButtonElement>('[data-modal]').forEach((b) => { b.onclick = () => api.close(); });
@@ -367,6 +375,7 @@ export function showChampionship(
       name: (modal.querySelector('#champ-name') as HTMLInputElement).value.trim() || 'Championship',
       rounds,
       format: (modal.querySelector('#champ-format') as HTMLSelectElement).value,
+      pursuit: (modal.querySelector('#champ-pursuit') as HTMLSelectElement).value === 'pursuit',
     });
   };
 }
@@ -492,6 +501,8 @@ export interface PlayerHudData {
   inPit: boolean;
   /** Joker race: the joker still owed ('todo') or served; null otherwise. */
   joker?: 'todo' | 'done' | null;
+  /** Pursuit race: target, chaser and elimination; null otherwise. */
+  pursuit?: PursuitHudData | null;
   cameraLabel: string;
 }
 
@@ -518,12 +529,21 @@ export class PlayerTwoHud {
     const status = d.deslotted ? 'DESLOTTED'
       : d.joker === 'todo' && d.pitRequest && !d.inPit ? '1 PIT TO GO — CALLED IN'
         : d.pitRequest ? 'BOX THIS LAP' : d.inPit ? 'BOX LANE'
-          : !d.joker && (fuel < 22 || tyres < 35) ? 'BOX, BOX!' : '';
+          : !d.joker && !d.pursuit && (fuel < 22 || tyres < 35) ? 'BOX, BOX!' : '';
+    const p = d.pursuit;
+    const lapText = p ? `Lap ${Math.min(Math.max(1, p.lap), p.lapLimit)}/${p.lapLimit}` : `Lap ${d.lap}/${d.totalLaps || '—'}`;
     this.el.innerHTML = `
       <div class="p2-name">P2 · ${esc(d.name)} <span class="hint">${esc(d.cameraLabel)} (V)</span></div>
       <div class="p2-speed">${Math.round(d.speed * 3.6)}<small> km/h</small></div>
-      <div class="p2-row">P${d.position}/${d.carCount} · Lap ${d.lap}/${d.totalLaps || '—'} · Best ${formatTime(d.bestLap)}</div>
-      ${d.joker
+      <div class="p2-row">P${d.position}/${d.carCount} · ${lapText} · Best ${formatTime(d.bestLap)}</div>
+      ${p
+        ? p.out
+          ? `<div class="p2-row"><span class="out-tag">OUT</span> ${p.out.by ? `caught by ${esc(p.out.by)}` : 'retired'}</div>`
+          : p.winner
+            ? `<div class="p2-row"><b style="color:var(--green)">${p.winner.you ? 'You win the pursuit!' : `${esc(p.winner.name)} wins`}</b></div>`
+            : `${p.target ? `<div class="p2-row">Chasing ${esc(p.target.name)} <b style="color:var(--green)">${pursuitGapText(p.target.gap, p.target.time)}</b></div>` : ''}
+               ${p.chaser ? `<div class="p2-row">Chased by ${esc(p.chaser.name)} <b style="color:var(--amber)">${pursuitGapText(p.chaser.gap, p.chaser.time)}</b></div>` : ''}`
+        : d.joker
         ? `<div class="p2-row">Joker lap <b style="color:${d.joker === 'done' ? 'var(--green)' : 'var(--amber)'}">${d.joker === 'done' ? 'PIT DONE' : '1 PIT TO GO'}</b></div>`
         : `<div class="p2-row">Fuel <b style="color:${color(fuel, 45, 22)}">${fuel}%</b> · Tyres <b style="color:${color(tyres, 65, 35)}">${tyres}%</b></div>`}
       ${status ? `<div class="p2-status">${status}</div>` : ''}`;

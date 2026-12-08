@@ -304,6 +304,59 @@ export interface CarState {
   boostLeft?: number;
   drsArmed?: boolean;
   push?: 'boost' | 'drs';
+  /** Pursuit race: who this car chases and who chases it, and the live gap
+   * (host-side, refreshed every frame; see game/Pursuit.ts). */
+  pursuit?: CarPursuit;
+  pursuitGap?: PursuitGap;
+}
+
+/** Pursuit race: a car's place in the chase. Changes only on a catch, so it
+ * rides the snapshots as a slow field. */
+export interface CarPursuit {
+  /** Car being chased (-1 when this car is out or alone). */
+  target: number;
+  /** Car chasing this one (-1 when out or alone). */
+  chaser: number;
+  /** 1 for the first car caught, 2 for the next…; absent while running. */
+  out?: number;
+}
+
+/** Pursuit race: the live gap to the target (changes every frame). */
+export interface PursuitGap {
+  /** Metres to the target along the track. */
+  gap: number;
+  /** The same gap in seconds at this car's pace. */
+  time: number;
+  /** Ground gained on the target since a fair start, metres (penalties
+   * count against it). */
+  gained: number;
+}
+
+/** Pursuit race state, replicated in every snapshot's session (a slow
+ * field: it changes on a catch). Cars chase round the lap from equal gaps;
+ * a car caught by its chaser is out. */
+export interface PursuitState {
+  /** Car ids round the lap in start order: each chases the next (the last
+   * chases the first). */
+  order: number[];
+  /** Start slot (unwrapped arc length) per order index: evenly spaced,
+   * a slot on a hazard nudged by a few metres at most. */
+  start: number[];
+  /** Jump-start setback per order index, metres behind the slot. */
+  setback: number[];
+  /** Even start gap between neighbours: lap length / cars. */
+  spacing: number;
+  /** Laps (of the furthest car still running) after which the chase times
+   * out. */
+  lapLimit: number;
+  /** Race lap under way (1-based, the furthest car still running). */
+  lap: number;
+  /** Cars caught, in elimination order (`by` -1: retired, left the room). */
+  out: { id: number; by: number; lap: number; at: number }[];
+  /** Set once the chase is over. */
+  winner?: number;
+  /** The chase ran out of laps: the result is decided by ground gained. */
+  timeout?: boolean;
 }
 
 export interface CarVisual {
@@ -394,6 +447,10 @@ export interface CarVisual {
   /** Sector splits and their colours, timed on the host (see Sectors.ts).
    * Older hosts omit them. */
   sectors?: SectorTimes;
+  /** Pursuit race: the chase as this car sees it (slow) and its live gap to
+   * its target (fast). Older hosts omit them. */
+  pursuit?: CarPursuit;
+  pursuitGap?: PursuitGap;
 }
 
 export type SessionType = 'practice' | 'qualifying' | 'race';
@@ -426,16 +483,23 @@ export interface SessionState {
   boostBudget?: number;
   /** Fastest split of anyone per sector this session (0 = none yet). */
   bestSectors?: number[];
+  /** Pursuit race: the chase. Older hosts omit it. */
+  pursuit?: PursuitState;
+  /** Pursuit race: metres each car (per `pursuit.order` index) has covered
+   * since it was staged, so a migrating host carries the chase on. */
+  pursuitDist?: number[];
 }
 
-/** Race format: the classic fuel-and-tyres race, or a karting-style joker
+/** Race format: the classic fuel-and-tyres race, a karting-style joker
  * race where one pit stop is mandatory and unserved jokers are forced in
- * on the last chance before the flag. */
-export type RaceMode = 'classic' | 'joker';
+ * on the last chance before the flag, or a pursuit where cars start spread
+ * round the lap and a car caught by its chaser is out. */
+export type RaceMode = 'classic' | 'joker' | 'pursuit';
 
 export const RACE_MODE_OPTIONS: { id: RaceMode; label: string; hint: string }[] = [
   { id: 'classic', label: 'Classic', hint: 'Fuel burns and tyres wear: stop when you need to.' },
   { id: 'joker', label: 'Joker lap', hint: 'No fuel or tyre wear, but everyone has 1 pit to go: make one stop. Skip it and you are sent in on the last lap.' },
+  { id: 'pursuit', label: 'Pursuit', hint: 'Cars start spread evenly round the lap. Catch the car ahead (touch it in your lane or pass it in the other) and it is out; last car running wins. No fuel or tyre wear.' },
 ];
 
 /** Push-to-pass: a race option independent of the race mode. Boost gives
@@ -492,6 +556,20 @@ export interface ResultRow {
   topSpeed?: number;
   /** Times the car came off the slot. */
   deslots?: number;
+  /** Pursuit race: how this car's chase ended. */
+  pursuit?: {
+    /** Elimination number (1 = first caught); absent for cars still running at the end. */
+    out?: number;
+    /** Car that caught it, and its name. */
+    by?: number;
+    byName?: string;
+    /** Race lap it was caught on. */
+    lap?: number;
+    /** Ground gained on its target, metres (timeout ranking). */
+    gained?: number;
+    /** The chase timed out (survivors ranked by ground gained). */
+    timeout?: boolean;
+  };
 }
 
 export interface SafetyCarState {

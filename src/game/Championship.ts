@@ -32,13 +32,22 @@ export interface ChampionshipState {
   /** Index of the round being run next (rounds.length once finished). */
   round: number;
   drivers: ChampionshipDriver[];
+  /** Every round is a pursuit race, chosen when the season was created.
+   * Without it rounds never run as a pursuit, and a pursuit result that
+   * reaches the table anyway scores no points. */
+  pursuit?: boolean;
 }
 
 export const CHAMPIONSHIP_KEY = 'slotcar.championship';
 
-export function createChampionship(name: string, rounds: string[], roundFormat: RoundFormat = 'race'): ChampionshipState {
+export function createChampionship(
+  name: string, rounds: string[], roundFormat: RoundFormat = 'race', options: { pursuit?: boolean } = {},
+): ChampionshipState {
   if (!rounds.length) throw new Error('A championship needs at least one round');
-  return { format: 'slotcar-championship', version: 1, name, rounds: [...rounds], roundFormat, round: 0, drivers: [] };
+  return {
+    format: 'slotcar-championship', version: 1, name, rounds: [...rounds], roundFormat, round: 0, drivers: [],
+    ...(options.pursuit ? { pursuit: true } : {}),
+  };
 }
 
 export function driverKey(row: { name: string; carId: number }, robot: boolean, id?: string): string {
@@ -73,6 +82,9 @@ export function recordRound(
   if (isFinished(state)) return state;
   const next: ChampionshipState = JSON.parse(JSON.stringify(state));
   const roundIndex = next.round;
+  // A pursuit only scores in a championship that chose pursuit rounds: its
+  // classification (elimination order) is not comparable with a race.
+  const scores = state.pursuit === true || !results.some((r) => r.pursuit);
   // Fastest lap among the top ten *finishers*: a retirement's best lap is
   // not eligible for the bonus.
   let fastest: ResultRow | null = null;
@@ -102,7 +114,7 @@ export function recordRound(
     // Only classified finishers score. A retirement keeps its classification
     // position for history but takes no points, and cannot take the
     // fastest-lap bonus either.
-    if (!row.finished) continue;
+    if (!row.finished || !scores) continue;
     driver.points += POINTS[row.position - 1] ?? 0;
     if (fastest && fastest.carId === row.carId) driver.points += FASTEST_LAP_POINT;
     if (row.position === 1) driver.wins++;
@@ -144,6 +156,7 @@ export function sanitizeChampionship(raw: unknown): ChampionshipState | null {
     rounds: r.rounds,
     roundFormat: r.roundFormat === 'weekend' ? 'weekend' : 'race',
     round,
+    ...(r.pursuit === true ? { pursuit: true } : {}),
     drivers: drivers.map((d) => ({
       key: d.key,
       name: d.name,

@@ -18,6 +18,7 @@ import { bindCosmeticsPicker } from './CosmeticsPicker';
 import { mapLengthLabel, mapPreviewSvg } from './MapThumb';
 import { bindStatsTabs, resultTabs, statsTabsHtml } from './ResultsStats';
 import { BroadcastHud } from './BroadcastHud';
+import { PursuitHud, type PursuitHudData } from './PursuitHud';
 import { qrSvg } from './qr';
 import { LiftCoachPanel } from './LiftCoach';
 import { lapSectorsHtml, MedalBanner, medalCountHtml, sectorChipsHtml, thumbWithMedal } from './ProgressUi';
@@ -208,6 +209,8 @@ export interface HUDData {
   /** Joker-lap race: whether the local car still owes its stop ('todo') or
    * has served it ('done'); null in a classic race. */
   joker: 'todo' | 'done' | null;
+  /** Pursuit race: the chase as the local driver sees it (null otherwise). */
+  pursuit?: PursuitHudData | null;
   /** Which box line the car is on (1 or 2), 0 outside the box lane. */
   pitLine: number;
   /** In the box lane before the branch onto the second box line. */
@@ -244,6 +247,8 @@ export interface HUDData {
     bestLap: number; lastLap: number; prefix: string; ping?: number;
     /** Joker race only: the car has served its joker. */
     jokerDone?: boolean;
+    /** Pursuit only: the car has been caught. */
+    out?: boolean;
   }[];
   /** Time trial: lap time against the ghost (negative = ahead), and the
    * latest sector against the ghost's same sector. */
@@ -342,6 +347,8 @@ export class UI {
   readonly pitQteDials: PitQteDial[];
   /** Party mode's TV graphics on the host's big screen. */
   readonly broadcast: BroadcastHud;
+  /** Pursuit race: the chase readout in the race panel and its banner. */
+  readonly pursuitHud: PursuitHud;
   /** Party host: the broadcast graphics replace the driving HUD. */
   private broadcastMode = false;
   /** Push-to-pass meter and BOOST hold buttons. */
@@ -496,7 +503,7 @@ export class UI {
       </div>
       <div class="pit-alert jump-alert" id="hud-jump-alert" style="display:none" role="alert" aria-live="assertive">
         <span class="pit-alert-flag" aria-hidden="true">🚥</span>
-        <span class="pit-alert-text"><strong>JUMP START!</strong><span>You moved before lights out — you've been sent to the back of the grid. Hold on until the lights go out.</span></span>
+        <span class="pit-alert-text"><strong>JUMP START!</strong><span id="hud-jump-detail">You moved before lights out — you've been sent to the back of the grid. Hold on until the lights go out.</span></span>
       </div>
       <div class="speed-card">
         <div class="draft-badge" id="hud-draft"></div>
@@ -539,6 +546,8 @@ export class UI {
     this.push = new PushToPassHud(this.hud);
     this.coach = new LiftCoachPanel(this.hud);
     this.medalBanner = new MedalBanner(this.hud);
+    const racePanel = this.hud.querySelector<HTMLElement>('#hud-race-panel')!;
+    this.pursuitHud = new PursuitHud(racePanel, this.hud, racePanel.querySelector('.rp-times'));
     this.bindDriverControls();
     this.setupMobileMode();
     this.setupOrientation();
@@ -1240,6 +1249,8 @@ export class UI {
         ? 'On the grid — ready up for the race'
         : data.timeTrial
           ? 'Time trial — beat the ghost'
+        : data.session.type === 'race' && data.session.pursuit
+          ? `Pursuit · ${data.session.pursuit.order.length - data.session.pursuit.out.length}/${data.session.pursuit.order.length} running`
         : data.session.type === 'race' && data.totalLaps === 0
           ? `${lapBanner ? '' : `Lap ${Math.max(1, data.lap)} · `}${data.session.clock >= data.session.timeLimit ? 'last lap' : `${formatTime(Math.max(0, data.session.timeLimit - data.session.clock))} left`}`
         : data.session.type === 'race'
@@ -1360,8 +1371,12 @@ export class UI {
     // joker card — and a joker still owed when the host calls the car in
     // (its last chance before the flag) gets the big BOX alert.
     const joker = data.session.type === 'race' ? data.joker : null;
-    setStyle(fuelCard, 'display', joker ? 'none' : '');
-    setStyle(tyreCard, 'display', joker ? 'none' : '');
+    // A pursuit has no fuel or tyre wear either: its readout sits in the
+    // race panel instead.
+    const chase = data.session.type === 'race' && !!data.session.pursuit;
+    this.pursuitHud.update(data.pursuit ?? null);
+    setStyle(fuelCard, 'display', joker || chase ? 'none' : '');
+    setStyle(tyreCard, 'display', joker || chase ? 'none' : '');
     const jokerCard = $('hud-joker-card');
     setStyle(jokerCard, 'display', joker ? '' : 'none');
     const jokerCalled = joker === 'todo' && data.pitRequest && !data.inPit;
@@ -1394,6 +1409,11 @@ export class UI {
     const jumped = data.jumpStart
       && data.session.phase === 'countdown' && data.session.type === 'race';
     setStyle($('hud-jump-alert'), 'display', jumped ? '' : 'none');
+    if (jumped) {
+      setText(this.hudById('hud-jump-detail'), data.session.pursuit
+        ? 'You moved before lights out — your slot has been set back towards your chaser. Hold on until the lights go out.'
+        : "You moved before lights out — you've been sent to the back of the grid. Hold on until the lights go out.");
+    }
 
     const pit = $('hud-pit');
     setText(pit, data.pitTimer > 0
@@ -1474,10 +1494,11 @@ export class UI {
 
   private renderStandings(data: HUDData): void {
     const html = data.standings.map((s) => `
-      <div class="stand-row ${s.prefix === 'me' ? 'me' : ''}">
+      <div class="stand-row ${s.prefix === 'me' ? 'me' : ''} ${s.out ? 'out' : ''}">
         <span class="pos">${s.position}</span>
         <span class="dot" style="background:${hex(CAR_COLORS[s.colorIndex % CAR_COLORS.length])}"></span>
         <span class="nm">${esc(s.name)}${s.prefix === 'me' ? ' (you)' : ''}</span>
+        ${s.out ? '<span class="out-tag" title="Caught — out of the pursuit">OUT</span>' : ''}
         ${s.jokerDone !== undefined ? `<span class="jk ${s.jokerDone ? 'done' : ''}" title="${s.jokerDone ? 'Joker lap: pit done' : 'Joker lap: 1 pit to go'}">J</span>` : ''}
         <span class="lap">L${data.totalLaps > 0 ? Math.min(Math.max(1, s.lap), data.totalLaps) : Math.max(1, s.lap)}${data.totalLaps > 0 && data.session.type === 'race' ? `/${data.totalLaps}` : ''} · ${formatTime(s.bestLap)}${s.ping !== undefined ? ` · <span class="ping ${s.ping > 150 ? 'bad' : ''}">${Math.round(s.ping)}ms</span>` : ''}</span>
       </div>`).join('');
@@ -1555,6 +1576,18 @@ export class UI {
     setStyle(el, 'display', live ? '' : 'none');
     if (!live) return;
     const race = data.session.type === 'race';
+    const chase = race ? data.session.pursuit : undefined;
+    if (chase) {
+      // Pursuit: the race's own lap count up to the lap limit.
+      const lap = Math.min(chase.lapLimit, Math.max(1, chase.lap));
+      const over = chase.winner !== undefined;
+      const last = !over && chase.lap >= chase.lapLimit;
+      const text = over ? 'FINISHED' : last ? 'FINAL LAP' : `LAP <b>${lap}</b><span>/${chase.lapLimit}</span>`;
+      if (el.innerHTML !== text) el.innerHTML = text;
+      el.classList.toggle('final', last);
+      el.classList.toggle('finished', over);
+      return;
+    }
     const me = data.standings.find((s) => s.prefix === 'me');
     const finished = race && data.totalLaps > 0 && (me?.lap ?? 0) > data.totalLaps;
     const final = race && !finished && data.totalLaps > 0 && currentLap === data.totalLaps && data.lap >= 1;
@@ -1616,7 +1649,7 @@ export class UI {
     const now = performance.now();
     if (now - this.lastStack < 150) return;
     this.lastStack = now;
-    const ids = ['hud-start-lights', 'hud-reactions', 'hud-jump-alert', 'hud-ready', 'hud-safety-banner', 'hud-pit-alert'];
+    const ids = ['hud-start-lights', 'hud-reactions', 'hud-jump-alert', 'hud-ready', 'hud-safety-banner', 'hud-pursuit-banner', 'hud-pit-alert'];
     if (document.documentElement.classList.contains('mobile-ui')) {
       this.stackCenterBannersUp(ids);
       return;

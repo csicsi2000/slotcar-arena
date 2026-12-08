@@ -96,7 +96,7 @@ export interface TimingRow {
 /** A broadcast moment, shown as a pop-up on the big screen. */
 export interface BroadcastMoment {
   id: number;
-  kind: 'overtake' | 'fastest' | 'deslot' | 'pit-in' | 'pit-out' | 'leader' | 'finish' | 'info';
+  kind: 'overtake' | 'fastest' | 'deslot' | 'pit-in' | 'pit-out' | 'leader' | 'finish' | 'info' | 'caught';
   title: string;
   text: string;
   /** Car the moment is about (the camera may cut to it). */
@@ -141,9 +141,12 @@ export class BroadcastFeed {
     const cars = snap.cars.filter((c) => !c.ghost);
     const add = (m: Omit<BroadcastMoment, 'id' | 'at'>) => out.push({ ...m, id: this.nextId++, at: clock });
 
+    // The last catch of a pursuit ends the race in the same tick: that
+    // snapshot is already 'finished' but still has the catch and the win.
+    const chaseOver = race && !!s.pursuit && s.phase === 'finished';
     for (const car of cars) {
       const before = this.prev.get(car.id);
-      if (!before || !running) {
+      if (!before || (!running && !chaseOver)) {
         // Laps set before we were watching still count as the time to beat.
         if (car.bestLap > 0 && (this.bestLap === 0 || car.bestLap < this.bestLap)) this.bestLap = car.bestLap;
         continue;
@@ -173,17 +176,26 @@ export class BroadcastFeed {
         const took = since !== undefined ? ` · ${(clock - since).toFixed(1)} s` : '';
         add({ kind: 'pit-out', title: 'Back out', text: `${car.name} leaves the box${took}`, carId: car.id, replay: false });
       }
+      // Pursuit: a car caught by its chaser (the moment is the chaser's).
+      if (race && s.pursuit && car.pursuit?.out && !before.pursuit?.out) {
+        const by = s.pursuit.out.find((o) => o.id === car.id)?.by ?? -1;
+        const chaser = cars.find((c) => c.id === by);
+        add(chaser
+          ? { kind: 'caught', title: 'Caught!', text: `${chaser.name} catches ${car.name}`, carId: chaser.id, otherId: car.id, replay: true }
+          : { kind: 'info', title: 'Out', text: `${car.name} retires`, carId: car.id, replay: false });
+      }
       if (race && car.finished && !this.finishSeen.has(car.id)) {
         this.finishSeen.add(car.id);
         if (car.position === 1) {
-          add({ kind: 'finish', title: 'Chequered flag', text: `${car.name} wins!`, carId: car.id, replay: false });
+          add({ kind: 'finish', title: s.pursuit ? 'Pursuit won' : 'Chequered flag', text: `${car.name} wins!`, carId: car.id, replay: false });
         }
       }
     }
 
     // Overtakes: a car gained a place on track from someone still racing.
-    // Places swapped in the pits or by a deslot are not overtakes.
-    if (running && race && clock > 3) {
+    // Places swapped in the pits or by a deslot are not overtakes. A pursuit
+    // ranks by ground gained, so its places are not overtakes either.
+    if (running && race && clock > 3 && !s.pursuit) {
       for (const car of cars) {
         const before = this.prev.get(car.id);
         if (!before || car.position >= before.position || car.finished || car.inPit) continue;
@@ -231,6 +243,8 @@ const MIN_HOLD = 6;
 const MAX_HOLD = 13;
 /** Battles closer than this (seconds) are worth showing. */
 const BATTLE_GAP = 0.9;
+/** Pursuit chases within this many seconds of the target are worth showing. */
+const CHASE_TIME = 2.5;
 
 interface Candidate {
   reason: 'battle' | 'incident' | 'pit' | 'leader' | 'last-lap' | 'overview' | 'pinned' | 'start' | 'finish';
@@ -272,6 +286,8 @@ export class BroadcastDirector {
       this.urgent = { reason: 'incident', carId: moment.carId, otherId: null, score: 100, caption: moment.text, urgent: true };
     } else if (moment.kind === 'leader') {
       this.urgent = { reason: 'battle', carId: moment.carId, otherId: moment.otherId ?? null, score: 90, caption: 'New leader', urgent: true };
+    } else if (moment.kind === 'caught') {
+      this.urgent = { reason: 'battle', carId: moment.carId, otherId: moment.otherId ?? null, score: 110, caption: moment.text, urgent: true };
     } else if (moment.kind === 'finish') {
       this.urgent = { reason: 'finish', carId: moment.carId, otherId: null, score: 120, caption: 'Chequered flag', urgent: true };
     }
@@ -286,6 +302,7 @@ export class BroadcastDirector {
       this.sessionKey = key;
       this.since = -Infinity;
       this.urgent = null;
+      this.chaseGaps.clear();
     }
     if (cars.length === 0) {
       return this.cutTo({ reason: 'overview', carId: null, otherId: null, score: 0, caption: '' }, 'overview');
@@ -341,7 +358,16 @@ export class BroadcastDirector {
     if (!race) {
       options[0] = { reason: 'leader', carId: leader.id, otherId: null, score: 30, caption: `On a lap · ${leader.name}` };
     }
-    for (let i = 1; i < order.length && race; i++) {
+    const pursuit = race ? snap.session.pursuit : undefined;
+    if (pursuit) {
+      options[0] = {
+        reason: pursuit.lap >= pursuit.lapLimit ? 'last-lap' : 'leader', carId: leader.id, otherId: null,
+        score: pursuit.lap >= pursuit.lapLimit ? 50 : 25,
+        caption: `${pursuit.lap >= pursuit.lapLimit ? 'Final lap · ' : ''}Most ground gained · ${leader.name}`,
+      };
+      options.push(...this.chaseStories(cars, snap.session.clock));
+    }
+    for (let i = 1; i < order.length && race && !pursuit; i++) {
       const car = order[i];
       const ahead = order[i - 1];
       if (car.inPit || ahead.inPit || car.deslotted || ahead.deslotted || car.finished) continue;
@@ -370,6 +396,43 @@ export class BroadcastDirector {
       if (o.reason === this.reason && o.carId === this.call.carId && this.time - this.since > MIN_HOLD) o.score -= 25;
     }
     return options.sort((a, b) => b.score - a.score)[0];
+  }
+
+  /** Per chaser: the last gap to its target, and how fast it is closing (m/s). */
+  private chaseGaps = new Map<number, { gap: number; clock: number; closing: number }>();
+
+  /**
+   * Pursuit stories: chasers close to their target, and above all those
+   * closing in on it. The closing rate is smoothed over the snapshots seen.
+   */
+  private chaseStories(cars: CarVisual[], clock: number): Candidate[] {
+    const byId = new Map(cars.map((c) => [c.id, c]));
+    const options: Candidate[] = [];
+    for (const car of cars) {
+      const target = car.pursuit && !car.pursuit.out ? byId.get(car.pursuit.target) : undefined;
+      const gap = car.pursuitGap;
+      if (!target || !gap || car.finished || target.finished) {
+        this.chaseGaps.delete(car.id);
+        continue;
+      }
+      const prev = this.chaseGaps.get(car.id);
+      let closing = prev?.closing ?? 0;
+      if (prev && clock > prev.clock) {
+        const rate = (prev.gap - gap.gap) / (clock - prev.clock);
+        // A new target (after a catch) jumps the gap: not a closing rate.
+        if (Math.abs(rate) < 40) closing += (rate - closing) * Math.min(1, (clock - prev.clock) * 1.5);
+      } else if (prev && clock < prev.clock) {
+        closing = 0;
+      }
+      this.chaseGaps.set(car.id, { gap: gap.gap, clock, closing });
+      if (car.deslotted || target.deslotted || car.inPit || target.inPit || gap.time > CHASE_TIME) continue;
+      options.push({
+        reason: 'battle', carId: car.id, otherId: target.id,
+        score: 50 + (CHASE_TIME - gap.time) * 12 + Math.max(-10, Math.min(25, closing * 6)),
+        caption: `${closing > 0.3 ? 'Closing in' : 'The chase'} · ${car.name} hunts ${target.name} · ${gap.time.toFixed(2)} s`,
+      });
+    }
+    return options;
   }
 
   /** Pick the angle: battles from the trackside, leaders from varied angles. */

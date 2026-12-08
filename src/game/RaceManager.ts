@@ -8,6 +8,10 @@ import { safetyTrain, trainLeader } from './SafetyTrain';
 import { boostBudget, DrsDetector } from './PushToPass';
 import { SectorTimer } from './Sectors';
 import { detectOvertakes, RaceEventLog, type PitGrade, type RaceEventBody } from './RaceEvents';
+import {
+  carPursuit, carPursuitGap, clonePursuit, createPursuit, pursuitLapLimit, pursuitRanking, PursuitDirector,
+  resultPursuit,
+} from './Pursuit';
 
 /** Safety-car pace while leading the field, and its faster run in/out.
  * Exported so the guest's own-car prediction steps with the same cap. */
@@ -213,6 +217,15 @@ export class RaceManager {
   private drs = new DrsDetector();
   /** Sector splits of every car this session (purple / green / yellow). */
   readonly sectors = new SectorTimer();
+  /** Pursuit race: every race session started from now on is a chase
+   * (takes precedence over the joker format). */
+  pursuitMode = false;
+  /** Pursuit hooks (host-authoritative): a chaser caught its target, and
+   * the chase was won. Clients can use PursuitWatcher on snapshots. */
+  onPursuitCaught: ((chaser: number, caught: number) => void) | null = null;
+  onPursuitWon: ((winner: number) => void) | null = null;
+  /** The running chase, while the session is a pursuit race. */
+  private pursuit: PursuitDirector | null = null;
 
   constructor(track: TrackModel) {
     this.track = track;
@@ -271,7 +284,10 @@ export class RaceManager {
       // first start-line crossing opens lap 1, like a grid start, so a late
       // joiner is simply classified laps behind.
       car.serviced = true;
-      if (this.session.type === 'race') this.emit(`${name} joins the race from the pit lane`, 'info');
+      // A pursuit has no slot left for a late joiner: they watch this
+      // chase from the pits and are in the next race.
+      if (this.session.pursuit && this.session.type === 'race') this.emit(`${name} joins — in the pits until the next race (the pursuit is under way)`, 'info');
+      else if (this.session.type === 'race') this.emit(`${name} joins the race from the pit lane`, 'info');
       else this.emit(`${name} joins the session from the pit lane`, 'info');
     }
     this.cars.push(car);
@@ -293,6 +309,16 @@ export class RaceManager {
       ...snap.session,
       results: snap.session.results.map((r) => ({ ...r, carId: mapId(r.carId) })),
     };
+    const chase = snap.session.pursuit ? clonePursuit(snap.session.pursuit) : null;
+    if (chase) {
+      chase.order = chase.order.map(mapId);
+      chase.out = chase.out.map((o) => ({ ...o, id: mapId(o.id), by: o.by >= 0 ? mapId(o.by) : -1 }));
+      if (chase.winner !== undefined) chase.winner = mapId(chase.winner);
+      this.session.pursuit = chase;
+    }
+    this.pursuit = chase ? new PursuitDirector(chase, snap.session.pursuitDist) : null;
+    if (this.pursuit) this.session.pursuitDist = this.pursuit.dist;
+    else delete this.session.pursuitDist;
     this.time = snap.t;
     for (const v of snap.cars) {
       if (v.ghost) continue;
@@ -330,6 +356,7 @@ export class RaceManager {
     this.weekendActive = snap.weekend.active;
     this.weekendStage = snap.weekend.stage;
     this.readyCarIds = snap.weekend.readyCarIds.map(mapId);
+    this.pursuit?.resume(this.cars);
     this.events = [];
     this.emit('The room changed hands — the race goes on', 'info');
   }
@@ -375,26 +402,30 @@ export class RaceManager {
     const trial = this.timeTrial && type === 'practice';
     const laps = type === 'race' ? (timed ? 0 : Math.max(1, Math.round(this.raceLength.laps))) : cfg.laps;
     const push = type === 'race' && !this.timeTrial && this.pushToPass !== 'off' ? this.pushToPass : null;
+    // A pursuit runs to its own lap limit (the chosen distance), with no
+    // fuel or tyre wear and no chequered flag of the usual kind.
+    const chase = type === 'race' && this.pursuitMode;
     this.session = {
       type,
       phase: 'countdown',
       countdown,
       clock: 0,
-      timeLimit: timed ? this.raceLength.minutes * 60 : trial ? 0 : cfg.timeLimit,
-      totalLaps: laps,
+      timeLimit: chase ? 0 : timed ? this.raceLength.minutes * 60 : trial ? 0 : cfg.timeLimit,
+      totalLaps: chase ? 0 : laps,
       results: [],
       startTime: 0,
       startLights: 0,
       consumption: trial ? 0 : type !== 'race' ? 1
-        : this.jokerMode ? 0
+        : this.jokerMode || chase ? 0
         : raceConsumption(timed ? expectedLaps(this.raceLength.minutes, this.track.length) : laps),
-      ...(type === 'race' && this.jokerMode ? { joker: true } : {}),
+      ...(type === 'race' && this.jokerMode && !chase ? { joker: true } : {}),
       ...(push ? {
         pushToPass: push,
         boostBudget: boostBudget(timed ? expectedLaps(this.raceLength.minutes, this.track.length) : laps),
       } : {}),
     };
     this.drs.reset();
+    this.pursuit = null;
     this.safety = this.parkedSafetyCar();
     this.recentDeslots = [];
     this.lastSafetyDeployAt = -Infinity;
@@ -424,8 +455,23 @@ export class RaceManager {
     this.resetCarsToGrid(order);
     for (const car of this.cars) this.armPushToPass(car);
 
+    if (chase) {
+      // The cars start spread evenly round the lap, in grid order.
+      const limit = pursuitLapLimit(
+        this.raceLength.minutes > 0 ? 0 : this.raceLength.laps,
+        expectedLaps(this.raceLength.minutes, this.track.length),
+      );
+      this.session.pursuit = createPursuit(this.track, order.filter((id) => this.getCar(id)), limit);
+      this.pursuit = new PursuitDirector(this.session.pursuit);
+      this.session.pursuitDist = this.pursuit.dist;
+      this.pursuit.stage(this.cars, this.track);
+      this.refreshPursuitViews();
+    }
+
     this.updatePositions();
-    this.emit(`${type.toUpperCase()} starting — grid set`, 'info');
+    this.emit(chase
+      ? `PURSUIT starting — ${this.cars.length} cars spread round the lap, ${this.session.pursuit!.lapLimit} laps to catch`
+      : `${type.toUpperCase()} starting — grid set`, 'info');
     this.pushEvent({
       type: 'sessionStart', session: type, circuit: this.track.map.id, totalLaps: laps,
       timed: this.session.timeLimit > 0 && laps === 0, weekend: this.weekendActive,
@@ -493,6 +539,8 @@ export class RaceManager {
       car.contactCooldown = 0;
       car.jumpStart = false;
       car.inPit = false;
+      delete car.pursuit;
+      delete car.pursuitGap;
     });
   }
 
@@ -526,6 +574,97 @@ export class RaceManager {
     for (const car of jumpers) {
       this.emit(`${car.name}: jump start — sent to the back of the grid`, 'penalty');
     }
+  }
+
+  /** Pursuit false start: restage the field in its slots with each
+   * offender set back towards its chaser — ground it has to make up on its
+   * target, and ground its chaser no longer has to. */
+  private setBackPursuit(jumpers: CarState[]): void {
+    const chase = this.pursuit!;
+    const flagged = this.cars.filter((c) => c.jumpStart).map((c) => c.id);
+    const metres = chase.setBack(jumpers.map((c) => c.id));
+    this.resetCarsToGrid(this.stagedOrder);
+    chase.stage(this.cars, this.track);
+    this.refreshPursuitViews();
+    for (const id of flagged) {
+      const car = this.getCar(id);
+      if (car) car.jumpStart = true;
+    }
+    for (const car of jumpers) {
+      this.emit(`${car.name}: jump start — set back ${Math.round(metres)} m towards the chaser`, 'penalty');
+    }
+  }
+
+  /** One frame of the chase: distances, catches and the live view of it
+   * on every car. */
+  private updatePursuit(running: boolean): void {
+    const chase = this.pursuit!;
+    if (running) {
+      const { catches } = chase.update(this.cars, this.track, this.time, this.session.clock);
+      for (const c of catches) {
+        const chaser = this.getCar(c.chaser);
+        const caught = this.getCar(c.caught);
+        const left = chase.state.order.length - chase.state.out.length;
+        this.emit(`CAUGHT! ${chaser?.name ?? 'A rival'} catches ${caught?.name ?? 'a rival'} — ${caught?.name ?? 'they'} ${left > 1 ? `is out, ${left} left` : 'is out'}`, 'warn');
+        this.onPursuitCaught?.(c.chaser, c.caught);
+        const count = chase.state.out.filter((o) => o.by === c.chaser).length;
+        this.pushEvent({ type: 'pursuitCatch', carId: c.chaser, caughtId: c.caught, count });
+      }
+      chase.pullOff(this.cars, this.track);
+    } else {
+      chase.bench(this.cars);
+      chase.measure(this.cars, this.track);
+    }
+    this.refreshPursuitViews();
+  }
+
+  /** Every car's role in the chase and its live gap, for its visual. */
+  private refreshPursuitViews(): void {
+    const chase = this.pursuit;
+    if (!chase) return;
+    for (const car of this.cars) {
+      if (!chase.state.order.includes(car.id)) {
+        delete car.pursuit;
+        delete car.pursuitGap;
+        continue;
+      }
+      car.pursuit = carPursuit(chase.state, car.id);
+      car.pursuitGap = carPursuitGap(chase.state, chase.dist, this.track.length, car.id, this.session.clock, penaltyTime(car));
+    }
+  }
+
+  /** Pursuit: the race is over once a winner is known — or, with only
+   * robots left on track, called on ground gained. */
+  private checkPursuitEnd(): void {
+    const chase = this.pursuit;
+    if (!chase) return;
+    const humansRacing = this.cars.some((c) => !c.robot && !c.finished);
+    const hasHumans = this.cars.some((c) => !c.robot);
+    if (hasHumans && !humansRacing && chase.state.winner === undefined) {
+      if (this.aiOnlySince < 0) this.aiOnlySince = this.time;
+      if (this.time - this.aiOnlySince > AI_ONLY_GRACE) {
+        this.emit('Only AI cars left in the chase — the race is called on ground gained', 'info');
+        chase.callIt(this.cars, this.track, this.time, this.session.clock);
+      }
+    } else {
+      this.aiOnlySince = -1;
+    }
+    const winner = chase.state.winner;
+    if (winner === undefined) return;
+    this.session.phase = 'finished';
+    this.updatePositions();
+    this.buildResults();
+    if (this.weekendActive) {
+      this.weekendStage = 'done';
+      this.weekendActive = false;
+    }
+    const name = this.getCar(winner)?.name ?? 'The last car';
+    this.emit(chase.state.timeout
+      ? `Lap limit — nobody caught. ${name} gained the most ground and wins the pursuit!`
+      : `${name} wins the pursuit — last car running!`, 'good');
+    this.emit('Race complete!', 'good');
+    this.onPursuitWon?.(winner);
+    this.pushEvent({ type: 'pursuitWin', carId: winner });
   }
 
   // ---------- Race weekend (practice → qualifying → race) ----------
@@ -645,6 +784,8 @@ export class RaceManager {
 
   triggerSafetyCar(reason = 'Incident on track'): void {
     if (!this.safetyCarEnabled) return;
+    // A safety-car train would bunch a pursuit up into one long catch.
+    if (this.session.pursuit && this.session.type === 'race') return;
     if (this.safety.active || this.session.phase !== 'running') return;
     // Remember the deployment time in simulation time. Scanning `events` for
     // the old deployment message cannot work: events are pruned quickly.
@@ -885,16 +1026,19 @@ export class RaceManager {
         this.recentDeslots.push(this.time);
         this.recentDeslots = this.recentDeslots.filter((t) => this.time - t < 6);
         const coolingDown = this.time - this.lastSafetyDeployAt < 24;
-        if (this.session.type === 'race' && this.safetyCarEnabled && !coolingDown && (this.recentDeslots.length >= 1)) {
+        // A pursuit has no safety car: the marshal's reslot costs the time.
+        if (this.session.type === 'race' && !this.session.pursuit && this.safetyCarEnabled && !coolingDown && (this.recentDeslots.length >= 1)) {
           this.triggerSafetyCar(this.recentDeslots.length >= 2 ? 'Multiple cars off track' : `${car.name} off track`);
         }
       }
     }
 
     // A false start costs grid position, not time: the field is restaged with
-    // the offenders moved behind everyone else.
+    // the offenders moved behind everyone else. In a pursuit there is no
+    // back of the grid: the offender's slot moves back towards its chaser.
     if (jumpers.length > 0) {
-      this.demoteToGridRear(jumpers);
+      if (this.pursuit) this.setBackPursuit(jumpers);
+      else this.demoteToGridRear(jumpers);
       for (const car of jumpers) this.pushEvent({ type: 'jumpStart', carId: car.id });
     }
 
@@ -908,6 +1052,7 @@ export class RaceManager {
     if (this.session.pushToPass === 'drs') {
       this.drs.update(this.cars, this.track, this.time, dt, running && !this.safety.active);
     }
+    if (this.pursuit) this.updatePursuit(running);
 
     if (running) {
       // Order on the road first, so a timed race's flag and its live
@@ -949,6 +1094,8 @@ export class RaceManager {
             this.emit('Session complete', 'good');
           }
         }
+      } else if (this.session.pursuit) {
+        this.checkPursuitEnd();
       } else if (this.session.totalLaps > 0 || this.session.timeLimit > 0) {
         if (this.session.totalLaps === 0 && this.session.clock >= this.session.timeLimit && !this.chequered) {
           this.chequered = true;
@@ -1019,7 +1166,9 @@ export class RaceManager {
       if (car.offCount > before) this.pushEvent({ type: 'deslot', carId: car.id, lap: car.lap });
       this.prevOffCount.set(car.id, car.offCount);
     }
-    if (running && this.session.type === 'race' && this.session.clock > 3) {
+    // In a pursuit the order round the lap is not a race order: catches are
+    // their own events, and position swaps are not overtakes.
+    if (running && this.session.type === 'race' && !this.pursuit && this.session.clock > 3) {
       for (const pass of detectOvertakes(this.prevPositions, this.cars, this.time, this.overtakeCooldown)) {
         const ls = this.laneSwitches.get(pass.carId);
         const atSwitch = !!ls && ls.seq > 0 && this.time - ls.at <= SWITCH_PASS_WINDOW;
@@ -1152,7 +1301,7 @@ export class RaceManager {
     const lapsDone = this.session.totalLaps > 0 && car.lap > this.session.totalLaps;
     const timeDone = this.session.totalLaps === 0 && this.chequered
       && (car.id === this.chequeredLeaderId || this.cars.some((c) => c.finished));
-    if (this.session.type === 'race' && (lapsDone || timeDone)) {
+    if (this.session.type === 'race' && !this.session.pursuit && (lapsDone || timeDone)) {
       if (this.session.joker && !car.jokerDone) this.addPenalty(car, JOKER_PENALTY, 'joker lap not served');
       car.finished = true;
       // Order same-frame finishes by the exact moment they crossed, using
@@ -1200,6 +1349,17 @@ export class RaceManager {
   }
 
   private updatePositions(): void {
+    if (this.session.pursuit) {
+      // Live pursuit standings: cars running by ground gained, then the
+      // caught cars (the last one caught highest), then anyone parked.
+      const ranking = pursuitRanking(
+        this.session.pursuit, this.pursuit?.dist ?? [], this.track.length, this.cars, this.session.clock,
+      );
+      const ranked = ranking.map((id) => this.getCar(id)).filter((c): c is CarState => !!c);
+      const rest = this.cars.filter((c) => !ranking.includes(c.id));
+      [...ranked, ...rest].forEach((c, i) => { c.position = i + 1; });
+      return;
+    }
     const order = [...this.cars].sort((a, b) => {
       if (a.finished && b.finished) return b.lap - a.lap || a.finishTime - b.finishTime;
       if (a.finished) return -1;
@@ -1230,6 +1390,28 @@ export class RaceManager {
       topSpeed: this.stats.get(c.id)?.topSpeed ?? 0,
       deslots: c.offCount,
     }));
+
+    const chase = session.pursuit;
+    if (chase && session.type === 'race') {
+      // Pursuit: the winner, then by ground gained (a timed-out chase), then
+      // the caught cars in reverse elimination order. Every car in the
+      // chase is classified; a late joiner who never started is not.
+      const dist = this.pursuit?.dist ?? [];
+      const ranking = pursuitRanking(chase, dist, this.track.length, this.cars, session.clock);
+      const names = new Map(this.cars.map((c) => [c.id, c.name]));
+      for (const row of rows) {
+        const inChase = chase.order.includes(row.carId);
+        row.finished = inChase && (row.finished || chase.winner !== undefined);
+        if (inChase) {
+          row.pursuit = resultPursuit(chase, dist, this.track.length, row.carId, names, this.getCar(row.carId), session.clock);
+        }
+      }
+      const rank = (id: number) => { const i = ranking.indexOf(id); return i < 0 ? Infinity : i; };
+      rows.sort((a, b) => rank(a.carId) - rank(b.carId) || a.position - b.position);
+      rows.forEach((r, i) => { r.position = i + 1; });
+      session.results = rows;
+      return;
+    }
 
     rows.sort((a, b) => {
       if (sortQualifying) {
@@ -1305,6 +1487,8 @@ export class RaceManager {
       ...(this.session.pushToPass === 'drs' ? { drsArmed: !!car.drsArmed } : {}),
       ...(car.push ? { push: car.push } : {}),
       ...(sectors ? { sectors } : {}),
+      ...(car.pursuit ? { pursuit: { ...car.pursuit } } : {}),
+      ...(car.pursuitGap ? { pursuitGap: { ...car.pursuitGap } } : {}),
     };
   }
 
@@ -1314,7 +1498,9 @@ export class RaceManager {
       cars: this.cars.map((c) => this.toVisual(c)),
       session: { ...this.session, results: this.session.results.map((r) => ({ ...r })),
         bestSectors: [...this.sectors.sessionBest],
-        ...(this.session.reactions ? { reactions: this.session.reactions.map((r) => ({ ...r })) } : {}) },
+        ...(this.session.reactions ? { reactions: this.session.reactions.map((r) => ({ ...r })) } : {}),
+        ...(this.session.pursuit ? { pursuit: clonePursuit(this.session.pursuit) } : {}),
+        ...(this.session.pursuitDist ? { pursuitDist: this.session.pursuitDist.map((d) => Math.round(d * 100) / 100) } : {}) },
       safety: { ...this.safety },
       events: this.events.map((e) => ({ ...e })),
       grid: [...this.grid],

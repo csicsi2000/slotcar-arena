@@ -59,6 +59,9 @@ export interface AISessionInfo {
   /** Push-to-pass race and the boost budget per car (seconds). */
   pushToPass?: 'boost' | 'drs';
   boostBudget?: number;
+  /** Pursuit race: chase the car ahead (car.pursuit names it), shake off
+   * the one behind; no fuel or tyre wear, so no stops. */
+  pursuit?: unknown;
 }
 
 /** Push-to-pass: attack a car this close ahead (m), defend from one this
@@ -202,9 +205,14 @@ export class AIDriver {
 
     // ---- Traffic: who is ahead in our lane, who attacks from behind ----
     const ahead = this.carAhead(car, track, cars);
+    // Pursuit: the car ahead is the one to catch — touching it in its lane
+    // is the catch, so there is no holding back from its bumper.
+    const chasing = !!session?.pursuit && session.type === 'race';
+    const prey = chasing && !!ahead && ahead.car.id === car.pursuit?.target;
     if (this.thinkTimer <= 0) {
       this.thinkTimer = 0.15;
-      this.decideLane(car, track, cars, ahead);
+      if (chasing) this.decidePursuitLane(car, track, cars);
+      else this.decideLane(car, track, cars, ahead);
     }
 
     // ---- Push-to-pass: whether this driver wants the boost / DRS here ----
@@ -217,7 +225,7 @@ export class AIDriver {
 
     // ---- Speed plan ----
     let target = this.plannedSpeed(car, track, pushScale);
-    if (ahead && ahead.gap < 14) {
+    if (ahead && ahead.gap < 14 && !prey) {
       // Stuck behind a slower car in the same lane: it cannot be passed
       // here, so close up and lean on its bumper gently — a ram above the
       // bash speed only costs both cars grip.
@@ -234,7 +242,7 @@ export class AIDriver {
     // a car that never moves would leave this one parked short of the marker
     // for good, so it pushes the wreck along instead.
     const stalled = (ahead?.car.idleFor ?? 0) > PHYSICS.stallTime && (ahead?.car.speed ?? 0) < 6;
-    if (this.laneIntent && ahead && !stalled && ahead.car.lane === car.lane && ahead.car.laneT <= 0) {
+    if (this.laneIntent && ahead && !stalled && !prey && ahead.car.lane === car.lane && ahead.car.laneT <= 0) {
       const zone = this.nextZone(car, track);
       const needGap = PHYSICS.carLength + 3;
       if (zone && zone.distance < car.speed * 1.4 + 12 && ahead.gap < needGap + 2) {
@@ -504,6 +512,65 @@ export class AIDriver {
     }
   }
 
+  /**
+   * Pursuit lane choice. Defend first: with the chaser closing in our lane
+   * (where touching us would be the catch), move to another lane so it has
+   * to drive all the way past. Otherwise chase: within striking distance,
+   * commit to the target's lane so closing up to its bumper is enough — or,
+   * already alongside and faster, stay out and drive past it.
+   */
+  private decidePursuitLane(car: CarState, track: TrackModel, cars: CarState[]): void {
+    if (this.laneIntent && this.clock > this.laneIntent.until) this.laneIntent = null;
+    if (car.inPit || car.laneT > 0 || track.isPitLane(car.lane)) { this.laneIntent = null; return; }
+    if (this.laneIntent && this.laneIntent.lane === car.lane) this.laneIntent = null;
+    const zone = this.nextZone(car, track);
+    if (!zone || zone.distance > 160) return;
+    const edge = track.roadEdgeLane;
+    const options: number[] = [];
+    if (zone.dir >= 0 && car.lane < edge) options.push(car.lane + 1);
+    if (zone.dir <= 0 && car.lane > 0) options.push(car.lane - 1);
+    if (!options.length) return;
+    const p = this.profile;
+    const find = (id: number | undefined) => (id === undefined || id < 0 ? undefined : cars.find((c) => c.id === id));
+    const laneOf = (c: CarState) => (c.laneT > 0 ? track.laneOffset(c.targetLane) : c.lateral);
+    const chaser = find(car.pursuit?.chaser);
+    const prey = find(car.pursuit?.target);
+
+    if (chaser && !chaser.deslotted && !chaser.inPit && !chaser.finished) {
+      const behind = track.forwardDistance(chaser.s, car.s);
+      const inOurLane = Math.abs(laneOf(chaser) - car.lateral) < PHYSICS.carWidth;
+      if (inOurLane && behind < 25 + p.aggression * 25 && chaser.speed > car.speed - 1) {
+        const lane = options.find((l) => this.laneClearAt(car, track, cars, l, zone.s));
+        if (lane !== undefined && Math.random() < 0.4 + p.aggression * 0.6) {
+          this.laneIntent = { lane, until: this.clock + 3 };
+          return;
+        }
+      }
+    }
+
+    if (prey && !prey.deslotted && !prey.inPit && !prey.finished) {
+      const gap = track.forwardDistance(car.s, prey.s);
+      if (gap < 40 + p.aggression * 50) {
+        const preyLat = laneOf(prey);
+        // Lined up behind it already: hold the lane and close up.
+        if (Math.abs(car.lateral - preyLat) < PHYSICS.carWidth) { this.laneIntent = null; return; }
+        // Alongside and quicker: driving past it is a catch too.
+        if (gap < 12 && car.speed > prey.speed + 0.5) return;
+        const lane = options.find((l) => Math.abs(track.laneOffset(l) - preyLat) < PHYSICS.carWidth);
+        if (lane !== undefined && this.laneClearAt(car, track, cars, lane, zone.s)) {
+          // Commit: keep the intent through the marker even if the prey
+          // twitches, rather than dithering between the lanes.
+          this.laneIntent = { lane, until: this.clock + 5 };
+          return;
+        }
+      }
+    }
+
+    if (this.laneIntent && !this.laneClearAt(car, track, cars, this.laneIntent.lane, zone.s)) {
+      this.laneIntent = null;
+    }
+  }
+
   /** Hold lane change only on the approach to the wanted marker, and only
    * when the corner there leaves grip for the sideways load. */
   private holdLaneChange(car: CarState, track: TrackModel): boolean {
@@ -548,6 +615,8 @@ export class AIDriver {
     session?: AISessionInfo,
   ): boolean {
     if (session?.joker && session.type === 'race') return this.wantsJoker(car, session);
+    // A pursuit has no fuel or tyre wear: a stop only hands the chaser ground.
+    if (session?.pursuit && session.type === 'race') return false;
     let needed = car.fuel < 0.3 || car.wear > 0.65;
     const timed = !!session && session.totalLaps === 0 && (session.timeLimit ?? 0) > 0;
     if (session && session.type === 'race' && (session.totalLaps > 0 || timed)) {
