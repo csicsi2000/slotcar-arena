@@ -33,6 +33,8 @@ export interface RemoteInputMessage {
   throttle: number;
   laneChangeHeld: boolean;
   horn?: boolean;
+  /** Push-to-pass held (the host decides whether it does anything). */
+  boost?: boolean;
   /** Legacy: a grade the guest judged itself. Never trusted any more. */
   qte?: [number, number];
   /** Pit-crew dial press: [sequence number, guest dial clock in ms]. */
@@ -277,6 +279,7 @@ export class Roster {
     input.throttle = Number.isFinite(throttle) ? clamp(throttle, 0, 1) : 0;
     input.laneChangeHeld = msg.laneChangeHeld === true;
     input.horn = !!msg.horn;
+    input.boost = msg.boost === true;
     this.lastInputAt.set(carId, now);
     const seq = Number(msg.seq);
     if (Number.isFinite(seq)) {
@@ -321,10 +324,11 @@ export class Roster {
     for (const [carId, input] of this.remoteInputs) {
       const last = this.lastInputAt.get(carId);
       if (last === undefined || now - last <= timeout) continue;
-      if (input.throttle !== 0 || input.laneChangeHeld || input.horn) {
+      if (input.throttle !== 0 || input.laneChangeHeld || input.horn || input.boost) {
         input.throttle = 0;
         input.laneChangeHeld = false;
         input.horn = false;
+        input.boost = false;
         released.push(carId);
       }
     }

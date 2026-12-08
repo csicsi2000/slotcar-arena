@@ -44,7 +44,7 @@ function disarmKeyHandler(): void {
 // ---------- Settings ----------
 
 const ACTION_NAMES: Record<KeyAction, string> = {
-  throttle: 'Throttle', lane: 'Lane change / box', horn: 'Horn',
+  throttle: 'Throttle', lane: 'Lane change / box', horn: 'Horn', boost: 'Push-to-pass (boost / DRS)',
 };
 
 /** Volumes, graphics quality and key bindings. Every change is emitted as
@@ -120,6 +120,8 @@ export function showSettings(api: ModalApi, current: GameSettings): void {
         <div class="settings-col">
           <h3>Keys</h3>
           ${keyRows(0)}
+          <h3>Player 2 keys <small>(split screen)</small></h3>
+          ${keyRows(1)}
           <p class="hint">Click a key, then press the new key (Esc cancels). C, V, R, Esc and +/− are reserved for the camera, READY, menu and zoom.</p>
           <div class="modal-actions"><button class="btn small" data-reset-keys>Reset keys</button></div>
         </div>

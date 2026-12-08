@@ -43,6 +43,9 @@ import {
 } from '../game/Broadcast';
 import { SocialController, type SocialEnv } from '../game/Social';
 import { SocialHud } from '../ui/SocialHud';
+import { drsZoneAt, PUSH, PushToPassTracker, type PushToPassHooks } from '../game/PushToPass';
+import { pushHudInfo } from '../ui/PushToPassHud';
+import { PUSH_TO_PASS_OPTIONS } from './types';
 
 /** Party mode: at most one highlight replay this often (session seconds). */
 const HIGHLIGHT_GAP = 25;
@@ -182,6 +185,18 @@ export class Game {
    * vote. `social.onDotdResult(listener)` hands out the vote's winner. */
   readonly social: SocialController;
 
+  /** Push-to-pass events (boost/DRS used, overtakes while pushing), read
+   * from the snapshots so they work on hosts, guests and party screens. */
+  private pushTracker = new PushToPassTracker();
+
+  /** Hooks for integrators (achievements): `onUse` fires when a car starts
+   * a boost or opens its DRS, `onOvertake` when it completes a pass while
+   * pushing. Compare `carId` with `localCarId` for the local driver. */
+  get pushToPassHooks(): PushToPassHooks { return this.pushTracker.hooks; }
+
+  /** The local driver's car id (0 for the host, assigned for a guest). */
+  get localCarId(): number { return this.localId; }
+
   /** Solo, hosting or a guest: the network session decides. */
   private get role(): NetRole { return this.net.role; }
   /** The room's peers, cars, READY state and inputs. */
@@ -195,7 +210,9 @@ export class Game {
     socialHud.onAction = (action) => this.social.handleAction(action);
     this.input = new InputController({
       canvas,
-      screen: () => ({ throttle: this.ui.throttleValue, lane: this.ui.laneChangeHeld, horn: this.ui.hornHeld }),
+      screen: () => ({
+        throttle: this.ui.throttleValue, lane: this.ui.laneChangeHeld, horn: this.ui.hornHeld, boost: this.ui.boostHeld,
+      }),
       blocked: () => this.menuOpen || this.ui.hasOverlay || this.ui.editorOpen || !!this.replay,
       unlockAudio: () => this.sound.unlock(),
       zoomBy: (d) => this.renderer.camera.zoomBy(d),
@@ -307,6 +324,7 @@ export class Game {
     if (this.race) {
       this.race.raceLength = { ...length.length };
       this.race.jokerMode = this.settings.raceMode === 'joker';
+      this.race.pushToPass = this.settings.pushToPass;
     }
   }
 
@@ -397,6 +415,7 @@ export class Game {
       testingCustom: !!this.testMap,
       raceLength: this.settings.raceLength,
       raceMode: this.settings.raceMode,
+      pushToPass: this.settings.pushToPass,
       splitScreen: this.split,
       canInstall: canInstall(),
       updateReady: updateReady(),
@@ -576,8 +595,10 @@ export class Game {
       this.lastOverlayAt = now;
       this.updateNetOverlay();
     }
+    this.trackPushToPass();
     // A hidden tab only simulates; nothing on screen to draw.
     if (!draw) return;
+    this.renderer.setDrsMarkers(this.snapshot?.session.pushToPass === 'drs');
 
     if (this.replay) {
       this.renderReplay(dt);
@@ -626,6 +647,7 @@ export class Game {
       this.snapshot?.safety.active ?? false,
       driven.gripLoad,
     );
+    this.sound.push(active && driven ? driven.push ?? null : null);
     this.updateHorns(active, driven);
 
     if (this.snapshot) {
@@ -655,6 +677,13 @@ export class Game {
       this.updatePerfOverlay(now);
     }
     this.returnToMenuWhenIdle();
+  }
+
+  /** Feed the push-to-pass hooks from the newest snapshot. */
+  private trackPushToPass(): void {
+    const snap = this.snapshot;
+    if (!snap || !snap.session.pushToPass || snap.session.phase !== 'running') return;
+    this.pushTracker.update(snap.cars, snap.session.clock);
   }
 
   private updatePerfOverlay(now: number): void {
@@ -780,7 +809,7 @@ export class Game {
   /** Player 1's controls, also mirrored on the on-screen driver widgets. */
   private localInput(): CarInput {
     const input = this.input.input(0);
-    this.ui.setDriverFeedback(input.throttle, input.laneChangeHeld, input.horn);
+    this.ui.setDriverFeedback(input.throttle, input.laneChangeHeld, input.horn, !!input.boost);
     return input;
   }
 
@@ -1068,6 +1097,10 @@ export class Game {
       events: snap.events,
       standings,
       timeTrial,
+      push: pushHudInfo(snap.session, local, {
+        inZone: !!local && snap.session.pushToPass === 'drs' && !!drsZoneAt(this.track, local.s),
+        enabled: !!local && local.lap >= PUSH.drsFromLap && !snap.safety.active && snap.session.phase === 'running',
+      }),
       weekend: {
         active: wk.active,
         stage: wk.stage,
@@ -1171,6 +1204,7 @@ export class Game {
     } else {
       this.sound.update(0, 0, 0, false, 0);
     }
+    this.sound.push(hearing && focusCar ? focusCar.push ?? null : null);
     this.updateHorns(hearing, focusCar);
 
     const humans = new Set(snap.weekend.humanCarIds);
@@ -1933,7 +1967,7 @@ export class Game {
         const k = this.settings.keys;
         this.ui.showControls(
           this.input.anyGamepad,
-          `throttle ${keysLabel(k.throttle)}, lane change ${keysLabel(k.lane)}, horn ${keysLabel(k.horn)}`,
+          `throttle ${keysLabel(k.throttle)}, lane change ${keysLabel(k.lane)}, horn ${keysLabel(k.horn)}, push-to-pass ${keysLabel(k.boost)}`,
         );
         return;
       }
@@ -1952,6 +1986,13 @@ export class Game {
         return;
       case 'set-race-mode':
         this.updateSettings({ ...this.settings, raceMode: payload === 'joker' ? 'joker' : 'classic' });
+        return;
+      case 'set-push-to-pass':
+        if (this.role === 'guest') { this.ui.toast('The host decides on push-to-pass', 'warn'); return; }
+        this.updateSettings({
+          ...this.settings,
+          pushToPass: PUSH_TO_PASS_OPTIONS.find((o) => o.id === payload)?.id ?? 'off',
+        });
         return;
       case 'toggle-shared-setup':
         if (this.role === 'guest') return;

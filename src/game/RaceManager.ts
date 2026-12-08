@@ -1,9 +1,10 @@
 import type {
-  CarInput, CarSetup, CarState, CarVisual, GameEvent, RaceLength, RaceSnapshot, ResultRow,
+  CarInput, CarSetup, CarState, CarVisual, GameEvent, PushToPass, RaceLength, RaceSnapshot, ResultRow,
   SessionState, SessionType, SafetyCarState, WeekendStage,
 } from '../core/types';
 import { clamp, emptyInput, formatTime, wrapAngle } from '../core/types';
 import { safetyTrain, trainLeader } from './SafetyTrain';
+import { boostBudget, DrsDetector } from './PushToPass';
 
 /** Safety-car pace while leading the field, and its faster run in/out.
  * Exported so the guest's own-car prediction steps with the same cap. */
@@ -185,6 +186,11 @@ export class RaceManager {
   timeTrial = false;
   /** Race format of every race session started from now on. */
   jokerMode = false;
+  /** Push-to-pass option of every race session started from now on (never
+   * in a time trial). */
+  pushToPass: PushToPass = 'off';
+  /** DRS detection lines: who crossed them when (DRS races). */
+  private drs = new DrsDetector();
 
   constructor(track: TrackModel) {
     this.track = track;
@@ -235,6 +241,7 @@ export class RaceManager {
       : this.track.wrapS(this.track.length - 7 - slot * 7.5);
     const lane = live ? this.track.pitLane : slot % this.track.map.laneCount;
     const car = createCar(id, name, colorIndex, this.track, s, lane, robot, design, setup);
+    this.armPushToPass(car);
     if (live) {
       // Fresh car, nothing to service: it rolls straight out of the box. Its
       // first start-line crossing opens lap 1, like a grid start, so a late
@@ -284,6 +291,8 @@ export class RaceManager {
       car.pitTimer = v.pitTimer;
       car.jokerDone = !!v.jokerDone;
       if (v.tyreTemp !== undefined) car.tyreTemp = v.tyreTemp;
+      if (v.boostLeft !== undefined) car.boostLeft = v.boostLeft;
+      if (v.drsArmed) car.drsArmed = true;
       car.lapStartTime = this.time;
       if (v.penalties > 0) car.penalties = [{ seconds: v.penalties, reason: 'carried over', lap: v.lap }];
       this.cars.push(car);
@@ -338,6 +347,7 @@ export class RaceManager {
     const timed = type === 'race' && this.raceLength.minutes > 0;
     const trial = this.timeTrial && type === 'practice';
     const laps = type === 'race' ? (timed ? 0 : Math.max(1, Math.round(this.raceLength.laps))) : cfg.laps;
+    const push = type === 'race' && !this.timeTrial && this.pushToPass !== 'off' ? this.pushToPass : null;
     this.session = {
       type,
       phase: 'countdown',
@@ -352,7 +362,12 @@ export class RaceManager {
         : this.jokerMode ? 0
         : raceConsumption(timed ? expectedLaps(this.raceLength.minutes, this.track.length) : laps),
       ...(type === 'race' && this.jokerMode ? { joker: true } : {}),
+      ...(push ? {
+        pushToPass: push,
+        boostBudget: boostBudget(timed ? expectedLaps(this.raceLength.minutes, this.track.length) : laps),
+      } : {}),
     };
+    this.drs.reset();
     this.safety = this.parkedSafetyCar();
     this.recentDeslots = [];
     this.lastSafetyDeployAt = -Infinity;
@@ -373,6 +388,7 @@ export class RaceManager {
       ]
       : this.cars.map((c) => c.id);
     this.resetCarsToGrid(order);
+    for (const car of this.cars) this.armPushToPass(car);
 
     this.updatePositions();
     this.emit(`${type.toUpperCase()} starting — grid set`, 'info');
@@ -434,6 +450,15 @@ export class RaceManager {
       car.jumpStart = false;
       car.inPit = false;
     });
+  }
+
+  /** Give a car its push-to-pass state for the session: a full boost
+   * budget in a boost race, no DRS eligibility, nothing active. */
+  private armPushToPass(car: CarState): void {
+    delete car.push;
+    car.drsArmed = false;
+    if (this.session.pushToPass === 'boost') car.boostLeft = this.session.boostBudget ?? 0;
+    else delete car.boostLeft;
   }
 
   /** Punish a false start: restage the whole field on its boxes with the
@@ -767,6 +792,7 @@ export class RaceManager {
       safetySpeed: SAFETY_PACE,
       consumption: this.session.consumption ?? 1,
       ...(this.session.joker ? { pitStopTime: JOKER_STOP_TIME } : {}),
+      ...(running && this.session.pushToPass ? { pushToPass: this.session.pushToPass } : {}),
       addPenalty: (car, seconds, reason) => this.addPenalty(car, seconds, reason),
       emit: (text, kind) => this.emit(text, kind),
       random: Math.random,
@@ -821,6 +847,11 @@ export class RaceManager {
     // the same lane, lets it shove the slower car along instead, and applies
     // unsafe lane-change penalties.
     resolveCarContacts(this.cars, ctx);
+
+    // DRS detection lines, timed from where the cars actually travelled.
+    if (this.session.pushToPass === 'drs') {
+      this.drs.update(this.cars, this.track, this.time, dt, running && !this.safety.active);
+    }
 
     if (running) {
       // Order on the road first, so a timed race's flag and its live
@@ -1128,6 +1159,9 @@ export class RaceManager {
       tandem: car.tandem ?? 0,
       ...(car.scLimit !== undefined ? { scLimit: car.scLimit, scRole: car.scRole, scPlace: car.scPlace } : {}),
       ...(car.tyreTemp !== undefined && car.tyreTemp < 1 ? { tyreTemp: car.tyreTemp } : {}),
+      ...(this.session.pushToPass === 'boost' ? { boostLeft: Math.round((car.boostLeft ?? 0) * 100) / 100 } : {}),
+      ...(this.session.pushToPass === 'drs' ? { drsArmed: !!car.drsArmed } : {}),
+      ...(car.push ? { push: car.push } : {}),
     };
   }
 

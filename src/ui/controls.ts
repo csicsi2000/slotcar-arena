@@ -15,6 +15,7 @@ export const CONTROLS: ControlBinding[] = [
   { action: 'Throttle (analog)', keyboard: 'Throttle lever, hold left mouse, W / ↑', controller: 'Right trigger (RT / R2)', card: 'Lever / W / RT' },
   { action: 'Lane change / enter box (hold)', keyboard: 'Space, F, right mouse or the LANE CHANGE button — at the pit-entry line it takes you into the box', controller: 'A / Cross or RB / R1', card: 'Space / F / RMB / A' },
   { action: 'Horn (hold)', keyboard: 'E or the HORN button', controller: 'X / Square', card: 'E / X' },
+  { action: 'Push-to-pass: boost / DRS (hold)', keyboard: 'Shift or the BOOST button — only in races with push-to-pass on', controller: 'LT / L2 or B / Circle', card: 'Shift / LT' },
   { action: 'Ready up (race weekend)', keyboard: 'R or the READY button', controller: '—' },
   { action: 'Camera view (cycle)', keyboard: 'C or the VIEW button — Follow → Cockpit → Overview', controller: 'Y / Triangle', card: 'C / Y' },
   { action: 'Zoom / pan camera', keyboard: 'Mouse wheel, + / −, pinch or ZOOM buttons; middle-mouse drag pans', controller: '—' },
@@ -24,6 +25,7 @@ export const CONTROLS: ControlBinding[] = [
 /** Standard-gamepad button indices used by the game. */
 export const PAD = {
   A: 0,
+  B: 1,
   X: 2,
   Y: 3,
   RB: 5,

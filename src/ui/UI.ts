@@ -6,8 +6,10 @@ import {
 import { MapEditor } from './MapEditor';
 import { CONTROLS } from './controls';
 import {
-  DEFAULT_SETUP, RACE_LENGTH_OPTIONS, RACE_MODE_OPTIONS, setupFactors, type CarSetup, type RaceMode,
+  DEFAULT_SETUP, PUSH_TO_PASS_OPTIONS, RACE_LENGTH_OPTIONS, RACE_MODE_OPTIONS, setupFactors,
+  type CarSetup, type PushToPass, type RaceMode,
 } from '../core/types';
+import { PushToPassHud, type PushHudInfo } from './PushToPassHud';
 import { PlayerTwoHud, ReplayBar, type ModalApi } from './Panels';
 import { PitQteDial } from './PitQteDial';
 import { CarPreview } from '../render/CarPreview';
@@ -134,6 +136,8 @@ export interface MenuData {
   raceLength: string;
   /** Race format (RACE_MODE_OPTIONS). */
   raceMode: RaceMode;
+  /** Push-to-pass race option (PUSH_TO_PASS_OPTIONS). Older callers omit it. */
+  pushToPass?: PushToPass;
   splitScreen: boolean;
   /** The browser offers to install the game as an app. */
   canInstall: boolean;
@@ -234,6 +238,8 @@ export interface HUDData {
   }[];
   /** Time trial: lap time against the ghost (negative = ahead). */
   timeTrial: { delta: number | null; vs: string } | null;
+  /** Push-to-pass race: the boost meter or DRS state (null/absent otherwise). */
+  push?: PushHudInfo | null;
 }
 
 /** Extra content for the results modal. */
@@ -326,6 +332,8 @@ export class UI {
   readonly broadcast: BroadcastHud;
   /** Party host: the broadcast graphics replace the driving HUD. */
   private broadcastMode = false;
+  /** Push-to-pass meter and BOOST hold buttons. */
+  readonly push: PushToPassHud;
 
   constructor(root: HTMLElement, emit: (action: string, payload?: any) => any) {
     this.root = root;
@@ -510,6 +518,7 @@ export class UI {
     this.p2Hud = new PlayerTwoHud(root);
     this.pitQteDials = [new PitQteDial(this.hud), new PitQteDial(root, 'p2')];
     this.broadcast = new BroadcastHud(root, emit);
+    this.push = new PushToPassHud(this.hud);
     this.bindDriverControls();
     this.setupMobileMode();
     this.setupOrientation();
@@ -682,6 +691,7 @@ export class UI {
     this.throttleValue = 0;
     this.laneChangeHeld = false;
     this.hornHeld = false;
+    this.push?.reset();
     this.hud.querySelectorAll<HTMLElement>('.lane-hold, .horn-hold').forEach((btn) => btn.classList.remove('active'));
     this.paintThrottle();
   }
@@ -696,8 +706,14 @@ export class UI {
   }
 
   /** Reflect keyboard/gamepad input on the on-screen controls. */
-  setDriverFeedback(throttle: number, laneHeld: boolean, horn = false): void {
+  /** True while an on-screen BOOST button is held. */
+  get boostHeld(): boolean {
+    return this.push.held;
+  }
+
+  setDriverFeedback(throttle: number, laneHeld: boolean, horn = false, boost = false): void {
     this.hud.querySelectorAll<HTMLElement>('.horn-hold').forEach((btn) => btn.classList.toggle('active', horn));
+    this.push.setFeedback(boost);
     const next = Math.max(0, Math.min(1, throttle));
     if (Math.abs(next - this.appliedThrottle) > 0.005) {
       this.appliedThrottle = next;
@@ -901,6 +917,10 @@ export class UI {
                 <span class="option-label">Race length</span>
                 <select id="menu-race-length">${RACE_LENGTH_OPTIONS.map((o) => `<option value="${o.id}" ${o.id === data.raceLength ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
               </label>
+              <label class="option" title="${esc(PUSH_TO_PASS_OPTIONS.find((o) => o.id === (data.pushToPass ?? 'off'))?.hint ?? '')}">
+                <span class="option-label">Push-to-pass</span>
+                <select id="menu-push">${PUSH_TO_PASS_OPTIONS.map((o) => `<option value="${o.id}" ${o.id === (data.pushToPass ?? 'off') ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
+              </label>
               <div class="option">
                 <span class="option-label">Safety car</span>
                 <button class="btn small toggle ${data.safetyCarEnabled ? 'on' : ''}" data-menu="toggle-safety">${data.safetyCarEnabled ? 'On' : 'Off'}</button>
@@ -1027,6 +1047,10 @@ export class UI {
             <span class="option-label">Race length</span>
             <select id="menu-race-length">${RACE_LENGTH_OPTIONS.map((o) => `<option value="${o.id}" ${o.id === data.raceLength ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
           </label>
+          <label class="option" title="${esc(PUSH_TO_PASS_OPTIONS.find((o) => o.id === (data.pushToPass ?? 'off'))?.hint ?? '')}">
+            <span class="option-label">Push-to-pass</span>
+            <select id="menu-push">${PUSH_TO_PASS_OPTIONS.map((o) => `<option value="${o.id}" ${o.id === (data.pushToPass ?? 'off') ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
+          </label>
           <div class="option">
             <span class="option-label">Safety car</span>
             <button class="btn small toggle ${data.safetyCarEnabled ? 'on' : ''}" data-menu="toggle-safety" title="With the safety car off, a deslotted car is simply reslotted by the marshal">${data.safetyCarEnabled ? 'On' : 'Off'}</button>
@@ -1132,6 +1156,8 @@ export class UI {
     if (raceLength) raceLength.onchange = () => this.emit('set-race-length', raceLength.value);
     const raceMode = menu.querySelector<HTMLSelectElement>('#menu-race-mode');
     if (raceMode) raceMode.onchange = () => this.emit('set-race-mode', raceMode.value);
+    const push = menu.querySelector<HTMLSelectElement>('#menu-push');
+    if (push) push.onchange = () => this.emit('set-push-to-pass', push.value);
     const magnet = menu.querySelector<HTMLInputElement>('#menu-magnet');
     if (magnet) magnet.onchange = () => this.emit('set-setup', { magnet: Number(magnet.value) / 100 });
     const gear = menu.querySelector<HTMLInputElement>('#menu-gear');
@@ -1162,6 +1188,7 @@ export class UI {
 
   updateHUD(data: HUDData): void {
     if (this.hud.style.display === 'none') return;
+    this.push.update(data.push ?? null);
     const $ = this.hudById;
     const gridStage = data.weekend.active && data.weekend.stage === 'grid';
     setText($('hud-session'), gridStage ? 'GRID' : data.session.type.toUpperCase());

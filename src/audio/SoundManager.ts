@@ -46,6 +46,16 @@ export class SoundManager {
   private sirenOsc?: OscillatorNode;
   private noiseBuffer?: AudioBuffer;
   private hornGain?: GainNode;
+  /** Push-to-pass layer: a bright motor overtone while boosting and an air
+   * rush while the DRS flap is open. */
+  private boostOsc?: OscillatorNode;
+  private boostGain?: GainNode;
+  private airGain?: GainNode;
+  /** What is pushing the heard car, and when that was last reported. */
+  private pushKind: 'boost' | 'drs' | null = null;
+  private pushAt = -Infinity;
+  /** Smoothed 0..1 boost level, which bends the motor pitch up. */
+  private boostLevel = 0;
 
   /** Must be called from a user gesture. Safe to call repeatedly. */
   unlock(): void {
@@ -160,6 +170,34 @@ export class SoundManager {
         osc.start();
       }
       this.hornGain = hornGain;
+
+      // Push-to-pass: boost is an extra, higher motor overtone through a
+      // resonant band-pass (the motor straining on the extra voltage); DRS
+      // is a soft rush of air through a high-pass, the flap opening.
+      const boostFilter = ctx.createBiquadFilter();
+      boostFilter.type = 'bandpass';
+      boostFilter.frequency.value = 1400;
+      boostFilter.Q.value = 2.5;
+      const boostOsc = ctx.createOscillator();
+      boostOsc.type = 'sawtooth';
+      boostOsc.frequency.value = 300;
+      const boostGain = ctx.createGain();
+      boostGain.gain.value = 0;
+      boostOsc.connect(boostFilter).connect(boostGain).connect(this.engineBus);
+      boostOsc.start();
+      this.boostOsc = boostOsc;
+      this.boostGain = boostGain;
+      const air = ctx.createBufferSource();
+      air.buffer = buffer;
+      air.loop = true;
+      const airFilter = ctx.createBiquadFilter();
+      airFilter.type = 'highpass';
+      airFilter.frequency.value = 2400;
+      const airGain = ctx.createGain();
+      airGain.gain.value = 0;
+      air.connect(airFilter).connect(airGain).connect(this.engineBus);
+      air.start();
+      this.airGain = airGain;
     } catch (err) {
       console.warn('Audio unavailable', err);
     }
@@ -195,7 +233,16 @@ export class SoundManager {
     if (!ctx || ctx.state !== 'running') return;
     const t = ctx.currentTime;
     const speedFrac = clamp(speed / PHYSICS.maxSpeed, 0, 1);
-    const revs = 52 + speed * 5.9 + throttle * 20;
+    // A push report goes stale unless it is renewed every frame.
+    const pushing = t - this.pushAt < 0.2 ? this.pushKind : null;
+    this.boostLevel += ((pushing === 'boost' ? 1 : 0) - this.boostLevel) * 0.25;
+    // Boost bends the motor note up, like a motor on extra voltage.
+    const revs = (52 + speed * 5.9 + throttle * 20) * (1 + 0.14 * this.boostLevel);
+    if (this.boostOsc && this.boostGain) {
+      this.boostOsc.frequency.setTargetAtTime(revs * 3.1, t, 0.05);
+      this.boostGain.gain.setTargetAtTime(pushing === 'boost' ? 0.035 + speedFrac * 0.02 : 0, t, 0.06);
+    }
+    this.airGain?.gain.setTargetAtTime(pushing === 'drs' ? 0.02 + speedFrac * 0.05 : 0, t, 0.12);
 
     if (this.engineOsc && this.engineGain && this.engineFilter) {
       this.engineOsc.frequency.setTargetAtTime(revs, t, 0.07);
@@ -221,6 +268,15 @@ export class SoundManager {
       this.sirenOsc.frequency.setTargetAtTime(safetyActive ? 700 + Math.sin(t * 9) * 230 : 700, t, 0.02);
       this.sirenGain.gain.setTargetAtTime(safetyActive ? 0.10 : 0, t, 0.1);
     }
+  }
+
+  /** Push-to-pass on the heard car this frame (call every frame; it goes
+   * quiet by itself when the calls stop). */
+  push(kind: 'boost' | 'drs' | null): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    this.pushKind = kind;
+    if (kind) this.pushAt = ctx.currentTime;
   }
 
   /** Horn loudness this frame, 0 (silent) … 1 (your own horn). */

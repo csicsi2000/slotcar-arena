@@ -1,9 +1,11 @@
-import { clamp, RACE_LENGTH_OPTIONS, RACE_MODE_OPTIONS, type RaceMode } from './types';
+import {
+  clamp, PUSH_TO_PASS_OPTIONS, RACE_LENGTH_OPTIONS, RACE_MODE_OPTIONS, type PushToPass, type RaceMode,
+} from './types';
 import type { SoundLevels } from '../audio/SoundManager';
 
 /** Things a driver does with a key. Player 2 has their own set for the
  * shared-keyboard split screen. */
-export type KeyAction = 'throttle' | 'lane' | 'horn';
+export type KeyAction = 'throttle' | 'lane' | 'horn' | 'boost';
 
 export type KeyBindings = Record<KeyAction, string[]>;
 
@@ -28,6 +30,8 @@ export interface GameSettings {
   raceLength: string;
   /** Race format: classic fuel-and-tyres or the joker-lap race. */
   raceMode: RaceMode;
+  /** Push-to-pass race option (boost or DRS), independent of the race mode. */
+  pushToPass: PushToPass;
   /** The first-launch tutorial has been seen (or skipped). */
   tutorialDone: boolean;
   /** Show the network-quality strip in multiplayer. */
@@ -51,6 +55,7 @@ export const DEFAULT_KEYS: KeyBindings = {
   throttle: ['w', 'arrowup'],
   lane: [' ', 'f'],
   horn: ['e'],
+  boost: ['shift'],
 };
 
 /** Shared keyboard: player 2 gets the arrows and the keys around them;
@@ -59,6 +64,7 @@ export const DEFAULT_KEYS_P2: KeyBindings = {
   throttle: ['arrowup'],
   lane: ['arrowleft', 'enter'],
   horn: ['arrowright'],
+  boost: ['arrowdown'],
 };
 
 /** Keys the game itself uses; a binding never steals them. */
@@ -73,6 +79,7 @@ export function defaultSettings(): GameSettings {
     throttleMode: 'press',
     raceLength: 'l8',
     raceMode: 'joker',
+    pushToPass: 'off',
     tutorialDone: false,
     reduceMotion: 'auto',
     uiScale: 1,
@@ -91,7 +98,7 @@ function defaultQuality(): GraphicsQuality {
 
 function cloneKeys(keys: KeyBindings): KeyBindings {
   return {
-    throttle: [...keys.throttle], lane: [...keys.lane], horn: [...keys.horn],
+    throttle: [...keys.throttle], lane: [...keys.lane], horn: [...keys.horn], boost: [...keys.boost],
   };
 }
 
@@ -99,6 +106,7 @@ function sanitizeKeys(raw: unknown, fallback: KeyBindings): KeyBindings {
   const out = cloneKeys(fallback);
   if (!raw || typeof raw !== 'object') return out;
   const r = raw as Record<string, unknown>;
+  const saved = new Set<KeyAction>();
   for (const action of Object.keys(out) as KeyAction[]) {
     const list = r[action];
     if (!Array.isArray(list)) continue;
@@ -107,7 +115,16 @@ function sanitizeKeys(raw: unknown, fallback: KeyBindings): KeyBindings {
       .map((k) => k.toLowerCase())
       .filter((k) => !RESERVED_KEYS.includes(k))
       .slice(0, 3);
-    if (keys.length) out[action] = keys;
+    if (keys.length) {
+      out[action] = keys;
+      saved.add(action);
+    }
+  }
+  // An action added after these keys were saved (push-to-pass) falls back
+  // to its default, minus any key the player already gave another action.
+  const taken = new Set([...saved].flatMap((a) => out[a]));
+  for (const action of Object.keys(out) as KeyAction[]) {
+    if (!saved.has(action)) out[action] = out[action].filter((k) => !taken.has(k));
   }
   return out;
 }
@@ -130,6 +147,7 @@ export function sanitizeSettings(raw: unknown): GameSettings {
     throttleMode: r.throttleMode === 'slide' ? 'slide' : 'press',
     raceLength: RACE_LENGTH_OPTIONS.some((o) => o.id === r.raceLength) ? r.raceLength : base.raceLength,
     raceMode: RACE_MODE_OPTIONS.some((o) => o.id === r.raceMode) ? r.raceMode : base.raceMode,
+    pushToPass: PUSH_TO_PASS_OPTIONS.some((o) => o.id === r.pushToPass) ? r.pushToPass : base.pushToPass,
     tutorialDone: r.tutorialDone === true,
     netOverlay: r.netOverlay !== false,
     reduceMotion: r.reduceMotion === 'on' || r.reduceMotion === 'off' ? r.reduceMotion : 'auto',
@@ -163,5 +181,5 @@ export function keyLabel(key: string): string {
 }
 
 export function keysLabel(keys: string[]): string {
-  return keys.map(keyLabel).join(' / ');
+  return keys.length ? keys.map(keyLabel).join(' / ') : '—';
 }

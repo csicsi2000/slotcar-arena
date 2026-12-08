@@ -18,7 +18,7 @@ import type { RaceSnapshot } from '../core/types';
 /** Per-car fields that rarely change. */
 const SLOW_CAR = [
   'name', 'colorIndex', 'design', 'setup', 'laps', 'bestLap', 'lastLap',
-  'penalties', 'jumpStart', 'jokerDone', 'parked',
+  'penalties', 'jumpStart', 'jokerDone', 'parked', 'boostLeft', 'drsArmed',
 ] as const;
 /** Top-level fields that rarely change. */
 const SLOW_TOP = ['events', 'grid', 'mapId', 'weekend'] as const;

@@ -57,6 +57,8 @@ export type NetMessage =
   | {
     type: 'input'; seq: number; throttle: number; laneChangeHeld: boolean;
     horn?: boolean;
+    /** Push-to-pass held. Only a wish: the host owns budget and DRS. */
+    boost?: boolean;
     /** Legacy self-graded pit-crew result; the host ignores it. */
     qte?: [number, number];
     /** Latest pit-crew dial press: [sequence number, dial clock in ms]. */

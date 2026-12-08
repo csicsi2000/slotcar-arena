@@ -119,6 +119,8 @@ function sanitizeSession(raw: unknown): SessionState | null {
     ...(Number.isFinite(Number(r.consumption)) ? { consumption: Math.max(0, num(r.consumption)) } : {}),
     ...(reactions ? { reactions } : {}),
     ...(r.joker === true ? { joker: true } : {}),
+    ...(r.pushToPass === 'boost' || r.pushToPass === 'drs' ? { pushToPass: r.pushToPass } : {}),
+    ...(Number.isFinite(Number(r.boostBudget)) ? { boostBudget: Math.max(0, Math.min(600, num(r.boostBudget))) } : {}),
   };
 }
 
@@ -182,6 +184,9 @@ function sanitizeCar(raw: unknown): CarVisual | null {
       scPlace: Math.max(0, int(r.scPlace)),
     } : {}),
     ...(Number.isFinite(Number(r.tyreTemp)) ? { tyreTemp: unit(r.tyreTemp, 1) } : {}),
+    ...(Number.isFinite(Number(r.boostLeft)) ? { boostLeft: Math.max(0, Math.min(600, num(r.boostLeft))) } : {}),
+    ...(typeof r.drsArmed === 'boolean' ? { drsArmed: r.drsArmed } : {}),
+    ...(r.push === 'boost' || r.push === 'drs' ? { push: r.push } : {}),
   };
 }
 
@@ -388,6 +393,7 @@ export function validateNetMessage(raw: unknown): NetMessage | null {
         throttle: unit(r.throttle, 0),
         laneChangeHeld: bool(r.laneChangeHeld),
         horn: bool(r.horn),
+        ...(r.boost === true ? { boost: true } : {}),
         ...(qte ? { qte } : {}),
         ...(press ? { press } : {}),
       };

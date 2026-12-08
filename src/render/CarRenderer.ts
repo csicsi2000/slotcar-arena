@@ -13,6 +13,9 @@ interface CarObject {
   /** The four wheels drawn as instances, one InstancedMesh per wheel part. */
   wheels: WheelSet;
   brakeGlows: THREE.Mesh[];
+  /** Push-to-pass: a rear glow, blue and flickering on boost, green with
+   * the DRS open. */
+  pushGlow: THREE.Sprite;
   sparks: THREE.Mesh[];
   /** Night headlights: two glowing bulbs, a road pool and a local-only spot. */
   headlights: THREE.Object3D;
@@ -839,6 +842,20 @@ export class CarRenderer {
     group.add(headlights);
     disposables.push(glowTex, glowMat, poolTex, poolGeo, poolMat);
 
+    // Push-to-pass glow out of the back of the car (its own material, so
+    // each car can tint it for boost or DRS).
+    const pushTex = headGlowTexture();
+    const pushMat = new THREE.SpriteMaterial({
+      map: pushTex, color: 0x5fb8ff, transparent: true, opacity: 0.95,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+    const pushGlow = new THREE.Sprite(pushMat);
+    pushGlow.position.set(-1.62, 0.4, 0);
+    pushGlow.scale.set(1.1, 0.7, 1);
+    pushGlow.visible = false;
+    group.add(pushGlow);
+    disposables.push(pushTex, pushMat);
+
     // Cornering / slot contact sparks under the car when sliding hard
     const sparkGeo = new THREE.SphereGeometry(0.11, 6, 6);
     const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffd24c });
@@ -885,10 +902,10 @@ export class CarRenderer {
     // separate parts otherwise, and with a full field the cars were most of
     // the frame's draw calls. Parts shown, hidden or moved at run time stay
     // separate.
-    for (const node of [ring, alert, label, headlights, ...sparks, ...brakeGlows, ...cockpitHide]) keepUnbatched(node);
+    for (const node of [ring, alert, label, headlights, pushGlow, ...sparks, ...brakeGlows, ...cockpitHide]) keepUnbatched(node);
     disposables.push(...batchStatic(group));
     return {
-      group, ring, alert, wheels, brakeGlows, sparks, headlights, spot, label, labelKey: '',
+      group, ring, alert, wheels, brakeGlows, pushGlow, sparks, headlights, spot, label, labelKey: '',
       buildKey: `${colorIndex}|${style}`, disposables, cockpitHide,
     };
   }
@@ -1066,6 +1083,17 @@ export class CarRenderer {
 
       const brakingOrSlowing = visual.slide > 0.15 || visual.inPit || visual.speed < 6;
       for (const glow of obj.brakeGlows) glow.visible = brakingOrSlowing;
+
+      const push = visual.deslotted ? undefined : visual.push;
+      obj.pushGlow.visible = !!push;
+      if (push) {
+        const mat = obj.pushGlow.material;
+        const color = push === 'boost' ? 0x5fb8ff : 0x4ee36a;
+        if (mat.color.getHex() !== color) mat.color.setHex(color);
+        // Boost flickers like an exhaust flame; the DRS glow is steady.
+        const flicker = push === 'boost' ? 0.8 + 0.2 * Math.sin(time * 47 + visual.id * 1.7) : 0.75;
+        obj.pushGlow.scale.set(1.1 * flicker + 0.3, 0.7 * flicker, 1);
+      }
 
       const showSparks = !visual.deslotted && visual.slide > 0.22 && visual.speed > 8;
       obj.sparks.forEach((sp, i) => {
