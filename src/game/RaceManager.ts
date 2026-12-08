@@ -1,11 +1,13 @@
 import type {
-  CarInput, CarSetup, CarState, CarVisual, GameEvent, PushToPass, RaceLength, RaceSnapshot, ResultRow,
+  CarInput, CarSetup, CarState, CarVisual, Difficulty, GameEvent, PushToPass, RaceLength, RaceSnapshot, ResultRow,
   SessionState, SessionType, SafetyCarState, WeekendStage,
 } from '../core/types';
 import { clamp, emptyInput, formatTime, wrapAngle } from '../core/types';
+import type { Cosmetics } from '../core/Cosmetics';
 import { safetyTrain, trainLeader } from './SafetyTrain';
 import { boostBudget, DrsDetector } from './PushToPass';
 import { SectorTimer } from './Sectors';
+import { detectOvertakes, RaceEventLog, type PitGrade, type RaceEventBody } from './RaceEvents';
 
 /** Safety-car pace while leading the field, and its faster run in/out.
  * Exported so the guest's own-car prediction steps with the same cap. */
@@ -121,6 +123,10 @@ const FINISH_GRACE = 18;
  * remaining laps. */
 const AI_ONLY_GRACE = 5;
 
+/** A pass made this long after the overtaker's lane change still counts
+ * as made "at the lane switch". */
+const SWITCH_PASS_WINDOW = 4;
+
 /** Authoritative race simulation. The host always owns one of these. */
 export class RaceManager {
   readonly track: TrackModel;
@@ -128,6 +134,19 @@ export class RaceManager {
   session: SessionState;
   safety: SafetyCarState;
   events: GameEvent[] = [];
+  /** Structured race events (achievements, awards), sent with snapshots. */
+  readonly raceLog = new RaceEventLog();
+  /** Difficulty of each AI car, for the session results (set by the game). */
+  robotLevel: ((carId: number) => Difficulty | undefined) | null = null;
+  /** Event-stream bookkeeping: road order last frame, pass cooldowns, lane
+   * changes, crew-dial grades of the stop in progress and deslot counts. */
+  private prevPositions = new Map<number, number>();
+  private overtakeCooldown = new Map<string, number>();
+  private laneSwitches = new Map<number, { seq: number; at: number; active: boolean }>();
+  private pitGrades = new Map<number, number[]>();
+  private prevOffCount = new Map<number, number>();
+  private sessionEndSent = false;
+  private sessionWeekend = false;
   grid: number[] = [];
   time = 0;
 
@@ -230,6 +249,7 @@ export class RaceManager {
 
   addCar(
     id: number, name: string, colorIndex: number, robot = false, design?: number, setup?: CarSetup,
+    cosmetics?: Cosmetics,
   ): CarState {
     // A driver joining a session that is already under way (a guest who
     // opened the invite mid-race) must not be dropped onto the grid in the
@@ -245,6 +265,7 @@ export class RaceManager {
     const lane = live ? this.track.pitLane : slot % this.track.map.laneCount;
     const car = createCar(id, name, colorIndex, this.track, s, lane, robot, design, setup);
     this.armPushToPass(car);
+    if (cosmetics) car.cosmetics = { ...cosmetics };
     if (live) {
       // Fresh car, nothing to service: it rolls straight out of the box. Its
       // first start-line crossing opens lap 1, like a grid start, so a late
@@ -293,6 +314,7 @@ export class RaceManager {
       car.pitRequest = v.pitRequest;
       car.pitTimer = v.pitTimer;
       car.jokerDone = !!v.jokerDone;
+      if (v.cosmetics) car.cosmetics = { ...v.cosmetics };
       if (v.tyreTemp !== undefined) car.tyreTemp = v.tyreTemp;
       if (v.boostLeft !== undefined) car.boostLeft = v.boostLeft;
       if (v.drsArmed) car.drsArmed = true;
@@ -383,6 +405,13 @@ export class RaceManager {
     this.aiOnlySince = -1;
     this.chequered = false;
     this.chequeredLeaderId = -1;
+    this.prevPositions.clear();
+    this.overtakeCooldown.clear();
+    this.laneSwitches.clear();
+    this.pitGrades.clear();
+    this.prevOffCount.clear();
+    this.sessionEndSent = false;
+    this.sessionWeekend = this.weekendActive;
 
     // The race grid comes from qualifying; everyone else (late joiners, cars
     // missing from a stale grid) still gets a slot at the back.
@@ -397,6 +426,16 @@ export class RaceManager {
 
     this.updatePositions();
     this.emit(`${type.toUpperCase()} starting — grid set`, 'info');
+    this.pushEvent({
+      type: 'sessionStart', session: type, circuit: this.track.map.id, totalLaps: laps,
+      timed: this.session.timeLimit > 0 && laps === 0, weekend: this.weekendActive,
+    });
+  }
+
+  /** Add a structured race event (also used by features layered on top:
+   * medals, pursuit, push-to-pass). */
+  pushEvent(body: RaceEventBody): void {
+    this.raceLog.push(body, this.time);
   }
 
   /** Stage every car on the starting grid: pole ahead, staggered per row. */
@@ -801,6 +840,9 @@ export class RaceManager {
       addPenalty: (car, seconds, reason) => this.addPenalty(car, seconds, reason),
       emit: (text, kind) => this.emit(text, kind),
       random: Math.random,
+      onContact: (trailer, leader, atFault) => {
+        if (running) this.pushEvent({ type: 'contact', carId: trailer.id, otherId: leader.id, atFault: atFault?.id ?? null });
+      },
     };
 
     const jumpers: CarState[] = [];
@@ -824,7 +866,13 @@ export class RaceManager {
         input = emptyInput();
       }
       if (running) this.measureReaction(car, input);
+      if (input.pitQte && car.pitTimer > 0) {
+        const grades = this.pitGrades.get(car.id) ?? [];
+        grades.push(input.pitQte);
+        this.pitGrades.set(car.id, grades);
+      }
       stepCar(car, input, dt, ctx);
+      this.trackLaneSwitch(car);
       if (running && this.session.joker) this.updateJoker(car);
 
       // False start: the car moved before the lights went out.
@@ -845,7 +893,10 @@ export class RaceManager {
 
     // A false start costs grid position, not time: the field is restaged with
     // the offenders moved behind everyone else.
-    if (jumpers.length > 0) this.demoteToGridRear(jumpers);
+    if (jumpers.length > 0) {
+      this.demoteToGridRear(jumpers);
+      for (const car of jumpers) this.pushEvent({ type: 'jumpStart', carId: car.id });
+    }
 
     // Resolve all car-to-car interaction after everyone moved. This is what
     // stops a faster car from driving through (and passing) a slower car in
@@ -872,6 +923,7 @@ export class RaceManager {
 
     this.updatePositions();
     if (running) this.recordStats();
+    this.observeEvents(running);
 
     // The grid stage starts the race by itself after its grace period, so one
     // absent driver can never stall the weekend.
@@ -937,6 +989,67 @@ export class RaceManager {
     }
 
     this.events = this.events.filter((e) => this.time - e.time < 9).slice(-8);
+    this.flushSessionEnd();
+    this.raceLog.prune(this.time);
+  }
+
+  /** Lane changes per car: a counter per switch and when it last ran, so
+   * an overtake can be tied to the lane change that made it. */
+  private trackLaneSwitch(car: CarState): void {
+    const switching = (car.targetLane !== car.lane || car.laneT > 0)
+      && !this.track.isPitLane(car.targetLane) && !this.track.isPitLane(car.lane);
+    let ls = this.laneSwitches.get(car.id);
+    if (!ls) {
+      ls = { seq: 0, at: -Infinity, active: false };
+      this.laneSwitches.set(car.id, ls);
+    }
+    if (switching) {
+      if (!ls.active) ls.seq++;
+      ls.active = true;
+      ls.at = this.time;
+    } else {
+      ls.active = false;
+    }
+  }
+
+  /** Deslots and overtakes for the structured event stream. */
+  private observeEvents(running: boolean): void {
+    for (const car of this.cars) {
+      const before = this.prevOffCount.get(car.id) ?? 0;
+      if (car.offCount > before) this.pushEvent({ type: 'deslot', carId: car.id, lap: car.lap });
+      this.prevOffCount.set(car.id, car.offCount);
+    }
+    if (running && this.session.type === 'race' && this.session.clock > 3) {
+      for (const pass of detectOvertakes(this.prevPositions, this.cars, this.time, this.overtakeCooldown)) {
+        const ls = this.laneSwitches.get(pass.carId);
+        const atSwitch = !!ls && ls.seq > 0 && this.time - ls.at <= SWITCH_PASS_WINDOW;
+        this.pushEvent({
+          type: 'overtake', ...pass, laneSwitch: atSwitch, ...(atSwitch && ls ? { switchId: ls.seq } : {}),
+        });
+      }
+    }
+    this.prevPositions = new Map(this.cars.map((c) => [c.id, c.position]));
+  }
+
+  /** The classification as a structured event, once per session. */
+  private flushSessionEnd(): void {
+    if (this.session.phase !== 'finished' || this.sessionEndSent || !this.session.results.length) return;
+    this.sessionEndSent = true;
+    const s = this.session;
+    this.pushEvent({
+      type: 'sessionEnd', session: s.type, circuit: this.track.map.id, totalLaps: s.totalLaps,
+      timed: s.totalLaps === 0 && s.timeLimit > 0, weekend: s.type === 'race' && this.sessionWeekend,
+      results: s.results.map((r) => {
+        const car = this.getCar(r.carId) ?? this.benched.find((c) => c.id === r.carId);
+        const ai = car?.robot ? this.robotLevel?.(r.carId) : undefined;
+        return {
+          carId: r.carId, position: r.position, ...(r.grid !== undefined ? { grid: r.grid } : {}),
+          finished: r.finished, laps: r.lapTimes.length, deslots: r.deslots ?? 0, penalty: r.penaltyTime,
+          bestLap: r.bestLap, ...(car?.jumpStart ? { jumpStart: true } : {}),
+          ...(car?.robot ? { robot: true } : {}), ...(ai ? { ai } : {}),
+        };
+      }),
+    });
   }
 
   /** Lights-out reaction: the first throttle after the lights go out (a
@@ -954,6 +1067,7 @@ export class RaceManager {
       ...(this.session.reactions ?? []),
       { carId: car.id, time: Math.max(0, elapsed), ...(car.jumpStart ? { jump: true } : {}) },
     ];
+    this.pushEvent({ type: 'reaction', carId: car.id, time: Math.max(0, elapsed), jump: car.jumpStart });
   }
 
   private statsOf(id: number) {
@@ -974,9 +1088,17 @@ export class RaceManager {
       // completes a lap.
       const completed = Math.max(0, car.lap - 1);
       while (st.lapPositions.length < completed) st.lapPositions.push(car.position);
-      if (car.pitTimer > 0 && st.pitSince < 0) st.pitSince = this.time;
+      if (car.pitTimer > 0 && st.pitSince < 0) {
+        st.pitSince = this.time;
+        this.pitGrades.delete(car.id);
+      }
       if (car.pitTimer <= 0 && st.pitSince >= 0) {
-        if (car.serviced) st.pitStops.push(this.time - st.pitSince);
+        if (car.serviced) {
+          const duration = this.time - st.pitSince;
+          st.pitStops.push(duration);
+          this.pushEvent({ type: 'pitStop', carId: car.id, duration, grade: pitGrade(this.pitGrades.get(car.id)), lap: car.lap });
+        }
+        this.pitGrades.delete(car.id);
         st.pitSince = -1;
       }
     }
@@ -1002,6 +1124,8 @@ export class RaceManager {
 
     car.lap++;
     // The first crossing from the grid starts lap 1; it is not a lap time.
+    let timed = 0;
+    let best = false;
     if (car.lap === 1) {
       car.lapStartTime = crossingTime;
       this.sectors.lineCrossed(car.id, crossingTime, false);
@@ -1010,14 +1134,17 @@ export class RaceManager {
       this.sectors.lineCrossed(car.id, crossingTime, lapTime > 3);
       car.lapStartTime = crossingTime;
       if (lapTime > 3) {
+        timed = lapTime;
         car.lastLap = lapTime;
         car.laps.push(lapTime);
         if (car.bestLap <= 0 || lapTime < car.bestLap) {
           car.bestLap = lapTime;
+          best = true;
           if (this.session.type === 'qualifying') this.emit(`${car.name} sets a ${formatTime(lapTime)} lap`, 'good');
         }
       }
     }
+    this.pushEvent({ type: 'lap', carId: car.id, lap: car.lap, time: timed, best });
 
     // Lap races end after the distance; a timed race ends for the leader
     // latched when the clock ran out on its next crossing, then for everyone
@@ -1032,6 +1159,10 @@ export class RaceManager {
       // the same wall clock as the "leader finished" grace check below.
       car.finishTime = crossingTime + penaltyTime(car);
       this.emit(`${car.name} finishes P${car.position}${penaltyTime(car) > 0 ? ` (+${penaltyTime(car)}s)` : ''}`, 'good');
+      this.pushEvent({
+        type: 'finish', carId: car.id, position: car.position, grid: this.stats.get(car.id)?.grid ?? null,
+        laps: car.laps.length, deslots: car.offCount, penalty: penaltyTime(car), jumpStart: car.jumpStart,
+      });
     }
   }
 
@@ -1129,6 +1260,7 @@ export class RaceManager {
       name: car.name,
       colorIndex: car.colorIndex,
       design: car.design,
+      ...(car.cosmetics ? { cosmetics: { ...car.cosmetics } } : {}),
       setup: car.setup,
       horn: car.horn,
       s: car.s,
@@ -1187,6 +1319,7 @@ export class RaceManager {
       events: this.events.map((e) => ({ ...e })),
       grid: [...this.grid],
       mapId: this.track.map.id,
+      raceEvents: this.raceLog.recent(),
       weekend: {
         active: this.weekendActive,
         stage: this.weekendStage,
@@ -1198,4 +1331,12 @@ export class RaceManager {
       },
     };
   }
+}
+
+/** One word for a stop's crew-dial presses: any fumble is a miss, every
+ * hit in the bright band a perfect stop. */
+export function pitGrade(grades: number[] | undefined): PitGrade {
+  if (!grades?.length) return 'none';
+  if (grades.some((g) => g === 1)) return 'miss';
+  return grades.every((g) => g >= 3) ? 'perfect' : 'good';
 }

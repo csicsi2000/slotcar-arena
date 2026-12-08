@@ -1,0 +1,82 @@
+/* ---------- Achievements, cosmetics, awards, result card ---------- */
+
+/* Unlock toasts: always on top (also over the menu and the results), and
+ * announced politely to screen readers. */
+.ach-toasts {
+  position: fixed; left: 50%; top: calc(14px + env(safe-area-inset-top)); transform: translateX(-50%);
+  z-index: 60; display: flex; flex-direction: column; gap: 8px; align-items: center;
+  pointer-events: none; width: min(420px, calc(100vw - 24px));
+}
+.ach-toast {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  background: linear-gradient(135deg, rgba(30, 40, 60, .97), rgba(16, 22, 34, .97));
+  border: 1px solid rgba(255, 210, 59, .55); border-radius: 14px; padding: 10px 14px;
+  box-shadow: 0 10px 30px rgba(0,0,0,.5), 0 0 0 1px rgba(255,210,59,.15) inset;
+  animation: ach-in .35s ease-out; color: var(--text);
+}
+.ach-toast.leaving { opacity: 0; transform: translateY(-8px); transition: opacity .3s, transform .3s; }
+.ach-toast-icon { font-size: 28px; line-height: 1; flex: none; }
+.ach-toast-kicker { font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: #ffd23b; font-weight: 700; }
+.ach-toast-title { font-weight: 700; font-size: 15px; }
+.ach-toast-text { font-size: 12px; color: var(--muted); }
+@keyframes ach-in { from { opacity: 0; transform: translateY(-14px) scale(.96); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .ach-toast { animation: none; } .ach-toast.leaving { transition: none; } }
+html.reduce-motion .ach-toast { animation: none; }
+html.reduce-motion .ach-toast.leaving { transition: none; }
+
+/* Achievements panel */
+.ach-summary { display: flex; align-items: center; gap: 14px; margin: 4px 0 12px; flex-wrap: wrap; }
+.ach-summary-count { font-family: 'Rajdhani'; font-weight: 700; font-size: 28px; color: var(--accent); }
+.ach-summary .ach-bar { flex: 1; min-width: 160px; }
+.ach-filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.ach-cat { margin: 14px 0 6px; font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+.ach-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+.ach-card {
+  display: grid; grid-template-columns: 40px 1fr; gap: 4px 10px; align-items: start;
+  padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255,255,255,.03);
+}
+.ach-card.unlocked { border-color: rgba(255,210,59,.5); background: rgba(255,210,59,.06); }
+.ach-card.locked .ach-icon { filter: grayscale(1); opacity: .45; }
+.ach-card.locked .ach-title { color: var(--muted); }
+.ach-icon { font-size: 26px; line-height: 40px; text-align: center; }
+.ach-title { font-weight: 700; font-size: 13px; display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+.ach-state { font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.ach-card.unlocked .ach-state { color: #ffd23b; }
+.ach-desc { font-size: 12px; color: var(--muted); grid-column: 2; }
+.ach-reward { font-size: 11px; color: var(--accent); grid-column: 2; }
+.ach-progress { grid-column: 2; display: flex; gap: 8px; align-items: center; font-size: 11px; color: var(--muted); }
+.ach-bar { height: 6px; border-radius: 99px; background: rgba(255,255,255,.08); overflow: hidden; flex: 1; }
+.ach-bar > span { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), #ffd23b); border-radius: inherit; }
+
+/* Cosmetics on the racer card */
+.cosmetic-row .cosmetic-chips { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; }
+.cosmetic-chip {
+  font: inherit; font-size: 11px; font-weight: 600; padding: 4px 8px; border-radius: 999px; cursor: pointer;
+  background: rgba(255,255,255,.04); color: var(--muted); border: 1px solid var(--line);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; min-width: 0;
+}
+.cosmetic-chip:hover { color: var(--text); }
+.cosmetic-chip.active { color: #04121a; background: var(--accent); border-color: var(--accent); }
+.cosmetic-chip.locked { opacity: .5; cursor: help; border-style: dashed; }
+.cosmetic-chip.locked::before { content: '🔒 '; }
+.cosmetic-note { font-size: 10px; color: var(--muted); min-height: 1.3em; }
+html.mobile-ui .cosmetic-chip, html.mobile-ui .ach-filters .btn { min-height: 34px; font-size: 12px; }
+
+/* Post-race awards */
+.awards { margin-top: 14px; }
+.awards h3 { margin: 0 0 8px; }
+.award-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+.award-card { padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.04); border: 1px solid var(--line); }
+.award-card.me { border-color: var(--accent); }
+.award-card.dotd { border-color: rgba(255,210,59,.6); background: rgba(255,210,59,.07); }
+.award-icon { font-size: 20px; }
+.award-title { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); margin-top: 4px; }
+.award-name { font-weight: 700; margin-top: 2px; display: flex; align-items: center; gap: 6px; }
+.award-name i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
+.award-value { font-size: 12px; color: var(--accent); margin-top: 2px; }
+
+/* Party podium strip */
+.bc-awards { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin: 6px 0 12px; }
+.bc-award { padding: 6px 12px; border-radius: 10px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); font-size: 14px; }
+.bc-award b { display: block; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; opacity: .7; }
+.bc-award.dotd { border-color: rgba(255,210,59,.7); background: rgba(255,210,59,.12); }

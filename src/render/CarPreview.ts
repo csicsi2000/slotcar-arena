@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { CarRenderer } from './CarRenderer';
+import { cosmeticsKey, type Cosmetics } from '../core/Cosmetics';
 
 /**
  * The garage turntable in the menu: the player's own car, built by the same
@@ -69,15 +70,15 @@ export class CarPreview {
   }
 
   /** Put the canvas into `slot` and show this car. */
-  attach(slot: HTMLElement, colorIndex: number, design: number): void {
+  attach(slot: HTMLElement, colorIndex: number, design: number, cosmetics?: Cosmetics): void {
     slot.appendChild(this.canvas);
     if (!this.renderer) this.createRenderer();
-    const key = `${colorIndex}|${design}`;
+    const key = `${colorIndex}|${design}|${cosmeticsKey(cosmetics)}`;
     if (key !== this.key) {
       this.key = key;
       this.model?.group.removeFromParent();
       this.model?.dispose();
-      this.model = this.builder.buildModel(colorIndex, design);
+      this.model = this.builder.buildModel(colorIndex, design, cosmetics);
       this.turntable.add(this.model.group);
     }
     if (!this.frame) {

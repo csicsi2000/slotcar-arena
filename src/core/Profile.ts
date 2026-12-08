@@ -1,4 +1,5 @@
 import { CAR_COLORS, DEFAULT_SETUP, sanitizeColor, sanitizeDesign, sanitizeSetup, type CarSetup } from './types';
+import { sanitizeCosmetics, type Cosmetics } from './Cosmetics';
 
 /** The player's racer setup, kept in browser local storage between visits. */
 export interface PlayerProfile {
@@ -12,6 +13,8 @@ export interface PlayerProfile {
   /** Persistent, random identity of this browser's driver: it keeps
    * championship history across renames and apart from namesakes. */
   id?: string;
+  /** Unlocked finish, livery, racing number and horn. */
+  cosmetics?: Cosmetics;
 }
 
 const ID_PATTERN = /^[A-Za-z0-9-]{8,40}$/;
@@ -65,6 +68,7 @@ export function sanitizeProfile(raw: unknown): PlayerProfile {
     design: sanitizeDesign(r.design, colorIndex),
     setup: sanitizeSetup(r.setup),
     ...(id ? { id } : {}),
+    ...(r.cosmetics && typeof r.cosmetics === 'object' ? { cosmetics: sanitizeCosmetics(r.cosmetics) } : {}),
   };
 }
 

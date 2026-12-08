@@ -60,6 +60,8 @@ export interface BroadcastData {
   replay: string | null;
   /** Ids of human drivers (for the "AI" tag). */
   robots: Set<number>;
+  /** Post-race awards strip under the podium (HTML), if any. */
+  awardsHtml?: string;
 }
 
 /**
@@ -461,10 +463,10 @@ export class BroadcastHud {
     }
     panel.style.display = '';
     const grid = wk.active && wk.stage === 'grid';
-    const key = `${s.type}:${s.startTime}:${s.results.length}:${grid}`;
+    const key = `${s.type}:${s.startTime}:${s.results.length}:${grid}:${data.awardsHtml ?? ''}`;
     if (key !== this.resultsKey) {
       this.resultsKey = key;
-      panel.innerHTML = this.resultsHtml(s.results, s.type, grid);
+      panel.innerHTML = this.resultsHtml(s.results, s.type, grid, data.awardsHtml ?? '');
     }
     const ready = panel.querySelector<HTMLElement>('#bc-ready');
     if (ready && grid) {
@@ -474,7 +476,7 @@ export class BroadcastHud {
     }
   }
 
-  private resultsHtml(results: ResultRow[], type: string, grid: boolean): string {
+  private resultsHtml(results: ResultRow[], type: string, grid: boolean, awards = ''): string {
     const race = type === 'race';
     const rows = [...results].sort((a, b) => a.position - b.position);
     const winner = rows[0];
@@ -501,6 +503,7 @@ export class BroadcastHud {
           <b>${esc(r.name)}</b><span>${gap(r, rows.indexOf(r))}</span>
           <div class="bc-step-block">${r.position}</div>
         </div>`).join('')}</div>` : ''}
+      ${race ? awards : ''}
       <table class="bc-table">
         <thead><tr><th>Pos</th><th></th><th>Driver</th>${race ? '<th>Laps</th><th>Time / gap</th><th>Pits</th>' : '<th>Best lap</th>'}<th>${race ? 'Best lap' : 'Laps'}</th></tr></thead>
         <tbody>${rows.map((r, i) => `

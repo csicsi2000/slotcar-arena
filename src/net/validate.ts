@@ -6,6 +6,8 @@ import type {
   SessionState, SessionType, WeekendStage,
 } from '../core/types';
 import { sanitizeSetup } from '../core/types';
+import { sanitizeCosmetics } from '../core/Cosmetics';
+import { sanitizeRaceEvents } from '../game/RaceEvents';
 import { validateMap } from '../track/MapFormat';
 import { SECTOR_COUNT, type SectorColor, type SectorTimes } from '../game/Sectors';
 import type { NetMessage } from './P2P';
@@ -161,6 +163,7 @@ function sanitizeCar(raw: unknown): CarVisual | null {
     name: str(r.name),
     colorIndex: int(r.colorIndex),
     ...(Number.isFinite(Number(r.design)) ? { design: int(r.design) } : {}),
+    ...(obj(r.cosmetics) ? { cosmetics: sanitizeCosmetics(r.cosmetics) } : {}),
     horn: bool(r.horn),
     ...(Number.isFinite(Number(r.ping)) ? { ping: Math.max(0, num(r.ping)) } : {}),
     ...(r.setup && typeof r.setup === 'object' ? { setup: carSetup(r.setup) } : {}),
@@ -267,6 +270,7 @@ function sanitizeSnapshot(raw: unknown): RaceSnapshot | null {
     events: sanitizeEvents(r.events),
     grid: r.grid.map((id) => int(id)),
     mapId: str(r.mapId, '', MAX_TEXT),
+    ...(Array.isArray(r.raceEvents) ? { raceEvents: sanitizeRaceEvents(r.raceEvents) } : {}),
     weekend: {
       active: bool(weekend.active),
       stage: weekendStage(weekend.stage),
@@ -328,6 +332,7 @@ export function validateNetMessage(raw: unknown): NetMessage | null {
         ...(Number.isFinite(Number(r.colorIndex)) ? { colorIndex: int(r.colorIndex) } : {}),
         ...(Number.isFinite(Number(r.design)) ? { design: int(r.design) } : {}),
         ...(r.setup && typeof r.setup === 'object' ? { setup: carSetup(r.setup) } : {}),
+        ...(obj(r.cosmetics) ? { cosmetics: sanitizeCosmetics(r.cosmetics) } : {}),
         ...(typeof r.token === 'string' ? { token: str(r.token, '', 80) } : {}),
         ...(cleanProfileId(r.pid) ? { pid: cleanProfileId(r.pid) } : {}),
         ...(r.spectator === true ? { spectator: true } : {}),
@@ -363,6 +368,7 @@ export function validateNetMessage(raw: unknown): NetMessage | null {
         colorIndex: int(r.colorIndex),
         design: int(r.design),
         ...(r.setup && typeof r.setup === 'object' ? { setup: carSetup(r.setup) } : {}),
+        ...(obj(r.cosmetics) ? { cosmetics: sanitizeCosmetics(r.cosmetics) } : {}),
       };
     case 'welcome':
       if (!Number.isFinite(Number(r.carId))) return null;

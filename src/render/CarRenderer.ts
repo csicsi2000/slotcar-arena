@@ -5,6 +5,7 @@ import { PHYSICS } from '../physics/CarPhysics';
 import type { TrackModel } from '../track/TrackModel';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { batchStatic, keepUnbatched } from './batchStatic';
+import { cosmeticsKey, racingNumberLabel, type Cosmetics, type FinishId, type LiveryId } from '../core/Cosmetics';
 
 interface CarObject {
   group: THREE.Group;
@@ -24,6 +25,8 @@ interface CarObject {
   labelKey: string;
   /** colour|style the body was built for — rebuilt when the driver changes it. */
   buildKey: string;
+  /** Glow-finish paint: brighter on night circuits. */
+  glowMats: THREE.MeshStandardMaterial[];
   /** Parts that stand right in the driver's line of sight (halo post, hood
    * blower): hidden while this car is seen from its own cockpit. */
   cockpitHide: THREE.Object3D[];
@@ -81,7 +84,7 @@ const BODY_HALF_WIDTH = 0.95;
 const BODY_HALF_LENGTH = 2.1;
 const BODY_HEIGHT = 1.05;
 
-function numberTexture(n: number, accentHex: number): THREE.CanvasTexture {
+function numberTexture(label: string, accentHex: number): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 128;
   canvas.height = 128;
@@ -104,10 +107,10 @@ function numberTexture(n: number, accentHex: number): THREE.CanvasTexture {
   ctx.stroke();
 
   ctx.fillStyle = '#0d111a';
-  ctx.font = 'italic bold 70px Rajdhani, Impact, sans-serif';
+  ctx.font = `italic bold ${label.length > 1 ? 58 : 70}px Rajdhani, Impact, sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(String(n + 1), 62, 68);
+  ctx.fillText(label, 62, 68, 84);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -384,6 +387,104 @@ function surfaceRibbon(pts: [number, number][], bevel: number, x0: number, x1: n
   return geo;
 }
 
+/** Glow paint: a faint sheen by day, properly lit up on night circuits. */
+const GLOW_DAY = 0.12;
+const GLOW_NIGHT = 0.85;
+/** The garage turntable shows the glow halfway, so it can be seen at all. */
+const GLOW_PREVIEW = 0.55;
+
+/**
+ * Re-surface the paint materials for a finish. Everything stays in the
+ * car's own two paint materials, so a finish costs no extra draw calls.
+ * Returns true for the glow finish (the caller keeps its materials to
+ * switch with the night).
+ */
+export function applyFinish(mats: THREE.MeshPhysicalMaterial[], finish: FinishId | undefined, glow: number): boolean {
+  const white = new THREE.Color(0xffffff);
+  mats.forEach((mat, i) => {
+    switch (finish) {
+      case 'metallic':
+        mat.color.offsetHSL(0, -0.04, 0.05);
+        Object.assign(mat, { roughness: 0.3, metalness: 0.82, clearcoat: 0.55, clearcoatRoughness: 0.2 });
+        break;
+      case 'matte':
+        mat.color.offsetHSL(0, -0.08, -0.04);
+        Object.assign(mat, { roughness: 0.86, metalness: 0.04, clearcoat: 0, clearcoatRoughness: 1 });
+        break;
+      case 'chrome':
+        // Without an environment map a true mirror renders black: keep it
+        // bright and lean on the clear coat for the highlights.
+        mat.color.lerp(white, i === 0 ? 0.55 : 0.4);
+        Object.assign(mat, { roughness: 0.1, metalness: 0.78, clearcoat: 1, clearcoatRoughness: 0.03 });
+        break;
+      case 'gold':
+        mat.color.set(i === 0 ? 0xffc53d : 0xc8902a);
+        Object.assign(mat, { roughness: 0.2, metalness: 0.8, clearcoat: 0.8, clearcoatRoughness: 0.1 });
+        break;
+      case 'glow':
+        mat.emissive.copy(mat.color);
+        mat.emissiveIntensity = glow;
+        mat.userData.glow = true;
+        Object.assign(mat, { roughness: 0.35, metalness: 0.2 });
+        break;
+      default:
+        break;
+    }
+  });
+  return finish === 'glow';
+}
+
+/** The x range over which an outline has a top surface, a little inset. */
+function topRange(pts: [number, number][], bevel: number): [number, number] | null {
+  const xs = pts.map(([x]) => x);
+  const min = Math.min(...xs);
+  const max = Math.max(...xs);
+  let best: [number, number] | null = null;
+  let start: number | null = null;
+  for (let x = min; x <= max + 1e-9; x += 0.02) {
+    const ok = profileTopAt(pts, bevel, x) > -Infinity;
+    if (ok && start === null) start = x;
+    if ((!ok || x + 0.02 > max + 1e-9) && start !== null) {
+      const end = ok ? x : x - 0.02;
+      if (!best || end - start > best[1] - best[0]) best = [start, end];
+      start = null;
+    }
+  }
+  return best && best[1] - best[0] > 0.3 ? [best[0] + 0.06, best[1] - 0.06] : null;
+}
+
+/** Livery stripes laid on a body outline (one material, so one draw). */
+function liveryGeometries(
+  livery: LiveryId | undefined, outline: { pts: [number, number][]; bevel: number; width: number },
+): THREE.BufferGeometry[] {
+  if (!livery || livery === 'none') return [];
+  const range = topRange(outline.pts, outline.bevel);
+  if (!range) return [];
+  const [x0, x1] = range;
+  const w = outline.width;
+  const ribbon = (z: number, width: number) =>
+    surfaceRibbon(outline.pts, outline.bevel, x0, x1, width, 0.012).translate(0, 0, z);
+  switch (livery) {
+    case 'twin': return [ribbon(w * 0.2, Math.min(0.12, w * 0.16)), ribbon(-w * 0.2, Math.min(0.12, w * 0.16))];
+    case 'centre': return [ribbon(0, w * 0.42)];
+    case 'pinstripe': return [ribbon(w * 0.33, 0.035), ribbon(-w * 0.33, 0.035), ribbon(w * 0.26, 0.02), ribbon(-w * 0.26, 0.02)];
+    case 'side': {
+      // A band along each flank, clear of the wheel arches.
+      const length = Math.min(1.0, (x1 - x0) * 0.5);
+      const cx = Math.max(-0.05, Math.min(0.05, (x0 + x1) / 2));
+      const ys = outline.pts.map(([, y]) => y);
+      const y = Math.min(...ys) + Math.min(0.14, (Math.max(...ys) - Math.min(...ys)) * 0.3);
+      return [1, -1].map((side) => {
+        const g = new THREE.PlaneGeometry(length, 0.08);
+        g.deleteAttribute('uv');
+        if (side < 0) g.rotateY(Math.PI);
+        return g.translate(cx, y, side * (w / 2 + 0.006));
+      });
+    }
+    default: return [];
+  }
+}
+
 /** Visual body style for a car: its chosen design, or the classic one. */
 export function styleOf(visual: { colorIndex: number; design?: number }): number {
   return sanitizeDesign(visual.design, visual.colorIndex);
@@ -435,19 +536,21 @@ export class CarRenderer {
     for (const obj of this.cars.values()) {
       obj.headlights.visible = night;
       obj.spot.visible = night;
+      for (const mat of obj.glowMats) mat.emissiveIntensity = night ? GLOW_NIGHT : GLOW_DAY;
     }
   }
 
   /** A stand-alone model of a car for the menu's garage preview: the same
    * body the race draws, without the race-only bits (ring, tag, sparks). */
-  buildModel(colorIndex: number, style: number): { group: THREE.Group; dispose(): void } {
-    const obj = this.build(colorIndex, style);
+  buildModel(colorIndex: number, style: number, cosmetics?: Cosmetics): { group: THREE.Group; dispose(): void } {
+    const obj = this.build(colorIndex, style, cosmetics);
+    for (const mat of obj.glowMats) mat.emissiveIntensity = GLOW_PREVIEW;
     obj.headlights.visible = false;
     for (const node of [obj.ring, obj.alert, obj.label, ...obj.sparks, ...obj.brakeGlows]) node.visible = false;
     return { group: obj.group, dispose: () => obj.disposables.forEach((d) => d.dispose()) };
   }
 
-  private build(colorIndex: number, style: number): CarObject {
+  private build(colorIndex: number, style: number, cosmetics?: Cosmetics): CarObject {
     const color = CAR_COLORS[colorIndex % CAR_COLORS.length];
     const rig = STYLE_RIG[style] ?? STYLE_RIG[0];
     const group = new THREE.Group();
@@ -502,6 +605,7 @@ export class CarRenderer {
       color: 0xff5533, transparent: true, opacity: 0.85,
     });
 
+    applyFinish([bodyMat, bodyDarkMat], cosmetics?.finish, this.night ? GLOW_NIGHT : GLOW_DAY);
     disposables.push(
       bodyMat, bodyDarkMat, accentMat, carbonMat, chromeMat, copperMat,
       glassMat, tyreMat, tyreWallMat, rimMat, discMat, caliperMat,
@@ -538,8 +642,12 @@ export class CarRenderer {
 
     // The main body's side profile: the stripe follows its top surface.
     let mainProfile: { pts: [number, number][]; bevel: number } | null = null;
+    // The widest body panel, for the livery stripes.
+    let outline: { pts: [number, number][]; bevel: number; width: number } | null = null;
     const data = DATA_BODIES[style];
     if (data) {
+      const body = data.parts[0];
+      if (body) outline = { pts: body.pts, bevel: body.bevel, width: body.width };
       const mats: Record<BodyMaterial, THREE.Material> = {
         body: bodyMat, dark: bodyDarkMat, glass: glassMat, accent: accentMat,
         carbon: carbonMat, chrome: chromeMat, head: headMat,
@@ -559,6 +667,7 @@ export class CarRenderer {
         [-1.3, 0.24], [1.46, 0.24], [1.54, 0.35], [0.85, 0.56],
         [0.18, 0.64], [-0.55, 0.64], [-0.85, 0.96], [-1.18, 0.92], [-1.32, 0.48],
       ], bevel: 0.06 };
+      outline = { ...mainProfile, width: 0.58 };
       const monocoque = extrudeProfile(mainProfile.pts, 0.58, mainProfile.bevel);
       addMesh(monocoque, [0, 0, 0], bodyMat);
 
@@ -601,6 +710,7 @@ export class CarRenderer {
         [-1.35, 0.24], [1.36, 0.24], [1.44, 0.42], [1.18, 0.58],
         [0.55, 0.66], [-1.18, 0.72], [-1.38, 0.66],
       ], bevel: 0.07 };
+      outline = { ...mainProfile, width: 1.34 };
       const body = extrudeProfile(mainProfile.pts, 1.34, mainProfile.bevel);
       addMesh(body, [0, 0, 0], bodyMat);
 
@@ -626,10 +736,12 @@ export class CarRenderer {
       addBox([0.44, 0.24, 0.04], [-1.24, 1.12, -0.71], bodyDarkMat);
     } else if (style === 2) {
       // Style 2: LMP Prototype — low wide fenders, dorsal shark fin & bubble canopy
-      const deck = extrudeProfile([
+      const deckPts: [number, number][] = [
         [-1.38, 0.24], [1.42, 0.24], [1.48, 0.38], [0.95, 0.56],
         [-1.25, 0.58], [-1.38, 0.48],
-      ], 1.38, 0.06);
+      ];
+      outline = { pts: deckPts, bevel: 0.06, width: 1.38 };
+      const deck = extrudeProfile(deckPts, 1.38, 0.06);
       addMesh(deck, [0, 0, 0], bodyMat);
 
       // Raised front & rear fender pods
@@ -666,6 +778,7 @@ export class CarRenderer {
         [-1.36, 0.26], [1.38, 0.26], [1.4, 0.58], [1.26, 0.66],
         [0.42, 0.68], [-1.22, 0.72], [-1.38, 0.66],
       ], bevel: 0.06 };
+      outline = { ...mainProfile, width: 1.36 };
       const body = extrudeProfile(mainProfile.pts, 1.36, mainProfile.bevel);
       addMesh(body, [0, 0, 0], bodyMat);
 
@@ -708,6 +821,18 @@ export class CarRenderer {
       }
     }
 
+    // Livery stripes, in one material of their own (one draw call).
+    const stripes = outline ? liveryGeometries(cosmetics?.livery, outline) : [];
+    if (stripes.length) {
+      const gold = cosmetics?.livery === 'pinstripe';
+      const liveryMat = new THREE.MeshStandardMaterial({
+        color: gold ? 0xffc93c : 0xf4f7fc, roughness: 0.3, metalness: gold ? 0.75 : 0.25,
+        polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3, side: THREE.DoubleSide,
+      });
+      disposables.push(liveryMat);
+      for (const geo of stripes) addMesh(geo, [0, 0, 0], liveryMat, false);
+    }
+
     // Side mirrors, resting on the bodywork.
     if (rig.mirror) {
       const m = rig.mirror;
@@ -727,7 +852,7 @@ export class CarRenderer {
     // Top racing roundel number + side number decals, hovering just clear
     // of the bodywork so they can never clip into it and z-fight.
     const decal = NUMBER_DECALS[style] ?? NUMBER_DECALS[0];
-    const numberTex = numberTexture(colorIndex % CAR_COLORS.length, color);
+    const numberTex = numberTexture(racingNumberLabel(cosmetics, colorIndex % CAR_COLORS.length), color);
     const numberGeo = new THREE.PlaneGeometry(decal.top.size, decal.top.size);
     const numberMat = new THREE.MeshBasicMaterial({ map: numberTex, transparent: true, depthWrite: false });
     const topNumber = new THREE.Mesh(numberGeo, numberMat);
@@ -904,9 +1029,15 @@ export class CarRenderer {
     // separate.
     for (const node of [ring, alert, label, headlights, pushGlow, ...sparks, ...brakeGlows, ...cockpitHide]) keepUnbatched(node);
     disposables.push(...batchStatic(group));
+    // Glow paint, wherever batching left it (it may share a merged mesh).
+    const glowMats = new Set<THREE.MeshStandardMaterial>();
+    group.traverse((node) => {
+      const mat = (node as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+      if ((node as THREE.Mesh).isMesh && mat && !Array.isArray(mat) && mat.userData.glow) glowMats.add(mat);
+    });
     return {
       group, ring, alert, wheels, brakeGlows, pushGlow, sparks, headlights, spot, label, labelKey: '',
-      buildKey: `${colorIndex}|${style}`, disposables, cockpitHide,
+      buildKey: `${colorIndex}|${style}|${cosmeticsKey(cosmetics)}`, disposables, cockpitHide, glowMats: [...glowMats],
     };
   }
 
@@ -994,7 +1125,7 @@ export class CarRenderer {
     for (const visual of visuals) {
       let obj = this.cars.get(visual.id);
       const style = styleOf(visual);
-      const buildKey = `${visual.colorIndex}|${style}|${visual.ghost ? 'ghost' : 'car'}`;
+      const buildKey = `${visual.colorIndex}|${style}|${cosmeticsKey(visual.cosmetics)}|${visual.ghost ? 'ghost' : 'car'}`;
       if (obj && obj.buildKey !== buildKey) {
         // The driver picked another paint or body between sessions.
         obj.label.material.map?.dispose();
@@ -1004,7 +1135,7 @@ export class CarRenderer {
         obj = undefined;
       }
       if (!obj) {
-        obj = this.build(visual.colorIndex, style);
+        obj = this.build(visual.colorIndex, style, visual.ghost ? undefined : visual.cosmetics);
         obj.buildKey = buildKey;
         if (visual.ghost) makeGhost(obj.group);
         this.cars.set(visual.id, obj);

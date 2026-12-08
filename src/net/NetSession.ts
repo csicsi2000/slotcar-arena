@@ -516,6 +516,7 @@ export class NetSession {
       this._p2p.sendToHost({
         type: 'hello', name: profile.name,
         colorIndex: profile.colorIndex, design: profile.design, setup: profile.setup,
+        ...(profile.cosmetics ? { cosmetics: profile.cosmetics } : {}),
         ...(profile.id ? { pid: profile.id } : {}),
         token: netToken(), spectator: this.spectatorJoin,
         // Resume: what we saw last, so the host can fill the gap.
@@ -601,6 +602,7 @@ export class NetSession {
           colorIndex: msg.colorIndex ?? carId % CAR_COLORS.length,
           design: msg.design,
           setup: msg.setup,
+          cosmetics: msg.cosmetics,
           id: msg.pid,
         });
         roster.admit(peerId, carId, profile, msg.token);

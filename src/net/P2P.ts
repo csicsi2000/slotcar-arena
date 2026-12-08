@@ -1,4 +1,5 @@
 import type { CarSetup, MapDefinition, RaceSnapshot } from '../core/types';
+import type { Cosmetics } from '../core/Cosmetics';
 import { uid } from '../core/types';
 import type { Handshake } from './signalling';
 import { generateRoomCode, normaliseRoomCode } from './signalling';
@@ -22,6 +23,8 @@ export type NetMessage =
    * without a car. */
   | {
     type: 'hello'; name: string; colorIndex?: number; design?: number; setup?: CarSetup;
+    /** Finish, livery, number and horn (cosmetic only, never checked). */
+    cosmetics?: Cosmetics;
     token?: string; spectator?: boolean;
     /** The guest's persistent driver id (championship identity). */
     pid?: string;
@@ -36,7 +39,7 @@ export type NetMessage =
   /** Host → guest: the join was refused (room full, wrong PIN). */
   | { type: 'reject'; reason: string }
   /** Guest → host: the driver changed their name / paint / body / setup in the menu. */
-  | { type: 'profile'; name: string; colorIndex: number; design: number; setup?: CarSetup }
+  | { type: 'profile'; name: string; colorIndex: number; design: number; setup?: CarSetup; cosmetics?: Cosmetics }
   /** Host → guest: your car (or -1 when spectating). */
   | { type: 'welcome'; carId: number; hostName: string; spectator?: boolean; rejoined?: boolean; party?: boolean }
   /** Host → guest: the host's magnet and gearing, and whether every car in

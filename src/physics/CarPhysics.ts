@@ -197,6 +197,9 @@ export interface PhysicsContext {
   addPenalty: (car: CarState, seconds: number, reason: string) => void;
   emit: (text: string, kind: GameEvent['kind']) => void;
   random: () => number;
+  /** A genuine car-to-car hit (trailer ran into leader); `atFault` is the
+   * car penalised for it, if any. For the structured event stream. */
+  onContact?: (trailer: CarState, leader: CarState, atFault: CarState | null) => void;
 }
 
 export function createCar(
@@ -778,6 +781,8 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
       trailer.contactCooldown = 1.2;
       leader.contactCooldown = 0.8;
 
+      ctx.onContact?.(trailer, leader, unsafeChange && impactSpeed > 5
+        ? (trailer.laneT > 0.02 && trailer.laneT < 0.98 ? trailer : leader) : null);
       if (unsafeChange && impactSpeed > 5) {
         // The driver who swerved is to blame: a car that changes lanes
         // across the nose of the one behind it earns the penalty, not the
