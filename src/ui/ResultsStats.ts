@@ -1,5 +1,6 @@
 import { CAR_COLORS, formatTime, type ResultRow, type SessionType } from '../core/types';
 import { esc, hex } from './Panels';
+import { pursuitResultText } from '../game/Pursuit';
 
 /** One tab of the end-of-session statistics. */
 export interface StatsTab {
@@ -127,7 +128,10 @@ function classification(rows: ResultRow[], type: SessionType, localId: number): 
   const showGrid = race && rows.some((r) => r.grid !== undefined);
   const body = rows.map((r) => {
     let gap = '—';
-    if (race && winner && r !== winner) {
+    if (race && r.pursuit) {
+      // Pursuit: who caught the car and when, or the ground it gained.
+      gap = esc(pursuitResultText(r));
+    } else if (race && winner && r !== winner) {
       const down = winner.laps - r.laps;
       gap = r.finished && winner.finished && down <= 0
         ? `+${(r.finishTime - winner.finishTime).toFixed(3)}s`

@@ -25,6 +25,7 @@ import {
 import { AIDriver } from '../game/AIDriver';
 import { PitQte, pitQteSeed, qteLagWindow, QTE_NONE, seededRandom } from '../game/PitQte';
 import { NetOverlay } from '../ui/NetOverlay';
+import { pursuitHudData } from '../ui/PursuitHud';
 import { BackgroundTicker } from './BackgroundTicker';
 import { hornLevel, SoundManager } from '../audio/SoundManager';
 import { cleanName, loadProfile, sanitizeProfile, saveProfile, type PlayerProfile } from './Profile';
@@ -41,6 +42,7 @@ import { applyUpdate, canInstall, INSTALLABLE_EVENT, promptInstall, UPDATE_EVENT
 import {
   BroadcastDirector, BroadcastFeed, RaceTiming, type BroadcastMoment, type BroadcastShot,
 } from '../game/Broadcast';
+import { PursuitWatcher } from '../game/Pursuit';
 
 /** Party mode: at most one highlight replay this often (session seconds). */
 const HIGHLIGHT_GAP = 25;
@@ -169,6 +171,10 @@ export class Game {
   private timing = new RaceTiming();
   private feed = new BroadcastFeed();
   private director = new BroadcastDirector();
+  /** Pursuit hooks for integrators (achievements, awards): set
+   * `pursuitEvents.hooks.caught` / `.won`. Fed from every snapshot, so they
+   * fire on the host, on guests and on the party screen alike. */
+  readonly pursuitEvents = new PursuitWatcher();
   /** Bumped on every camera cut the renderer must make (director cuts, replays). */
   private bcCut = 0;
   private lastDirectorCut = -1;
@@ -294,11 +300,17 @@ export class Game {
     }
   }
 
-  private applyRaceLength(): void {
+  /** Race length and format for the authority. A championship round runs
+   * as a pursuit exactly when its season chose pursuit rounds — never just
+   * because the menu happens to be set to pursuit. */
+  private applyRaceLength(championshipRound = this.championshipLive): void {
     const length = RACE_LENGTH_OPTIONS.find((o) => o.id === this.settings.raceLength) ?? RACE_LENGTH_OPTIONS[2];
     if (this.race) {
       this.race.raceLength = { ...length.length };
-      this.race.jokerMode = this.settings.raceMode === 'joker';
+      this.race.pursuitMode = championshipRound
+        ? !!this.championship?.pursuit
+        : this.settings.raceMode === 'pursuit';
+      this.race.jokerMode = this.settings.raceMode === 'joker' && !this.race.pursuitMode;
     }
   }
 
@@ -847,6 +859,7 @@ export class Game {
 
   private playSessionSounds(snap: RaceSnapshot): void {
     const session = snap.session;
+    this.pursuitEvents.update(snap);
     if (session.phase === 'countdown') {
       if (session.type === 'race') {
         // F1 start: one low beep as each red light comes on, then GO at the
@@ -950,7 +963,8 @@ export class Game {
   private resultsExtra(snap: RaceSnapshot): ResultsExtra {
     const extra: ResultsExtra = { buttons: [] };
     if (this.replayRecorder.length > 30) {
-      const photo = photoFinish(this.replayRecorder.take(), snap.session.results);
+      // A pursuit ends on a catch, not at a line: there is no photo finish.
+      const photo = snap.session.pursuit ? null : photoFinish(this.replayRecorder.take(), snap.session.results);
       extra.buttons!.push({ action: 'replay', label: photo ? `Photo finish! (${formatPhotoGap(photo.gap)})` : 'Watch replay' });
     }
     if (snap.session.type === 'race' && this.championshipScored && this.championship) {
@@ -989,6 +1003,7 @@ export class Game {
       prefix: mine.includes(c.id) ? 'me' : 'other',
       ping: c.ping,
       ...(snap.session.joker && snap.session.type === 'race' ? { jokerDone: !!c.jokerDone } : {}),
+      ...(snap.session.pursuit && snap.session.type === 'race' ? { out: !!c.pursuit?.out } : {}),
     }));
     // Time trial: the live gap to the ghost, and a fresh ghost when a lap beats it.
     let timeTrial: { delta: number | null; vs: string } | null = null;
@@ -1057,6 +1072,7 @@ export class Game {
       events: snap.events,
       standings,
       timeTrial,
+      pursuit: local ? pursuitHudData(snap, local.id) : null,
       weekend: {
         active: wk.active,
         stage: wk.stage,
@@ -1078,6 +1094,7 @@ export class Game {
         position: p2.position, carCount: snap.cars.length, bestLap: p2.bestLap, fuel: p2.fuel,
         wear: p2.wear, deslotted: p2.deslotted, pitRequest: p2.pitRequest, inPit: p2.inPit,
         joker: snap.session.joker && snap.session.type === 'race' ? (p2.jokerDone ? 'done' : 'todo') : null,
+        pursuit: pursuitHudData(snap, P2_ID),
         cameraLabel: mode === 'driver' ? 'Cockpit' : mode === 'follow' ? 'Follow' : 'Overview',
       });
     } else {
@@ -1735,7 +1752,7 @@ export class Game {
 
   /** Host/solo: begin one of the classic single sessions. A manual start
    * always opts out of a running weekend and of a championship round. */
-  private startSession(type: 'practice' | 'qualifying' | 'race', mode: Mode = 'race'): void {
+  private startSession(type: 'practice' | 'qualifying' | 'race', mode: Mode = 'race', championshipRound = false): void {
     if (this.role === 'guest') {
       this.ui.toast('Only the host can control the session', 'warn');
       return;
@@ -1744,13 +1761,14 @@ export class Game {
     if (!this.race) return;
     this.testMap = null;
     this.championshipLive = false;
+    this.applyRaceLength(championshipRound);
     if (this.race.weekendActive) this.race.cancelWeekend();
     this.race.startSession(type);
     this.afterSessionBegin();
   }
 
   /** Host/solo: begin the chained F1-style weekend (practice → qualifying → race). */
-  private startWeekend(): void {
+  private startWeekend(championshipRound = false): void {
     if (this.role === 'guest') {
       this.ui.toast('Only the host can start the race weekend', 'warn');
       return;
@@ -1759,6 +1777,7 @@ export class Game {
     if (!this.race) return;
     this.testMap = null;
     this.championshipLive = false;
+    this.applyRaceLength(championshipRound);
     this.race.startWeekend();
     this.afterSessionBegin();
   }
@@ -1797,8 +1816,8 @@ export class Game {
     if (!map) { this.ui.toast('This round\'s circuit is no longer in your library', 'warn'); return; }
     this.mode = 'race';
     this.loadMap(map);
-    if (this.championship.roundFormat === 'weekend') this.startWeekend();
-    else this.startSession('race');
+    if (this.championship.roundFormat === 'weekend') this.startWeekend(true);
+    else this.startSession('race', 'race', true);
     this.championshipLive = true;
     this.ui.toast(`${this.championship.name} — round ${this.championship.round + 1}: ${map.name}`, 'good');
   }
@@ -1914,7 +1933,7 @@ export class Game {
         this.updateSettings({ ...this.settings, raceLength: String(payload) });
         return;
       case 'set-race-mode':
-        this.updateSettings({ ...this.settings, raceMode: payload === 'joker' ? 'joker' : 'classic' });
+        this.updateSettings({ ...this.settings, raceMode: payload === 'joker' || payload === 'pursuit' ? payload : 'classic' });
         return;
       case 'toggle-shared-setup':
         if (this.role === 'guest') return;
@@ -2073,8 +2092,8 @@ export class Game {
         );
         return;
       case 'champ-create': {
-        const p = payload as { name: string; rounds: string[]; format: 'race' | 'weekend' };
-        this.championship = createChampionship(p.name, p.rounds, p.format);
+        const p = payload as { name: string; rounds: string[]; format: 'race' | 'weekend'; pursuit?: boolean };
+        this.championship = createChampionship(p.name, p.rounds, p.format, { pursuit: p.pursuit === true });
         saveChampionship(this.championship);
         this.startChampionshipRound();
         return;

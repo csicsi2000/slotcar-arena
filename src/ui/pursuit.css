@@ -1,0 +1,36 @@
+/* ---------- Pursuit race readout (race panel) ---------- */
+.pursuit-card { margin-top: 6px; padding: 6px 8px; border-radius: 8px; background: rgba(46,230,255,.07); border: 1px solid rgba(46,230,255,.25); }
+.pursuit-card .pc-head { display: flex; gap: 8px; align-items: baseline; font-size: 11px; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; }
+.pursuit-card .pc-head span:first-child { color: var(--accent); font-weight: 700; }
+.pursuit-card .pc-head b { color: #e8eef8; font-family: 'Rajdhani'; font-size: 14px; }
+.pursuit-card .pc-row { display: flex; align-items: center; gap: 6px; font-size: 12px; margin-top: 3px; }
+.pursuit-card .pc-label { width: 64px; flex: none; color: var(--muted); }
+.pursuit-card .pc-dot { width: 9px; height: 9px; border-radius: 3px; flex: none; }
+.pursuit-card .pc-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pursuit-card .pc-row b { font-family: 'Rajdhani'; font-size: 15px; white-space: nowrap; }
+.pursuit-card .pc-row.target b { color: var(--green); }
+.pursuit-card .pc-row.chaser b { color: var(--amber); }
+.pursuit-card .pc-out { margin-top: 4px; font-family: 'Rajdhani'; font-weight: 700; font-size: 17px; color: var(--red); letter-spacing: .06em; }
+.pursuit-card .pc-win { margin-top: 4px; font-family: 'Rajdhani'; font-weight: 700; font-size: 17px; color: var(--green); }
+
+/* ---------- Pursuit banner (centre) ---------- */
+.pursuit-banner {
+  position: absolute; top: 128px; left: 50%; transform: translateX(-50%); z-index: 3;
+  background: rgba(46,230,255,.14); border: 1px solid var(--accent); color: var(--accent);
+  padding: 8px 20px; border-radius: 10px; font-family: 'Rajdhani'; font-weight: 700;
+  letter-spacing: .1em; font-size: 20px; text-transform: uppercase; text-align: center; line-height: 1.15;
+  animation: pursuit-pop .25s ease-out;
+}
+.pursuit-banner.you-caught { background: rgba(78,227,106,.16); border-color: var(--green); color: var(--green); }
+.pursuit-banner.you-out { background: rgba(255,59,92,.16); border-color: var(--red); color: var(--red); }
+@keyframes pursuit-pop { from { opacity: 0; transform: translate(-50%, -6px) scale(.96); } to { opacity: 1; transform: translateX(-50%); } }
+html.mobile-ui .pursuit-banner { top: 108px; font-size: 14px; padding: 6px 12px; }
+@media (prefers-reduced-motion: reduce) { .pursuit-banner { animation: none; } }
+html.reduce-motion .pursuit-banner { animation: none; }
+
+/* ---------- Standings and split-screen tags ---------- */
+.stand-row .out-tag, .p2-hud .out-tag {
+  flex: none; padding: 0 4px; border-radius: 4px; font-family: 'Rajdhani'; font-weight: 700; font-size: 11px;
+  border: 1px solid var(--red); color: var(--red);
+}
+.stand-row.out { opacity: .6; }
