@@ -67,7 +67,7 @@ export class Progression {
       this.hornWas = hornHeld;
       return fresh;
     }
-    const before = new Set(unlockedItems(this.unlockState()).map((u) => `${u.slot}:${u.item.id}`));
+    const before = this.unlockedKeys();
     const gained: AchievementDef[] = [];
     for (const e of fresh) {
       if (e.type === 'sessionStart') this.awards.reset();
@@ -75,19 +75,38 @@ export class Progression {
     }
     if (hornHeld && !this.hornWas && me !== null) gained.push(...this.tracker.honk());
     this.hornWas = hornHeld;
-    if (this.notify) {
-      for (const def of gained) {
-        const reward = rewardText(def.id);
-        this.toaster.show(def.icon, 'Achievement unlocked', def.title, reward ? `${def.description} Unlocks: ${reward}.` : def.description);
-      }
-      // Items unlocked by medal counts have no achievement of their own.
-      for (const u of unlockedItems(this.unlockState())) {
-        const key = `${u.slot}:${u.item.id}`;
-        if (before.has(key) || u.item.unlock.kind !== 'medals') continue;
-        this.toaster.show('🎁', 'New unlock', `${u.slot === 'number' ? `#${u.item.label}` : u.item.label}`, `New ${SLOT_NOUN[u.slot]} for your racer card.`);
-      }
-    }
+    if (this.notify) this.announce(gained, before);
     return fresh;
+  }
+
+  /**
+   * An event only this screen knows about (a time-trial medal, a pass made
+   * while boosting): it feeds the local driver's achievements directly,
+   * without going through the host's event log. `quiet` records it without
+   * toasts, to seed progress earned before achievements existed.
+   */
+  record(body: RaceEventBody, me: number, quiet = false): void {
+    const before = this.unlockedKeys();
+    const gained = this.tracker.handle({ ...body, id: 0, t: 0 } as RaceEvent, me);
+    if (this.notify && !quiet) this.announce(gained, before);
+  }
+
+  private unlockedKeys(): Set<string> {
+    return new Set(unlockedItems(this.unlockState()).map((u) => `${u.slot}:${u.item.id}`));
+  }
+
+  /** Toast new achievements, and items unlocked by medal counts. */
+  private announce(gained: AchievementDef[], before: Set<string>): void {
+    for (const def of gained) {
+      const reward = rewardText(def.id);
+      this.toaster.show(def.icon, 'Achievement unlocked', def.title, reward ? `${def.description} Unlocks: ${reward}.` : def.description);
+    }
+    // Items unlocked by medal counts have no achievement of their own.
+    for (const u of unlockedItems(this.unlockState())) {
+      const key = `${u.slot}:${u.item.id}`;
+      if (before.has(key) || u.item.unlock.kind !== 'medals') continue;
+      this.toaster.show('🎁', 'New unlock', `${u.slot === 'number' ? `#${u.item.label}` : u.item.label}`, `New ${SLOT_NOUN[u.slot]} for your racer card.`);
+    }
   }
 
   // ---------- Achievements panel ----------

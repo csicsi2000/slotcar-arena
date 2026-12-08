@@ -1,4 +1,6 @@
 import { BUILTIN_MAPS } from '../track/builtinMaps';
+import { bestMedal, loadMedalBook } from '../game/Medals';
+import { progressEvents } from '../game/ProgressEvents';
 import { MapStore } from '../track/MapStore';
 import { TrackModel } from '../track/TrackModel';
 import { readMapFile, downloadMap } from '../track/MapFormat';
@@ -251,6 +253,7 @@ export class Game {
     // A locked cosmetic (progress reset, a profile from elsewhere) falls back.
     if (this.profile.cosmetics) this.profile.cosmetics = this.progress.allowed(this.profile.cosmetics);
     this.progress.awards.onChange(() => this.progress.refreshResultsAwards(this.snapshot, this.localId));
+    this.wireProgressHooks();
     this.createAuthority();
     window.addEventListener('resize', () => {
       if (this.settings.uiScale > 1) this.applyAccessibility();
@@ -1781,6 +1784,31 @@ export class Game {
   }
 
   // ---------- UI actions ----------
+
+  /**
+   * Connect the features that report progress to the achievements: medals
+   * won in time trial (seeded silently from the medal book first, so medals
+   * earned before achievements existed still count), passes made while
+   * boosting, and the party phones' Driver of the Day vote for the awards.
+   */
+  private wireProgressHooks(): void {
+    const book = loadMedalBook();
+    for (const map of BUILTIN_MAPS) {
+      const medal = bestMedal(map, book);
+      if (medal) this.progress.record({ type: 'medal', carId: this.localId, circuit: map.id, medal }, this.localId, true);
+    }
+    progressEvents.on('medalEarned', (e) => {
+      this.progress.record({ type: 'medal', carId: this.localId, circuit: e.mapId, medal: e.medal }, this.localId);
+    });
+    this.pushToPassHooks.onOvertake((e) => {
+      // DRS passes are part of the racing; the achievement is for boost.
+      if (this.spectator || e.kind !== 'boost' || e.carId !== this.localId) return;
+      this.progress.record({ type: 'boostOvertake', carId: e.carId, passedId: e.passedId }, this.localId);
+    });
+    this.social.onDotdResult((r) => {
+      this.setDriverOfTheDayVotes(r.totalVotes > 0 ? new Map(r.tally.map((t) => [t.carId, t.votes])) : null);
+    });
+  }
 
   /** Driver of the Day decided outside the stats (a host pick or the
    * phone vote): a car id, or null to go back to the computed pick. */
