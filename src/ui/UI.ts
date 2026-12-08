@@ -831,26 +831,28 @@ export class UI {
         <label class="profile-row"><span class="row-label">Name</span><input id="menu-name" maxlength="18" value="${esc(data.playerName)}" /></label>
         <div class="profile-row"><span class="row-label">Paint</span><div class="swatches">${swatches}</div></div>
         <div class="profile-row"><span class="row-label">Body</span><div class="designs">${designs}</div></div>
-        <div class="profile-row setup-row"><span class="row-label">Gearing${infoTip(GEAR_TIP)}</span>
-          <span class="setup-end">short</span>${setupSlider('gear', 'menu-gear', data.setup.gear, locked)}<span class="setup-end">long</span></div>
+        <div class="profile-setup">
+          <div class="profile-row setup-row"><span class="row-label">Gearing${infoTip(GEAR_TIP)}</span>
+            <span class="setup-end">short</span>${setupSlider('gear', 'menu-gear', data.setup.gear, locked)}<span class="setup-end">long</span></div>
+          <div class="profile-row setup-row"><span class="row-label">Magnet${infoTip(MAGNET_TIP)}</span>
+            <span class="setup-end">loose</span>${setupSlider('magnet', 'menu-magnet', data.setup.magnet, locked)}<span class="setup-end">strong</span></div>
+          <div class="profile-note">${data.setupLocked
+            ? 'Magnet and gearing are set by the host — every car in the room runs the same setup.'
+            : data.role === 'host' && data.sharedSetup
+              ? 'Your magnet and gearing apply to every driver in the room, so the race stays fair.'
+              : data.role === 'host'
+                ? 'Every driver tunes their own magnet and gearing.'
+                : data.role === 'guest'
+                  ? 'The host lets every driver tune their own car — this setup is yours.'
+                  : 'Saved in this browser — your setup is ready next time.'}</div>
+        </div>
         <details class="profile-details" id="profile-details" ${detailsOpen ? 'open' : ''}>
           <summary>
             <span class="summary-title">More customisation</span>
-            <span class="summary-hint">Finish · livery · number · horn · magnet</span>
+            <span class="summary-hint">Finish · livery · number · horn</span>
           </summary>
           <div class="profile-details-body">
             ${data.cosmeticsHtml ?? ''}
-            <div class="profile-row setup-row"><span class="row-label">Magnet${infoTip(MAGNET_TIP)}</span>
-              <span class="setup-end">loose</span>${setupSlider('magnet', 'menu-magnet', data.setup.magnet, locked)}<span class="setup-end">strong</span></div>
-            <div class="profile-note">${data.setupLocked
-              ? 'Magnet and gearing are set by the host — every car in the room runs the same setup.'
-              : data.role === 'host' && data.sharedSetup
-                ? 'Your magnet and gearing apply to every driver in the room, so the race stays fair.'
-                : data.role === 'host'
-                  ? 'Every driver tunes their own magnet and gearing.'
-                  : data.role === 'guest'
-                    ? 'The host lets every driver tune their own car — this setup is yours.'
-                    : 'Saved in this browser — your setup is ready next time.'}</div>
           </div>
         </details>
         ${medals}

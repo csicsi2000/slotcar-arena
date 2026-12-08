@@ -918,7 +918,10 @@ html.mobile-ui .mobile-small.horn-hold { touch-action: none; }
 .design-chip:hover { color: var(--text); }
 .design-chip.active { color: #04121a; background: var(--accent); border-color: var(--accent); }
 .profile-note { font-size: 10px; color: var(--muted); letter-spacing: .03em; }
-/* Paint, body and setup fold away so the garage card stays compact. */
+/* The garage splits into bands — identity, car setup, then the cosmetics
+ * drawer — each with its own divider so the rows don't blur into one list. */
+.profile-setup { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
+/* Cosmetics fold away so the garage card stays compact. */
 .profile-details { border-top: 1px solid var(--line); padding-top: 10px; }
 .profile-details > summary {
   display: flex; align-items: baseline; gap: 8px; cursor: pointer; list-style: none;
