@@ -2,6 +2,7 @@ import { CAR_COLORS, CAR_DESIGNS, formatTime, type CarVisual, type RaceSnapshot,
 import type { BroadcastMoment, DirectorCall, TimingRow } from '../game/Broadcast';
 import type { TrackModel } from '../track/TrackModel';
 import { qrSvg } from './qr';
+import { towerSectorsHtml } from './ProgressUi';
 import './party.css';
 
 function esc(s: string): string {
@@ -355,6 +356,7 @@ export class BroadcastHud {
         <span class="c" style="background:${colorOf(car.colorIndex)}"></span>
         <span class="n">${esc(car.name)}${data.robots.has(car.id) ? '<small>AI</small>' : ''}</span>
         ${up}${purple}${status}
+        ${towerSectorsHtml(car.sectors)}
         <span class="g">${esc(gap)}</span>
       </div>`;
     }).join('');

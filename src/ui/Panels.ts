@@ -5,6 +5,9 @@ import {
 } from '../core/Settings';
 import { standings, type ChampionshipState } from '../game/Championship';
 import type { GhostLap } from '../game/Ghost';
+import type { Medal, MedalTimes } from '../game/Medals';
+import { GHOST_TARGETS, type GhostTarget } from '../game/TimeTrial';
+import { medalTargetsHtml } from './ProgressUi';
 
 /**
  * The newer screens — settings, tutorial, championship, time trial, the
@@ -362,7 +365,13 @@ export function showChampionship(
 
 export function showTimeTrial(
   api: ModalApi,
-  info: { mapName: string; best: GhostLap | null; rival: GhostLap | null },
+  info: {
+    mapName: string; best: GhostLap | null; rival: GhostLap | null;
+    /** Medal targets (null while they are being worked out), the best medal
+     * held, and which ghost the delta races against. */
+    medals?: { times: MedalTimes | null; held: Medal | null; heldLap: number | null; pending: boolean };
+    target?: GhostTarget;
+  },
 ): void {
   const ghostLine = (g: GhostLap | null, empty: string) => g
     ? `<b>${formatTime(g.lapTime)}</b> by ${esc(g.driver)}${g.date ? ` <span class="hint">· ${new Date(g.date).toLocaleDateString()}</span>` : ''}`
@@ -372,6 +381,11 @@ export function showTimeTrial(
     <p class="hint">Just you and the clock: no rivals, no fuel or tyre wear. Your best lap is saved as a ghost car you race against next time; the live delta shows whether you are ahead (green) or behind (red).</p>
     <div class="setting-row"><span>Your best ghost</span><span>${ghostLine(info.best, 'No lap yet')}</span></div>
     <div class="setting-row"><span>Rival ghost</span><span>${ghostLine(info.rival, 'None — import a friend\'s ghost file')}</span></div>
+    ${info.medals ? `<h3 class="tt-sub">Medals</h3><div id="tt-medals">${medalTargetsHtml(info.medals.times, info.medals.held, info.medals.pending, info.medals.heldLap)}</div>` : ''}
+    ${info.target ? `<div class="setting-row"><span>Race against</span><span class="tt-target" role="group" aria-label="Ghost to race against">${GHOST_TARGETS.map((t) => {
+      const available = t.id === 'best' ? !!info.best : t.id === 'rival' ? !!info.rival : !!info.medals?.times;
+      return `<button class="btn small ${info.target === t.id ? 'on' : ''}" data-tt-target="${t.id}" aria-pressed="${info.target === t.id}" ${available ? '' : 'disabled'}>${esc(t.label)}</button>`;
+    }).join('')}</span></div>` : ''}
     <div class="modal-actions">
       <button class="btn primary" data-tt="start">Start time trial</button>
       ${info.best ? '<button class="btn" data-tt="export">Export my ghost</button>' : ''}
@@ -382,8 +396,27 @@ export function showTimeTrial(
   modal.querySelectorAll<HTMLButtonElement>('[data-tt]').forEach((b) => {
     b.onclick = () => api.emit(`tt-${b.dataset.tt}`);
   });
+  modal.querySelectorAll<HTMLButtonElement>('[data-tt-target]').forEach((b) => {
+    b.onclick = () => {
+      api.emit('tt-target', b.dataset.ttTarget);
+      modal.querySelectorAll<HTMLButtonElement>('[data-tt-target]').forEach((o) => {
+        o.classList.toggle('on', o === b);
+        o.setAttribute('aria-pressed', String(o === b));
+      });
+    };
+  });
   const file = modal.querySelector<HTMLInputElement>('#tt-file')!;
   file.onchange = () => { if (file.files?.[0]) api.emit('tt-import', file.files[0]); };
+}
+
+/** Refresh the medal targets of an open time-trial panel (they may only
+ * become known after the reference lap has been simulated). */
+export function refreshTimeTrialMedals(medals: { times: MedalTimes | null; held: Medal | null; heldLap: number | null; pending: boolean }): void {
+  const el = typeof document === 'undefined' ? null : document.getElementById('tt-medals');
+  if (!el) return;
+  el.innerHTML = medalTargetsHtml(medals.times, medals.held, medals.pending, medals.heldLap);
+  const medalBtn = document.querySelector<HTMLButtonElement>('[data-tt-target="medal"]');
+  if (medalBtn) medalBtn.disabled = !medals.times;
 }
 
 // ---------- Replay bar ----------
