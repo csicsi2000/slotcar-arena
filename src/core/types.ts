@@ -1,5 +1,7 @@
 /** Shared types used across every subsystem. */
 
+import type { SectorTimes } from '../game/Sectors';
+
 export interface Vec2 {
   x: number;
   z: number;
@@ -368,6 +370,9 @@ export interface CarVisual {
   /** Tyre temperature, 0 cold … 1 working (unset = warm). Tyres cool off
    * behind the safety car and cost a little grip until they come back in. */
   tyreTemp?: number;
+  /** Sector splits and their colours, timed on the host (see Sectors.ts).
+   * Older hosts omit them. */
+  sectors?: SectorTimes;
 }
 
 export type SessionType = 'practice' | 'qualifying' | 'race';
@@ -394,6 +399,8 @@ export interface SessionState {
   /** Joker-lap race: no fuel burn or tyre wear, but every car must serve one
    * pit stop (the joker) before the flag. Older hosts omit it. */
   joker?: boolean;
+  /** Fastest split of anyone per sector this session (0 = none yet). */
+  bestSectors?: number[];
 }
 
 /** Race format: the classic fuel-and-tyres race, or a karting-style joker
