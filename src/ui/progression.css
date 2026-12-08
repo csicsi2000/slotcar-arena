@@ -30,7 +30,7 @@ html.reduce-motion .ach-toast.leaving { transition: none; }
 .ach-summary .ach-bar { flex: 1; min-width: 160px; }
 .ach-filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
 .ach-cat { margin: 14px 0 6px; font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
-.ach-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+.ach-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
 .ach-card {
   display: grid; grid-template-columns: 40px 1fr; gap: 4px 10px; align-items: start;
   padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255,255,255,.03);
