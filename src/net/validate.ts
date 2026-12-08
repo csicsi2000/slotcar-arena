@@ -1,4 +1,6 @@
 import { cleanProfileId } from '../core/Profile';
+import { isReactionId } from './Reactions';
+import type { WirePicks } from './socialMessages';
 import type {
   CarSetup, CarVisual, GameEvent, MapDefinition, RaceSnapshot, ResultRow, SafetyCarState,
   SessionState, SessionType, WeekendStage,
@@ -248,6 +250,35 @@ function sanitizeMap(raw: unknown): MapDefinition | null {
   return result.ok && result.map ? result.map : null;
 }
 
+/** Social lists (picks, leaderboards, candidates) never run longer than this. */
+const MAX_LIST = 32;
+
+/** A car id from the wire: a finite, non-negative integer, or undefined. */
+function carId(value: unknown): number | undefined {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return undefined;
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.min(9999, Math.trunc(n))) : undefined;
+}
+
+/** The prediction categories that carry a valid car id. */
+function wirePicks(r: Record<string, unknown> | null): WirePicks {
+  const out: WirePicks = {};
+  if (!r) return out;
+  for (const key of ['winner', 'deslot', 'fastest'] as const) {
+    const id = carId(r[key]);
+    if (id !== undefined) out[key] = id;
+  }
+  return out;
+}
+
+function list<T>(value: unknown, map: (item: Record<string, unknown>) => T | null): T[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, MAX_LIST).map((item) => {
+    const o = obj(item);
+    return o ? map(o) : null;
+  }).filter((x): x is T => x !== null);
+}
+
 /**
  * Rebuild a message from untrusted JSON, or return null when it cannot be
  * understood. Optional fields are only kept when they are valid.
@@ -369,6 +400,76 @@ export function validateNetMessage(raw: unknown): NetMessage | null {
         type: 'state', snapshot, ...(Number.isFinite(Number(r.n)) ? { n: Math.max(0, int(r.n)) } : {}),
       } : null;
     }
+    // ----- Social: predictions, reactions, Driver of the Day -----
+    case 'predict': {
+      const picks = wirePicks(r);
+      return Object.keys(picks).length ? { type: 'predict', ...picks } : null;
+    }
+    case 'predict-state': {
+      const last = obj(r.last);
+      return {
+        type: 'predict-state',
+        open: bool(r.open),
+        round: Math.max(1, Math.min(1e6, int(r.round, 1))),
+        picks: list(r.picks, (p) => (typeof p.name === 'string' ? { name: str(p.name), ...wirePicks(p) } : null)),
+        board: list(r.board, (b) => (typeof b.name === 'string' ? {
+          name: str(b.name),
+          points: Math.max(0, Math.min(1e6, int(b.points))),
+          races: Math.max(0, Math.min(1e6, int(b.races))),
+        } : null)),
+        ...(obj(r.mine) ? { mine: wirePicks(obj(r.mine)) } : {}),
+        ...(last ? {
+          last: {
+            winner: str(last.winner), deslot: str(last.deslot), fastest: str(last.fastest),
+            scores: list(last.scores, (x) => (typeof x.name === 'string'
+              ? { name: str(x.name), points: Math.max(0, Math.min(1e6, int(x.points))) } : null)),
+          },
+        } : {}),
+      };
+    }
+    case 'react':
+      return isReactionId(r.id) ? { type: 'react', id: r.id } : null;
+    case 'reaction':
+      if (!isReactionId(r.id) || typeof r.name !== 'string') return null;
+      return {
+        type: 'reaction', id: r.id, name: str(r.name),
+        ...(Number.isFinite(Number(r.colorIndex)) ? { colorIndex: Math.max(0, Math.min(63, int(r.colorIndex))) } : {}),
+      };
+    case 'dotd-vote': {
+      const id = carId(r.carId);
+      return id === undefined ? null : { type: 'dotd-vote', carId: id };
+    }
+    case 'dotd': {
+      const mine = carId(r.mine);
+      const winner = carId(r.winner);
+      return {
+        type: 'dotd',
+        open: bool(r.open),
+        endsIn: Math.max(0, Math.min(60, num(r.endsIn))),
+        candidates: list(r.candidates, (c) => {
+          const id = carId(c.carId);
+          return id === undefined || typeof c.name !== 'string' ? null
+            : { carId: id, name: str(c.name), colorIndex: Math.max(0, Math.min(63, int(c.colorIndex))) };
+        }),
+        ...(mine !== undefined ? { mine } : {}),
+        ...(winner !== undefined ? { winner } : {}),
+        ...(Array.isArray(r.tally) ? {
+          tally: list(r.tally, (t) => {
+            const id = carId(t.carId);
+            return id === undefined ? null : { carId: id, votes: Math.max(0, Math.min(1e4, int(t.votes))) };
+          }),
+        } : {}),
+      };
+    }
+    case 'drivers':
+      return {
+        type: 'drivers',
+        list: list(r.list, (d) => {
+          const id = carId(d.carId);
+          const pid = cleanProfileId(d.pid);
+          return id === undefined || !pid ? null : { carId: id, pid, name: str(d.name) };
+        }),
+      };
     default:
       return null;
   }

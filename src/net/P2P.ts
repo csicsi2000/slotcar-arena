@@ -4,6 +4,7 @@ import type { Handshake } from './signalling';
 import { generateRoomCode, normaliseRoomCode } from './signalling';
 import { validateNetMessage } from './validate';
 import { SnapshotDecoder } from './SnapshotDelta';
+import type { SocialMessage } from './socialMessages';
 import type { DataConnection, Peer as PeerJsPeer, PeerError } from 'peerjs';
 
 export type P2PRole = 'host' | 'guest';
@@ -70,7 +71,9 @@ export type NetMessage =
   | { type: 'notice'; text: string; kind?: 'info' | 'warn' | 'good' }
   /** Host → guest: a race event the guest missed while it was away, replayed
    * after a resume handshake. */
-  | { type: 'missed'; events: { text: string; kind: 'info' | 'warn' | 'penalty' | 'good' }[] };
+  | { type: 'missed'; events: { text: string; kind: 'info' | 'warn' | 'penalty' | 'good' }[] }
+  /** Predictions, reactions, Driver of the Day and driver ids (socialMessages.ts). */
+  | SocialMessage;
 
 export interface P2PHandlers {
   onMessage(peerId: number, msg: NetMessage): void;

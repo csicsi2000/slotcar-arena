@@ -6,6 +6,7 @@ import { mapChecksum } from '../track/MapFormat';
 import { P2P, type NetMessage } from './P2P';
 import { normaliseRoomCode, RoomSignaller, signallingConfig, type SignallingConfig } from './signalling';
 import { Roster } from './Roster';
+import { isSocialMessage, type SocialMessage } from './socialMessages';
 
 /** Car id of a guest who joined only to watch. */
 export const SPECTATOR_ID = -1;
@@ -76,6 +77,13 @@ export interface NetHost {
   onHostGone(code: string | null): void;
   /** The link state changed (reconnecting started or ended). */
   linkChanged(): void;
+
+  // ----- Both -----
+  /** A prediction, reaction, Driver of the Day or driver-id message
+   * (already validated). The host gets the guests' side, guests the host's. */
+  onSocial?(peerId: number, msg: SocialMessage): void;
+  /** Host: a peer left (after the roster dropped it). */
+  peerLeft?(peerId: number): void;
 }
 
 /** Network health for the overlay. */
@@ -520,6 +528,7 @@ export class NetSession {
 
   private onPeerDisconnected(peerId: number): void {
     const left = this.roster.drop(peerId);
+    this.host.peerLeft?.(peerId);
     if (left.kind === 'spectator') {
       this.host.peersChanged();
       this.host.playersChanged();
@@ -541,6 +550,12 @@ export class NetSession {
   private onMessage(peerId: number, msg: NetMessage): void {
     const host = this.host;
     const roster = this.roster;
+    if (isSocialMessage(msg)) {
+      // Guest-sent social messages only count from a peer that has joined.
+      const fromGuest = msg.type === 'predict' || msg.type === 'react' || msg.type === 'dotd-vote';
+      if (fromGuest ? this._role === 'host' && roster.knows(peerId) : this._role === 'guest') host.onSocial?.(peerId, msg);
+      return;
+    }
     switch (msg.type) {
       case 'hello': {
         if (this._role !== 'host' || !this._p2p || roster.knows(peerId)) return;
@@ -551,7 +566,7 @@ export class NetSession {
         }
         if (msg.spectator) {
           const name = cleanName(msg.name) || 'Spectator';
-          roster.addSpectator(peerId, name);
+          roster.addSpectator(peerId, name, msg.pid, msg.token);
           this._p2p.send(peerId, this.mapMessage(host.currentMap()));
           this.encoder.forceKey();
           this._p2p.send(peerId, {
