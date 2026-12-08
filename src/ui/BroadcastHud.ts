@@ -1,5 +1,6 @@
 import { CAR_COLORS, CAR_DESIGNS, formatTime, type CarVisual, type RaceSnapshot, type ResultRow } from '../core/types';
 import type { BroadcastMoment, DirectorCall, TimingRow } from '../game/Broadcast';
+import { pursuitResultText } from '../game/Pursuit';
 import type { TrackModel } from '../track/TrackModel';
 import { qrSvg } from './qr';
 import './party.css';
@@ -233,14 +234,19 @@ export class BroadcastHud {
     else clock = shortClock(s.clock);
     setText($('bc-clock'), s.phase === 'countdown' || s.phase === 'finished' ? '' : clock);
     const lapNow = Math.min(s.totalLaps || Infinity, Math.max(1, leader?.lap ?? 1));
-    setText($('bc-lap'), race
-      ? s.totalLaps > 0 ? `LAP ${s.phase === 'countdown' ? 1 : lapNow}/${s.totalLaps}` : `LAP ${lapNow}`
-      : s.type === 'qualifying' ? 'QUALIFYING' : 'PRACTICE');
+    const chase = race ? s.pursuit : undefined;
+    setText($('bc-lap'), chase
+      ? `LAP ${Math.min(chase.lapLimit, Math.max(1, chase.lap))}/${chase.lapLimit}`
+      : race
+        ? s.totalLaps > 0 ? `LAP ${s.phase === 'countdown' ? 1 : lapNow}/${s.totalLaps}` : `LAP ${lapNow}`
+        : s.type === 'qualifying' ? 'QUALIFYING' : 'PRACTICE');
 
     const flag = $('bc-flag');
-    if (s.phase === 'finished' && race) { setText(flag, 'CHEQUERED FLAG'); setClass(flag, 'bc-flag chequered'); setStyle(flag, 'display', ''); }
+    if (s.phase === 'finished' && race) { setText(flag, chase ? 'PURSUIT OVER' : 'CHEQUERED FLAG'); setClass(flag, 'bc-flag chequered'); setStyle(flag, 'display', ''); }
     else if (snap.safety.active) { setText(flag, 'SAFETY CAR'); setClass(flag, 'bc-flag sc'); setStyle(flag, 'display', ''); }
-    else if (race && s.phase === 'running' && s.totalLaps > 0 && leader && leader.lap === s.totalLaps && !leader.finished) {
+    else if (chase && s.phase === 'running' && chase.lap >= chase.lapLimit) {
+      setText(flag, 'FINAL LAP'); setClass(flag, 'bc-flag final'); setStyle(flag, 'display', '');
+    } else if (race && !chase && s.phase === 'running' && s.totalLaps > 0 && leader && leader.lap === s.totalLaps && !leader.finished) {
       setText(flag, 'FINAL LAP'); setClass(flag, 'bc-flag final'); setStyle(flag, 'display', '');
     } else setStyle(flag, 'display', 'none');
 
@@ -331,11 +337,17 @@ export class BroadcastHud {
     const list = race ? order : [...order].sort((a, b) => (a.bestLap || 1e9) - (b.bestLap || 1e9));
     const fastest = Math.min(...order.map((c) => c.bestLap || Infinity));
     const top = list[0];
-    setText($(this.el, 'bc-tower-mode'), race ? (this.towerMode === 'interval' ? 'Interval' : 'Gap to leader') : 'Best lap');
+    const chase = race ? s.pursuit : undefined;
+    setText($(this.el, 'bc-tower-mode'), chase ? 'Gap to target' : race ? (this.towerMode === 'interval' ? 'Interval' : 'Gap to leader') : 'Best lap');
     const rowsHtml = list.map((car, i) => {
       const r = rowsById.get(car.id);
+      const caught = !!chase && !!car.pursuit?.out;
       let gap: string;
-      if (race && (s.phase === 'countdown' || s.phase === 'idle')) {
+      if (chase && s.phase !== 'countdown' && s.phase !== 'idle') {
+        // Pursuit: the time to the car each driver hunts; caught cars are out.
+        gap = caught ? '' : chase.winner === car.id ? 'Winner'
+          : car.pursuitGap ? `→ ${car.pursuitGap.time.toFixed(2)}s` : '';
+      } else if (race && (s.phase === 'countdown' || s.phase === 'idle')) {
         // On the grid there are no gaps yet: show the starting order.
         gap = i === 0 ? 'Pole' : '';
       } else if (race) {
@@ -344,7 +356,9 @@ export class BroadcastHud {
       } else {
         gap = !car.bestLap ? 'No time' : i === 0 ? formatTime(car.bestLap).replace(/^00:/, '') : `+${(car.bestLap - top.bestLap).toFixed(3)}`;
       }
-      const status = car.deslotted ? '<em class="out">OUT</em>'
+      const status = caught ? '<em class="out">OUT</em>'
+        : chase && car.finished ? ''
+        : car.deslotted ? '<em class="out">OUT</em>'
         : car.inPit ? '<em class="pit">PIT</em>'
           : car.finished && race ? '<em class="fin">FIN</em>' : '';
       const purple = Number.isFinite(fastest) && car.bestLap > 0 && car.bestLap === fastest && race ? '<i class="fl" title="Fastest lap"></i>' : '';
@@ -368,11 +382,18 @@ export class BroadcastHud {
   private cardHtml(car: CarVisual, data: BroadcastData, byId: Map<number, CarVisual>): string {
     const s = data.snap.session;
     const race = s.type === 'race';
-    const lap = Math.min(s.totalLaps || Infinity, Math.max(1, car.lap));
+    const chase = race ? s.pursuit : undefined;
+    const lap = chase ? Math.min(chase.lapLimit, Math.max(1, chase.lap)) : Math.min(s.totalLaps || Infinity, Math.max(1, car.lap));
+    const laps = chase ? chase.lapLimit : s.totalLaps;
     const design = CAR_DESIGNS[car.design ?? 0] ?? '';
     const other = data.call.otherId !== null ? byId.get(data.call.otherId) : undefined;
     const row = data.rows.find((r) => r.id === car.id);
-    const vs = other && race
+    // Pursuit: who this car hunts and who hunts it, with the time gaps.
+    const hunted = chase && car.pursuit && !car.pursuit.out ? byId.get(car.pursuit.target) : undefined;
+    const hunter = chase && car.pursuit && !car.pursuit.out ? byId.get(car.pursuit.chaser) : undefined;
+    const vs = chase
+      ? `${hunted && hunted.id !== car.id ? `<div class="bc-vs"><span class="c" style="background:${colorOf(hunted.colorIndex)}"></span>Hunting ${esc(hunted.name)}${car.pursuitGap ? ` · ${car.pursuitGap.time.toFixed(2)} s` : ''}</div>` : ''}${hunter && hunter.id !== car.id && hunter.id !== hunted?.id ? `<div class="bc-vs"><span class="c" style="background:${colorOf(hunter.colorIndex)}"></span>Hunted by ${esc(hunter.name)}${hunter.pursuitGap ? ` · ${hunter.pursuitGap.time.toFixed(2)} s` : ''}</div>` : ''}`
+      : other && race
       ? `<div class="bc-vs"><span class="c" style="background:${colorOf(other.colorIndex)}"></span>${esc(other.name)} <b>P${other.position}</b>${row?.interval !== null && row?.interval !== undefined ? ` · gap ${row.interval.toFixed(3)} s` : ''}</div>`
       : '';
     const bar = (v: number, cls: string) => `<span class="bc-meter ${cls}"><i style="width:${Math.round(Math.max(0, Math.min(1, v)) * 100)}%"></i></span>`;
@@ -382,11 +403,11 @@ export class BroadcastHud {
         <div class="bc-card-name"><span class="c" style="background:${colorOf(car.colorIndex)}"></span>${esc(car.name)}<small>${esc(design)}</small></div>
         <div class="bc-card-stats">
           <span><small>Speed</small><b>${Math.round(car.speed * 3.6)}<em>km/h</em></b></span>
-          ${race ? `<span><small>Lap</small><b>${lap}${s.totalLaps ? `<em>/${s.totalLaps}</em>` : ''}</b></span>` : ''}
+          ${race ? `<span><small>Lap</small><b>${lap}${laps ? `<em>/${laps}</em>` : ''}</b></span>` : ''}
           <span><small>Last</small><b>${car.lastLap ? car.lastLap.toFixed(3) : '–'}</b></span>
           <span><small>Best</small><b>${car.bestLap ? car.bestLap.toFixed(3) : '–'}</b></span>
-          <span><small>Tyres</small>${bar(1 - car.wear, car.wear > 0.7 ? 'low' : '')}</span>
-          <span><small>Fuel</small>${bar(car.fuel, car.fuel < 0.2 ? 'low' : '')}</span>
+          ${chase ? '' : `<span><small>Tyres</small>${bar(1 - car.wear, car.wear > 0.7 ? 'low' : '')}</span>
+          <span><small>Fuel</small>${bar(car.fuel, car.fuel < 0.2 ? 'low' : '')}</span>`}
         </div>
         ${vs}
       </div>`;
@@ -478,6 +499,7 @@ export class BroadcastHud {
     const total = (r: ResultRow) => r.totalTime + r.penaltyTime;
     const gap = (r: ResultRow, i: number): string => {
       if (!race) return r.bestLap ? (i === 0 ? formatTime(r.bestLap) : `+${(r.bestLap - winner.bestLap).toFixed(3)}`) : 'No time';
+      if (r.pursuit) return esc(pursuitResultText(r));
       if (i === 0) return r.finished ? formatTime(total(r)) : `${r.laps} laps`;
       if (!r.finished) return winner && r.laps < winner.laps ? `+${winner.laps - r.laps} lap${winner.laps - r.laps > 1 ? 's' : ''}` : 'DNF';
       if (r.laps < winner.laps) return `+${winner.laps - r.laps} lap${winner.laps - r.laps > 1 ? 's' : ''}`;
