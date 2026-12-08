@@ -38,6 +38,8 @@ export interface GameSettings {
   uiScale: number;
   /** Bold, numbered car markers that never rely on colour alone. */
   contrastMarkers: boolean;
+  /** Hide emoji reactions (and the bar that sends them) on this screen. */
+  hideReactions: boolean;
 }
 
 export const UI_SCALES = [0.85, 1, 1.15, 1.3] as const;
@@ -75,6 +77,7 @@ export function defaultSettings(): GameSettings {
     reduceMotion: 'auto',
     uiScale: 1,
     contrastMarkers: false,
+    hideReactions: false,
   };
 }
 
@@ -132,6 +135,7 @@ export function sanitizeSettings(raw: unknown): GameSettings {
     reduceMotion: r.reduceMotion === 'on' || r.reduceMotion === 'off' ? r.reduceMotion : 'auto',
     uiScale: UI_SCALES.includes(r.uiScale) ? r.uiScale : 1,
     contrastMarkers: r.contrastMarkers === true,
+    hideReactions: r.hideReactions === true,
   };
 }
 

@@ -1,0 +1,127 @@
+/* ---------- Social: reactions, predictions, head to head, Driver of the Day ---------- */
+
+/* Floating reactions over the HUD or the big screen. */
+.sx-layer { position: absolute; inset: 0; z-index: 5; pointer-events: none; overflow: hidden; }
+.sx-float {
+  position: absolute; bottom: 10%; display: flex; align-items: center; gap: 6px;
+  animation: sx-rise 3.2s cubic-bezier(.25,.7,.4,1) forwards; will-change: transform, opacity;
+}
+.sx-float .sx-emoji { font-size: 34px; line-height: 1; filter: drop-shadow(0 4px 10px rgba(0,0,0,.45)); }
+.sx-float .sx-name {
+  font: 700 12px 'Inter', sans-serif; color: #fff; background: rgba(8,11,18,.78); padding: 2px 8px; border-radius: 99px;
+  box-shadow: inset 3px 0 0 var(--paint, #cfd8e8); white-space: nowrap; max-width: 14em; overflow: hidden; text-overflow: ellipsis;
+}
+.sx-float.big .sx-emoji { font-size: clamp(40px, 4.4vw, 84px); }
+.sx-float.big .sx-name { font-size: clamp(13px, 1.1vw, 22px); padding: .15em .7em; }
+@keyframes sx-rise {
+  0% { transform: translateY(20px) scale(.6); opacity: 0; }
+  12% { transform: translateY(0) scale(1.08); opacity: 1; }
+  75% { opacity: 1; }
+  100% { transform: translateY(-46vh) scale(1); opacity: 0; }
+}
+/* Reduced motion: no travel, a brief fade in place. More specific than the
+ * global reduce-motion rule, so this one short fade survives it. */
+.sx-float.still { animation: none; opacity: 0; transition: opacity .3s ease; }
+.sx-float.still.in { opacity: 1; }
+html.reduce-motion .sx-float.still { transition: opacity .3s ease !important; }
+
+/* The reaction bar: a toggle that opens a row of six. */
+.sx-react {
+  position: absolute; left: 18px; top: 46%; z-index: 7; display: flex; align-items: center; gap: 6px; pointer-events: none;
+}
+.sx-react button { pointer-events: auto; }
+.sx-react-toggle, .sx-react-btn {
+  width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--line, rgba(140,170,215,.18));
+  background: rgba(14,19,29,.86); font-size: 21px; line-height: 1; cursor: pointer; display: grid; place-items: center;
+  box-shadow: 0 6px 18px rgba(0,0,0,.4); padding: 0;
+}
+.sx-react-btn:active { transform: scale(.9); }
+.sx-react-list { display: none; gap: 6px; }
+.sx-react.open .sx-react-list { display: flex; }
+.sx-react.open .sx-react-toggle { border-color: var(--accent, #2ee6ff); }
+html.mobile-ui .sx-react { left: calc(196px + env(safe-area-inset-left)); top: calc(8px + env(safe-area-inset-top)); }
+html.mobile-ui .sx-react-toggle, html.mobile-ui .sx-react-btn { width: 36px; height: 36px; font-size: 19px; }
+html.mobile-ui .sx-float .sx-emoji { font-size: 28px; }
+
+/* Lobby and results cards. */
+.sx-card {
+  margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line, rgba(140,170,215,.18)); border-radius: 12px;
+  background: rgba(10,14,22,.55);
+}
+.sx-card h3 { margin: 0 0 8px; font: 700 15px 'Rajdhani', sans-serif; letter-spacing: .06em; text-transform: uppercase; }
+.sx-card h3 small { margin-left: 6px; font: 600 11px 'Inter', sans-serif; letter-spacing: 0; text-transform: none; color: var(--muted, #8d9ab1); }
+.sx-card h4 { margin: 10px 0 4px; font: 700 11px 'Inter', sans-serif; letter-spacing: .12em; text-transform: uppercase; color: var(--muted, #8d9ab1); }
+.sx-hint { font-size: 12px; color: var(--muted, #8d9ab1); line-height: 1.45; }
+.sx-pick-cat { margin-bottom: 8px; }
+.sx-cat-label { display: block; font: 700 11px 'Inter', sans-serif; letter-spacing: .1em; text-transform: uppercase; color: var(--muted, #8d9ab1); margin-bottom: 4px; }
+.sx-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.sx-chip {
+  padding: 6px 10px 6px 12px; border-radius: 99px; border: 1px solid var(--line, rgba(140,170,215,.18)); cursor: pointer;
+  background: rgba(255,255,255,.05); color: var(--text, #e8eef8); font: 600 13px 'Inter', sans-serif;
+  box-shadow: inset 4px 0 0 var(--paint, #8d9ab1);
+}
+.sx-chip.on { background: rgba(46,230,255,.18); border-color: var(--accent, #2ee6ff); color: #fff; }
+.sx-chip:disabled { opacity: .5; cursor: default; }
+.sx-chip:disabled.on { opacity: 1; }
+.sx-picks-list { display: flex; flex-direction: column; gap: 4px; }
+.sx-pick-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.sx-pick-row b { min-width: 7em; font-family: 'Rajdhani', sans-serif; font-size: 16px; }
+.sx-pick { display: inline-flex; align-items: center; gap: 4px; color: var(--text, #e8eef8); }
+.sx-pick i, .sx-bc-picks i {
+  font-style: normal; font: 700 9px 'Inter', sans-serif; letter-spacing: .1em; padding: 1px 5px; border-radius: 4px;
+  background: rgba(255,255,255,.1); color: var(--muted, #8d9ab1);
+}
+.sx-score { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; padding: 2px 0; }
+.sx-score b { font-variant-numeric: tabular-nums; }
+.sx-h2h { font-size: 13px; padding: 2px 0; }
+.sx-last-row { font-size: 12px; line-height: 1.5; color: var(--text, #e8eef8); }
+.sx-results { margin-top: 12px; }
+
+/* Big screen: who picked what, under the start lights. */
+.sx-bc-picks {
+  position: absolute; left: 50%; top: 30vh; transform: translateX(-50%); z-index: 3; pointer-events: none;
+  font: 600 clamp(12px, .9vw, 20px) 'Rajdhani', 'Inter', sans-serif; color: #fff;
+  background: rgba(8,11,18,.88); border-radius: 10px; padding: .5em .9em .6em; box-shadow: 0 14px 40px rgba(0,0,0,.5);
+  min-width: 26em; max-width: 60vw;
+}
+.sx-bcp-head { font: 700 .62em 'Inter', sans-serif; letter-spacing: .16em; text-transform: uppercase; color: #9fb0cc; margin-bottom: .3em; }
+.sx-bcp-row { display: flex; align-items: center; gap: .9em; padding: .12em 0; border-top: 1px solid rgba(255,255,255,.06); white-space: nowrap; }
+.sx-bcp-row b { min-width: 7em; text-transform: uppercase; letter-spacing: .03em; overflow: hidden; text-overflow: ellipsis; }
+.sx-bcp-row span { display: inline-flex; align-items: center; gap: .3em; min-width: 8em; overflow: hidden; text-overflow: ellipsis; }
+.sx-bcp-row em { display: inline-block; width: .3em; height: 1em; border-radius: 2px; }
+.sx-bcp-more { font-size: .8em; color: #9fb0cc; margin-top: .2em; }
+
+/* Party classification: vote, prediction scores, records. */
+.bc-social:empty { display: none; }
+.bc-social { display: flex; flex-wrap: wrap; gap: .8em; margin-top: 1em; }
+.sx-dotd-bc, .sx-bc-block {
+  flex: 1 1 12em; background: rgba(255,255,255,.05); border-radius: 10px; padding: .55em .8em; min-width: 0;
+}
+.sx-dotd-bc small, .sx-bc-block small { display: block; font: 700 .62em 'Inter', sans-serif; letter-spacing: .14em; text-transform: uppercase; color: #9fb0cc; margin-bottom: .2em; }
+.sx-dotd-bc { display: flex; flex-direction: column; align-items: flex-start; background: linear-gradient(135deg, rgba(255,210,59,.18), rgba(180,107,255,.16)); }
+.sx-dotd-bc b { font-size: 1.5em; text-transform: uppercase; letter-spacing: .03em; }
+.sx-dotd-bc em { font-style: normal; color: #cfd8e8; font-size: .9em; }
+.sx-dotd-clock { font-size: 2.2em; font-weight: 700; color: #ffd23b; font-variant-numeric: tabular-nums; line-height: 1; }
+.sx-bc-block .sx-score, .sx-bc-block .sx-h2h { font-size: .95em; }
+
+/* Phone: the Driver of the Day card, above the results. */
+.sx-phone-vote {
+  position: absolute; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 8;
+  width: min(560px, 92vw); max-height: 70vh; overflow: auto; pointer-events: auto;
+  background: rgba(14,19,29,.97); border: 1px solid rgba(255,210,59,.45); border-radius: 14px; padding: 10px 14px 12px;
+  box-shadow: 0 20px 60px rgba(0,0,0,.6); color: var(--text, #e8eef8);
+}
+.sx-vote-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.sx-vote-head b { font: 700 18px 'Rajdhani', sans-serif; letter-spacing: .06em; text-transform: uppercase; color: #ffd23b; }
+.sx-vote-clock { font: 700 22px 'Rajdhani', sans-serif; font-variant-numeric: tabular-nums; }
+.sx-vote-close { background: none; border: 0; color: var(--muted, #8d9ab1); font-size: 18px; cursor: pointer; }
+.sx-vote-hint { margin: 4px 0 8px; font-size: 12px; color: var(--muted, #8d9ab1); }
+.sx-vote-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.sx-vote-btn {
+  flex: 1 1 40%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line, rgba(140,170,215,.18));
+  background: rgba(255,255,255,.05); color: #fff; font: 700 16px 'Rajdhani', sans-serif; text-align: left; cursor: pointer;
+  box-shadow: inset 5px 0 0 var(--paint, #8d9ab1);
+}
+.sx-vote-btn.on { background: rgba(255,210,59,.2); border-color: #ffd23b; }
+.sx-vote-winner { display: flex; align-items: center; gap: 8px; font: 700 24px 'Rajdhani', sans-serif; margin-top: 6px; }
+.sx-vote-winner em { display: inline-block; width: 6px; height: 1.1em; border-radius: 2px; }

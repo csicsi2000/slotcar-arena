@@ -102,6 +102,12 @@ export function showSettings(api: ModalApi, current: GameSettings): void {
               <option value="1" ${settings.contrastMarkers ? 'selected' : ''}>High contrast — numbered, not by colour alone</option>
             </select>
           </label>
+          <label class="setting-row"><span>Reactions</span>
+            <select id="set-reactions">
+              <option value="0" ${!settings.hideReactions ? 'selected' : ''}>Show emoji reactions</option>
+              <option value="1" ${settings.hideReactions ? 'selected' : ''}>Hide reactions</option>
+            </select>
+          </label>
           <h3>On-screen throttle</h3>
           <label class="setting-row"><span>Throttle</span>
             <select id="set-throttle">
@@ -137,6 +143,8 @@ export function showSettings(api: ModalApi, current: GameSettings): void {
     uiScale.onchange = () => { settings.uiScale = Number(uiScale.value); commit(); };
     const markers = modal.querySelector<HTMLSelectElement>('#set-markers')!;
     markers.onchange = () => { settings.contrastMarkers = markers.value === '1'; commit(); };
+    const reactions = modal.querySelector<HTMLSelectElement>('#set-reactions')!;
+    reactions.onchange = () => { settings.hideReactions = reactions.value === '1'; commit(); };
     const throttle = modal.querySelector<HTMLSelectElement>('#set-throttle')!;
     throttle.onchange = () => { settings.throttleMode = throttle.value as GameSettings['throttleMode']; commit(); };
     modal.querySelector<HTMLButtonElement>('[data-reset-keys]')!.onclick = () => {

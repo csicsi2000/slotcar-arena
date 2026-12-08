@@ -41,6 +41,8 @@ import { applyUpdate, canInstall, INSTALLABLE_EVENT, promptInstall, UPDATE_EVENT
 import {
   BroadcastDirector, BroadcastFeed, RaceTiming, type BroadcastMoment, type BroadcastShot,
 } from '../game/Broadcast';
+import { SocialController, type SocialEnv } from '../game/Social';
+import { SocialHud } from '../ui/SocialHud';
 
 /** Party mode: at most one highlight replay this often (session seconds). */
 const HIGHLIGHT_GAP = 25;
@@ -176,6 +178,9 @@ export class Game {
   private bcReplay: { player: ReplayPlayer; focus: number; other: number | null; label: string } | null = null;
   private bcPending: { focus: number; other: number | null; label: string; at: number; fireAt: number } | null = null;
   private lastHighlight = -Infinity;
+  /** Predictions, reactions, head-to-head records and the Driver of the Day
+   * vote. `social.onDotdResult(listener)` hands out the vote's winner. */
+  readonly social: SocialController;
 
   /** Solo, hosting or a guest: the network session decides. */
   private get role(): NetRole { return this.net.role; }
@@ -185,6 +190,9 @@ export class Game {
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
     this.renderer = new GameRenderer(canvas, this.settings.graphics);
     this.ui = new UI(uiRoot, (action, payload) => this.handleAction(action, payload));
+    const socialHud = new SocialHud(uiRoot);
+    this.social = new SocialController(this.socialEnv(), socialHud);
+    socialHud.onAction = (action) => this.social.handleAction(action);
     this.input = new InputController({
       canvas,
       screen: () => ({ throttle: this.ui.throttleValue, lane: this.ui.laneChangeHeld, horn: this.ui.hornHeld }),
@@ -563,6 +571,7 @@ export class Game {
         press: this.qtePress ?? undefined,
       }));
     }
+    this.social.update(this.snapshot, now);
     if (now - this.lastOverlayAt > 250) {
       this.lastOverlayAt = now;
       this.updateNetOverlay();
@@ -960,6 +969,8 @@ export class Game {
       extra.hideNext = true;
       if (!done) extra.buttons!.unshift({ action: 'champ-start', label: `Next round (${this.championship.round + 1}/${this.championship.rounds.length})`, primary: true });
     }
+    const social = this.social.resultsHtml(snap);
+    if (social) extra.html = (extra.html ?? '') + social;
     if (this.role === 'guest' && snap.session.type === 'race') {
       extra.hideNext = true;
       if (!this.spectator) extra.buttons!.push({ action: 'rematch', label: 'Vote for a rematch', primary: true });
@@ -1308,6 +1319,7 @@ export class Game {
   ): void {
     // A fresh transport and an empty roster.
     this.net.start(role);
+    this.social.reset();
     this.inheritedPin = null;
     this.party = party && role === 'host';
     this.partyRoom = null;
@@ -1367,7 +1379,10 @@ export class Game {
       toast: (text, kind) => this.ui.toast(text, kind),
       netLog: (text) => this.ui.setNetLog(text),
       peersChanged: () => this.ui.setNetPeers(this.peerNameList()),
-      playersChanged: () => this.ui.updateMenuPlayers(this.menuData()),
+      playersChanged: () => {
+        this.ui.updateMenuPlayers(this.menuData());
+        this.social.rosterChanged();
+      },
       refreshMenu: () => this.refreshMenu(),
 
       // ----- Host -----
@@ -1480,6 +1495,8 @@ export class Game {
         this.leaveNetwork();
       },
       onHostGone: (code) => void this.onHostGone(code),
+      onSocial: (peerId, msg) => this.social.onMessage(peerId, msg),
+      peerLeft: (peerId) => this.social.peerLeft(peerId),
       linkChanged: () => {
         // The link dropped: whoever answers the room code next may be a
         // successor host (see onHostGone), so ask for our car by the id it
@@ -1612,9 +1629,28 @@ export class Game {
     return this.net.generation !== session;
   }
 
+  /** What the social layer may read and do. */
+  private socialEnv(): SocialEnv {
+    return {
+      role: () => this.role,
+      party: () => this.party,
+      hostParty: () => this.hostParty,
+      spectator: () => this.spectator,
+      localId: () => this.localId,
+      localProfile: () => this.profile,
+      roster: () => this.roster,
+      driverIds: () => this.driverIds(),
+      send: (peerId, msg) => this.net.send(peerId, msg),
+      sendToHost: (msg) => this.net.sendToHost(msg),
+      toast: (text, kind) => this.ui.toast(text, kind),
+      hideReactions: () => this.settings.hideReactions,
+    };
+  }
+
   private leaveNetwork(): void {
     // Closes the transport, forgets the roster and goes back to solo.
     this.net.stop();
+    this.social.reset();
     this.net.claim = null;
     this.inheritedPin = null;
     this.lostRoom = null;
@@ -1683,6 +1719,7 @@ export class Game {
         car.setup = this.profile.setup;
       }
       if (this.role === 'host' && change.setup) this.shareSetup();
+      if (this.role === 'host' && change.name) this.social.rosterChanged();
     }
     this.refreshMenu();
   }

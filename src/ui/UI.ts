@@ -877,6 +877,7 @@ export class UI {
           <section class="menu-card party-drivers">
             <h2 class="card-title">Drivers</h2>
             <div id="menu-players">${this.partyPlayersHtml(data)}</div>
+            <div class="sx-menu-slot" id="menu-social"></div>
             <div class="option-grid">
               <div class="option">
                 <span class="option-label">AI opponents</span>
@@ -1092,6 +1093,7 @@ export class UI {
               <div class="card-actions">${netButtons}</div>
             </div>
             <div class="players-panel" id="menu-players">${this.playersPanelHtml(data)}</div>
+            <div class="sx-menu-slot" id="menu-social"></div>
           </section>
         </div>
         <section class="circuit-section">
