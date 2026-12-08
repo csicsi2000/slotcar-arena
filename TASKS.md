@@ -190,6 +190,38 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 - [x] Fix keybinding listeners accumulating: each "Press a key…" click in `Panels.ts:110` adds a capture-phase handler that is only removed when it fires, so closing/re-arming leaves stale listeners that swallow the next key.
 - [x] Add Open Graph/Twitter meta tags and a preview image, since link sharing is a core feature.
 
+## Engagement & progression
+
+- [x] Medals on every circuit: bronze / silver / gold lap times per circuit, plus a hidden "author" time that shows up only after gold. Derive the targets from a reference lap driven by the Hard AI (fixed setup, no wear), so custom tracks get medals automatically, and pin the built-in values in a test so physics changes cannot quietly move them. Save the best medal per circuit in local storage, show it on the track-list thumbnails and in a medal count on the racer card, and let time trial race a "next medal" ghost recorded from the reference lap.
+- [x] Sector times: split every lap into three sectors (reuse the broadcast timing loops) and colour each split purple (overall best), green (personal best) or yellow. Show live splits in the HUD and the Lap Times panel, add a sector delta to the time-trial ghost readout, and add sector columns to the party-mode timing tower.
+- [x] Lift-off coach: after a time-trial lap, show a speed trace against the ghost or the medal reference, with markers for where the player lifted earlier or later than the reference into each corner and where they deslotted. Since there is no brake, the lift-off point is the skill; make it visible.
+- [x] Challenges & achievements: an event-driven tracker that listens to race events (finishes, overtakes, deslots, pit stops, jump starts, lane changes, medals) and saves progress in local storage. Start with ~25, e.g. win from the back after a jump start, finish a 12-lap race with no deslots, pass three cars through one lane switch, pit stop under 2 s with a perfect crew dial, gold on every circuit, win a pursuit. Show an unlock toast (aria-live), an Achievements panel in the menu with progress bars. Guests earn them too, tracked locally from snapshots.
+- [x] Cosmetic unlocks tied to achievements and medals: paint finishes (metallic, chrome, matte, glow on night tracks), horn sounds, racing numbers and simple livery stripes. Unlocked items appear on the racer card; in multiplayer they travel with the profile like paint and car do now.
+
+## Race modes & gameplay
+
+- [x] Push-to-pass: a race option with two variants. **Boost** gives every car a small energy budget (e.g. 8 s per race, scaled with distance) that adds voltage, so more top speed and acceleration but more grip demand, which makes using it into a corner a deslot risk. **DRS** opens zones on the long straights, usable only if the car was within 1 s of the car ahead at the detection line. Add a hold control to the controls table (keyboard, controller, touch button, split-screen player 2), a HUD meter, a host-authoritative budget so guests cannot fake it, AI usage on straights and when attacking or defending, a broadcast-HUD indicator, and the boost sound plus a visual cue (exhaust glow, motor pitch).
+- [x] Pursuit mode: cars start spread evenly round the lap (two cars half a lap apart, more cars at equal gaps). Catching the car ahead (contact in the same lane, or passing it in another lane) eliminates it; the last car left wins. If nobody is caught within a lap limit, the car that gained the most ground wins. Fuel and tyre wear off by default. Needs start slots off the grid boxes, a gap-to-target readout in the HUD, AI that commits to lane changes to chase, and support in split screen, online rooms and party mode.
+
+## Post-race & social
+
+- [x] Post-race awards on the results screen and the party-mode podium, computed from the session statistics: Driver of the Day, Hard Charger (most places gained), Best Overtake, Cleanest Driver (no incidents or deslots), Gravel Collector (most deslots), Fastest Pit Stop, Top Speed. In party mode, Driver of the Day is a 15-second vote on the phones; elsewhere it is picked from places gained and clean laps.
+- [x] Shareable result card: render the classification, awards and circuit thumbnail to an image (`canvas.toBlob`), then share it with the Web Share API, falling back to download.
+- [x] Predictions in party mode: before lights out, phones and spectators pick the winner, the first to deslot and the fastest lap for points. Show the picks on the big screen and keep a running prediction leaderboard for the evening (reset when the lobby closes). Validate and lock picks on the host at lights out.
+- [x] Emoji reactions: phones and online guests can send a small set of reactions that float up over the big screen or the HUD next to the sender's name. Rate-limit and validate them on the host, and add a setting to hide them.
+- [x] Head-to-head records: keyed by the persistent driver id, track wins against each opponent in finished races ("You lead Alex 7–4"), show them in the pre-race lobby and on the results screen, and keep them in local storage. Builds on "Stable driver profiles" below.
+
+## New circuits
+
+Each new layout should feel unlike the existing GP polygons, figure-eights, trefoil, paperclip, tri-oval and spiral. Build them from constant-radius corner pieces like the others, keep every lane change ≥ 45 m from the box branches, and add each one to the track tests and the medal reference test.
+
+- [ ] **Switchback hillclimb** (dusk): a ladder of four or five alternating hairpins climbing a hillside on viaducts, then one long fast descent back down to the pit straight. The biggest elevation change in the game; lift-off timing changes uphill vs downhill.
+- [ ] **Dogbone** (day): two tight bulb hairpins joined by two long parallel straights that pinch close together in the middle, so cars race nose-to-tail past each other in opposite directions. Short lap, made for sprints, DRS and pursuit.
+- [ ] **Double-decker** (night): a long section where the track runs directly above itself on a parallel deck before peeling away, so you see the cars beneath you. Uses the stacked-bridge planner.
+- [ ] **Velodrome roval** (day): a small, steep bowl at the 30° banking limit with an infield road course that drops off the banking and crosses the oval flat in the middle. Flat-out on the bowl, slow technical infield.
+- [ ] **Downtown blocks** (night): a city grid of 90° corners and short-to-medium straights between blocks, with one tight square-ish chicane. No sweepers at all, so every corner is a hard lift.
+- [ ] **Riverbend esses** (day): a flowing chain of linked S-bends with almost no straight longer than a few car lengths. A rhythm track that rewards smooth throttle over raw speed.
+
 ## Feature ideas
 
 - [ ] Host-verified pit crew with a synchronized pointer/tick, per-event cooldowns, a visible crew-skill stat and anti-cheat tests.
