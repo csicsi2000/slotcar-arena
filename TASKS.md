@@ -215,12 +215,12 @@ Backlog of gameplay, physics, visuals and content work for SlotCar Arena.
 
 Each new layout should feel unlike the existing GP polygons, figure-eights, trefoil, paperclip, tri-oval and spiral. Build them from constant-radius corner pieces like the others, keep every lane change ≥ 45 m from the box branches, and add each one to the track tests and the medal reference test.
 
-- [ ] **Switchback hillclimb** (dusk): a ladder of four or five alternating hairpins climbing a hillside on viaducts, then one long fast descent back down to the pit straight. The biggest elevation change in the game; lift-off timing changes uphill vs downhill.
-- [ ] **Dogbone** (day): two tight bulb hairpins joined by two long parallel straights that pinch close together in the middle, so cars race nose-to-tail past each other in opposite directions. Short lap, made for sprints, DRS and pursuit.
-- [ ] **Double-decker** (night): a long section where the track runs directly above itself on a parallel deck before peeling away, so you see the cars beneath you. Uses the stacked-bridge planner.
-- [ ] **Velodrome roval** (day): a small, steep bowl at the 30° banking limit with an infield road course that drops off the banking and crosses the oval flat in the middle. Flat-out on the bowl, slow technical infield.
-- [ ] **Downtown blocks** (night): a city grid of 90° corners and short-to-medium straights between blocks, with one tight square-ish chicane. No sweepers at all, so every corner is a hard lift.
-- [ ] **Riverbend esses** (day): a flowing chain of linked S-bends with almost no straight longer than a few car lengths. A rhythm track that rewards smooth throttle over raw speed.
+- [x] **Switchback hillclimb** (dusk): a ladder of four or five alternating hairpins climbing a hillside on viaducts, then one long fast descent back down to the pit straight. The biggest elevation change in the game; lift-off timing changes uphill vs downhill.
+- [x] **Dogbone** (day): two tight bulb hairpins joined by two long parallel straights that pinch close together in the middle, so cars race nose-to-tail past each other in opposite directions. Short lap, made for sprints, DRS and pursuit.
+- [x] **Double-decker** (night): a long section where the track runs directly above itself on a parallel deck before peeling away, so you see the cars beneath you. Uses the stacked-bridge planner.
+- [x] **Velodrome roval** (day): a small, steep bowl at the 30° banking limit with an infield road course that drops off the banking and crosses the oval flat in the middle. Flat-out on the bowl, slow technical infield.
+- [x] **Downtown blocks** (night): a city grid of 90° corners and short-to-medium straights between blocks, with one tight square-ish chicane. No sweepers at all, so every corner is a hard lift.
+- [x] **Riverbend esses** (day): a flowing chain of linked S-bends with almost no straight longer than a few car lengths. A rhythm track that rewards smooth throttle over raw speed.
 
 ## Feature ideas
 
