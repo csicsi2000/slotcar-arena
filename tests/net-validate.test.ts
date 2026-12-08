@@ -48,4 +48,58 @@ describe('transport message validation', () => {
     const msg = validateNetMessage({ type: 'lobby', ready: [1, Number.NaN, 2, '3'], nudge: true });
     expect(msg).toEqual({ type: 'lobby', ready: [1, 2], nudge: true });
   });
+
+  it('rebuilds a prediction, keeping only categories with a car id', () => {
+    expect(validateNetMessage({ type: 'predict', winner: 3.7, deslot: 'x', fastest: -4, junk: 1 })).toEqual({
+      type: 'predict', winner: 3, fastest: 0,
+    });
+    expect(validateNetMessage({ type: 'predict', winner: null, deslot: true })).toBeNull();
+    expect(validateNetMessage({ type: 'predict' })).toBeNull();
+    expect(validateNetMessage({ type: 'predict', winner: Number.POSITIVE_INFINITY })).toBeNull();
+  });
+
+  it('caps and coerces the prediction state from the host', () => {
+    const msg = validateNetMessage({
+      type: 'predict-state', open: 'yes', round: -3,
+      picks: [...Array(50)].map((_, i) => ({ name: `P${i}`, winner: i })).concat([{ name: 7 } as never]),
+      board: [{ name: 'Ann', points: Number.NaN, races: 2.5 }, 'junk'],
+      mine: { winner: '2' },
+      last: { winner: 'Ann', deslot: 4, fastest: 'Ben', scores: [{ name: 'Ann', points: 5 }, { points: 3 }] },
+    });
+    expect(msg).toMatchObject({
+      type: 'predict-state', open: false, round: 1,
+      board: [{ name: 'Ann', points: 0, races: 2 }],
+      mine: { winner: 2 },
+      last: { winner: 'Ann', deslot: '', fastest: 'Ben', scores: [{ name: 'Ann', points: 5 }] },
+    });
+    expect((msg as { picks: unknown[] }).picks).toHaveLength(32);
+  });
+
+  it('accepts a Driver of the Day vote only with a car id', () => {
+    expect(validateNetMessage({ type: 'dotd-vote', carId: '4' })).toEqual({ type: 'dotd-vote', carId: 4 });
+    expect(validateNetMessage({ type: 'dotd-vote', carId: 'four' })).toBeNull();
+    expect(validateNetMessage({ type: 'dotd-vote' })).toBeNull();
+  });
+
+  it('clamps the vote countdown and drops malformed candidates', () => {
+    const msg = validateNetMessage({
+      type: 'dotd', open: true, endsIn: 9999,
+      candidates: [{ carId: 1, name: 'Ann', colorIndex: 2 }, { carId: 'x', name: 'Bad' }, { carId: 3 }],
+      mine: 1, tally: [{ carId: 1, votes: 1e9 }, { votes: 2 }],
+    });
+    expect(msg).toEqual({
+      type: 'dotd', open: true, endsIn: 60,
+      candidates: [{ carId: 1, name: 'Ann', colorIndex: 2 }],
+      mine: 1, tally: [{ carId: 1, votes: 1e4 }],
+    });
+    expect(validateNetMessage({ type: 'dotd', endsIn: Number.NaN })).toEqual({ type: 'dotd', open: false, endsIn: 0, candidates: [] });
+  });
+
+  it('keeps only driver-id entries with a well-formed id', () => {
+    const msg = validateNetMessage({
+      type: 'drivers',
+      list: [{ carId: 1, pid: 'abcdef12-3456', name: 'Ann' }, { carId: 2, pid: 'bad id!', name: 'Ben' }, { carId: 3, name: 'Cat' }],
+    });
+    expect(msg).toEqual({ type: 'drivers', list: [{ carId: 1, pid: 'abcdef12-3456', name: 'Ann' }] });
+  });
 });

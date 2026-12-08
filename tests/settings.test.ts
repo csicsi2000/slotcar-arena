@@ -19,4 +19,10 @@ describe('settings', () => {
     expect(bad.uiScale).toBe(1);
     expect(bad.contrastMarkers).toBe(false);
   });
+
+  it('shows reactions unless they were hidden on purpose', () => {
+    expect(defaultSettings().hideReactions).toBe(false);
+    expect(sanitizeSettings({ hideReactions: true }).hideReactions).toBe(true);
+    expect(sanitizeSettings({ hideReactions: 'yes' }).hideReactions).toBe(false);
+  });
 });

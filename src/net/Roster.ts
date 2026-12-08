@@ -57,6 +57,9 @@ export class Roster {
   readonly profiles = new Map<number, PlayerProfile>();
   /** Host: peer id → name of every guest who joined only to watch. */
   readonly spectators = new Map<number, string>();
+  /** Host: each spectator's lasting identity (driver id, else token), so a
+   * returning watcher is recognised by the social features. */
+  readonly spectatorIds = new Map<number, string>();
   /** Host: each guest's reconnect token. */
   readonly tokens = new Map<number, string>();
   /** Host: cars of guests who dropped, keyed by their token, kept for a while. */
@@ -94,6 +97,7 @@ export class Roster {
     this.peerCars.clear();
     this.profiles.clear();
     this.spectators.clear();
+    this.spectatorIds.clear();
     this.tokens.clear();
     this.parked.clear();
     this.pings.clear();
@@ -141,8 +145,31 @@ export class Roster {
     return this.nextCarId++;
   }
 
-  addSpectator(peerId: number, name: string): void {
+  addSpectator(peerId: number, name: string, pid?: string, token?: string): void {
     this.spectators.set(peerId, name);
+    if (pid) this.spectatorIds.set(peerId, `id:${pid}`);
+    else if (token) this.spectatorIds.set(peerId, `tok:${token}`);
+  }
+
+  /**
+   * A key for a peer that survives reconnects: the persistent driver id,
+   * else the reconnect token, else the peer id. Votes and picks are keyed by
+   * it, so a guest who drops and comes back replaces rather than doubles
+   * them. Null for a peer that has not joined.
+   */
+  identity(peerId: number): string | null {
+    const watcher = this.spectators.get(peerId);
+    if (watcher !== undefined) return this.spectatorIds.get(peerId) ?? `peer:${peerId}`;
+    if (!this.peerCars.has(peerId)) return null;
+    const pid = this.profiles.get(peerId)?.id;
+    if (pid) return `id:${pid}`;
+    const token = this.tokens.get(peerId);
+    return token ? `tok:${token}` : `peer:${peerId}`;
+  }
+
+  /** Display name of a joined peer (driver or spectator). */
+  nameOf(peerId: number): string | null {
+    return this.profiles.get(peerId)?.name ?? this.spectators.get(peerId) ?? null;
   }
 
   /** Register a racing guest. */
@@ -163,6 +190,7 @@ export class Roster {
     this.profiles.delete(peerId);
     this.tokens.delete(peerId);
     this.spectators.delete(peerId);
+    this.spectatorIds.delete(peerId);
     this.rematchVotes.delete(peerId);
     if (carId !== undefined) {
       this.lobbyReady.delete(carId);
@@ -214,6 +242,7 @@ export class Roster {
     const watcher = this.spectators.get(peerId);
     if (watcher !== undefined) {
       this.spectators.delete(peerId);
+      this.spectatorIds.delete(peerId);
       return { kind: 'spectator', name: watcher };
     }
     const carId = this.peerCars.get(peerId);

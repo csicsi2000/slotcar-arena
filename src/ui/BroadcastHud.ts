@@ -509,6 +509,7 @@ export class BroadcastHud {
           </tr>`).join('')}</tbody>
       </table>
       ${grid ? '<div class="bc-ready" id="bc-ready"></div>' : ''}
+      <div class="bc-social" id="bc-social"></div>
       <div class="bc-results-actions">${buttons}</div>`;
   }
 }
