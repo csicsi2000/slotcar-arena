@@ -1,4 +1,6 @@
 /** Shared types used across every subsystem. */
+import type { Cosmetics } from './Cosmetics';
+import type { RaceEvent } from '../game/RaceEvents';
 
 export interface Vec2 {
   x: number;
@@ -175,6 +177,8 @@ export interface CarState {
   colorIndex: number;
   /** Body style (index into CAR_DESIGNS), chosen independently of the paint. */
   design: number;
+  /** Unlocked looks and horn (finish, livery, number, horn sound). */
+  cosmetics?: Cosmetics;
   /** True while the driver holds the horn. */
   horn: boolean;
   /** True for AI drivers: they never ready up and never jump the start. */
@@ -297,6 +301,8 @@ export interface CarVisual {
   /** Body style (index into CAR_DESIGNS). Older peers omit it: the renderer
    * then falls back to the classic colour-derived style. */
   design?: number;
+  /** Finish, livery, racing number and horn sound. Older peers omit it. */
+  cosmetics?: Cosmetics;
   /** True while this car's horn is sounding. */
   horn?: boolean;
   /** Round-trip time to the host in ms (remote human drivers only). */
@@ -506,6 +512,9 @@ export interface RaceSnapshot {
   grid: number[];
   mapId: string;
   weekend: WeekendInfo;
+  /** Structured race events of the last few seconds (achievements,
+   * awards). Older hosts omit them. */
+  raceEvents?: RaceEvent[];
 }
 
 /** Overview = tabletop, follow = chase camera, driver = cockpit view. */

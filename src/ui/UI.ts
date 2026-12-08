@@ -11,6 +11,8 @@ import {
 import { PlayerTwoHud, ReplayBar, type ModalApi } from './Panels';
 import { PitQteDial } from './PitQteDial';
 import { CarPreview } from '../render/CarPreview';
+import type { Cosmetics, CosmeticSlot } from '../core/Cosmetics';
+import { bindCosmeticsPicker } from './CosmeticsPicker';
 import { mapLengthLabel, mapPreviewSvg } from './MapThumb';
 import { bindStatsTabs, resultTabs, statsTabsHtml } from './ResultsStats';
 import { BroadcastHud } from './BroadcastHud';
@@ -110,6 +112,9 @@ export interface MenuData {
   /** The saved car setup: paint and body style. */
   colorIndex: number;
   design: number;
+  /** Unlocked looks and horn, and the racer-card rows to pick them. */
+  cosmetics?: Cosmetics;
+  cosmeticsHtml?: string;
   netStatus: string;
   role: NetRole;
   /** Human drivers on this grid: you first, then connected peers (host view) or the host (guest view). */
@@ -253,7 +258,7 @@ function esc(s: string): string {
 /** A selector that finds the same menu control again after a rebuild. */
 function focusSelector(el: HTMLElement): string | null {
   if (el.id) return `#${CSS.escape(el.id)}`;
-  for (const attr of ['data-menu', 'data-color', 'data-design', 'data-map']) {
+  for (const attr of ['data-menu', 'data-color', 'data-design', 'data-map', 'data-value']) {
     const v = el.getAttribute(attr);
     if (v !== null) return `[${attr}="${CSS.escape(v)}"]`;
   }
@@ -786,6 +791,7 @@ export class UI {
         <label class="profile-row"><span class="row-label">Name</span><input id="menu-name" maxlength="18" value="${esc(data.playerName)}" /></label>
         <div class="profile-row"><span class="row-label">Paint</span><div class="swatches">${swatches}</div></div>
         <div class="profile-row"><span class="row-label">Body</span><div class="designs">${designs}</div></div>
+        ${data.cosmeticsHtml ?? ''}
         <div class="profile-row setup-row"><span class="row-label">Magnet${infoTip(MAGNET_TIP)}</span>
           <span class="setup-end">loose</span>${setupSlider('magnet', 'menu-magnet', data.setup.magnet, locked)}<span class="setup-end">strong</span></div>
         <div class="profile-row setup-row"><span class="row-label">Gearing${infoTip(GEAR_TIP)}</span>
@@ -1062,6 +1068,7 @@ export class UI {
           <nav class="menu-tools" aria-label="Game options">
             <button class="btn small ghost" data-menu="tutorial">How to Play</button>
             <button class="btn small ghost" data-menu="controls">Controls</button>
+            <button class="btn small ghost" data-menu="achievements" title="Challenges, progress and the cosmetics they unlock">Achievements</button>
             <button class="btn small ghost" data-menu="settings">Settings</button>
             <button class="btn small ghost" data-menu="sound">${data.soundEnabled ? 'Sound: On' : 'Sound: Off'}</button>
             ${data.canInstall ? '<button class="btn small ghost" data-menu="install" title="Install as an app — plays offline">Install App</button>' : ''}
@@ -1110,7 +1117,8 @@ export class UI {
     menu.querySelector<HTMLElement>('.menu')!.scrollTop = prevScroll;
     if (focusKey) menu.querySelector<HTMLElement>(focusKey)?.focus({ preventScroll: true });
     const previewSlot = menu.querySelector<HTMLElement>('#car-preview');
-    if (previewSlot) this.carPreview.attach(previewSlot, data.colorIndex, data.design);
+    if (previewSlot) this.carPreview.attach(previewSlot, data.colorIndex, data.design, data.cosmetics);
+    bindCosmeticsPicker(menu, (slot: CosmeticSlot, value) => this.emit('set-cosmetic', { slot, value }));
 
     menu.querySelectorAll<HTMLElement>('[data-map]').forEach((card) => {
       card.onclick = () => this.emit('select-map', card.dataset.map);

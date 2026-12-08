@@ -1,10 +1,35 @@
 /** Fully synthesised audio — no external sound files or network requests. */
 import { clamp, skidIntensity } from '../core/types';
 import { PHYSICS } from '../physics/CarPhysics';
+import type { HornId } from '../core/Cosmetics';
 
 /** The two notes of the horn (a major third: G4 + B4). */
 const HORN_LOW = 392;
 const HORN_HIGH = 494;
+
+/**
+ * A synthesised horn: a chord of oscillators through a resonant low-pass,
+ * optionally wobbled by an LFO (pitch for sirens and squeeze horns,
+ * loudness for a chirping beep). No samples, like every other sound.
+ */
+export interface HornVoice {
+  notes: number[];
+  wave: OscillatorType;
+  cutoff: number;
+  q: number;
+  /** Loudness relative to the classic horn. */
+  gain: number;
+  lfo?: { target: 'pitch' | 'amp'; rate: number; depth: number; wave: OscillatorType };
+}
+
+export const HORN_VOICES: Record<HornId, HornVoice> = {
+  classic: { notes: [HORN_LOW, HORN_HIGH], wave: 'square', cutoff: 1800, q: 4, gain: 1 },
+  air: { notes: [233, 294, 349], wave: 'sawtooth', cutoff: 2600, q: 2, gain: 0.8 },
+  truck: { notes: [110, 139], wave: 'sawtooth', cutoff: 650, q: 2.5, gain: 1.4 },
+  squeeze: { notes: [520], wave: 'triangle', cutoff: 2400, q: 6, gain: 1.6, lfo: { target: 'pitch', rate: 9, depth: 70, wave: 'sine' } },
+  twotone: { notes: [660], wave: 'square', cutoff: 2200, q: 3, gain: 0.9, lfo: { target: 'pitch', rate: 2.4, depth: 110, wave: 'square' } },
+  beep: { notes: [1318, 1568], wave: 'triangle', cutoff: 4200, q: 1, gain: 1.2, lfo: { target: 'amp', rate: 7, depth: 1, wave: 'square' } },
+};
 
 /**
  * How loud another car's horn is for this listener: full in your own car,
@@ -45,7 +70,8 @@ export class SoundManager {
   private sirenGain?: GainNode;
   private sirenOsc?: OscillatorNode;
   private noiseBuffer?: AudioBuffer;
-  private hornGain?: GainNode;
+  /** One voice per horn sound in use, built the first time it sounds. */
+  private hornVoices = new Map<HornId, GainNode>();
 
   /** Must be called from a user gesture. Safe to call repeatedly. */
   unlock(): void {
@@ -145,21 +171,8 @@ export class SoundManager {
 
       // Horn: two detuned square waves a major third apart through a
       // resonant low-pass — the classic two-tone "beep-beep" of a car horn.
-      const hornFilter = ctx.createBiquadFilter();
-      hornFilter.type = 'lowpass';
-      hornFilter.frequency.value = 1800;
-      hornFilter.Q.value = 4;
-      const hornGain = ctx.createGain();
-      hornGain.gain.value = 0;
-      hornFilter.connect(hornGain).connect(this.hornBus);
-      for (const freq of [HORN_LOW, HORN_HIGH]) {
-        const osc = ctx.createOscillator();
-        osc.type = 'square';
-        osc.frequency.value = freq;
-        osc.connect(hornFilter);
-        osc.start();
-      }
-      this.hornGain = hornGain;
+      // The unlockable horns are built the same way on first use.
+      this.hornVoice('classic');
     } catch (err) {
       console.warn('Audio unavailable', err);
     }
@@ -225,10 +238,68 @@ export class SoundManager {
 
   /** Horn loudness this frame, 0 (silent) … 1 (your own horn). */
   horn(level: number): void {
+    this.hornMix({ classic: level });
+  }
+
+  /** Loudness of every horn sound this frame (0 … 1 each); sounds not
+   * listed fall silent. */
+  hornMix(levels: Partial<Record<HornId, number>>): void {
     const ctx = this.ctx;
-    if (!ctx || !this.hornGain || ctx.state !== 'running') return;
-    // Fast attack and release: a horn is on or off, not a swell.
-    this.hornGain.gain.setTargetAtTime(clamp(level, 0, 1) * 0.11, ctx.currentTime, 0.012);
+    if (!ctx || ctx.state !== 'running') return;
+    for (const id of Object.keys(levels) as HornId[]) {
+      if ((levels[id] ?? 0) > 0) this.hornVoice(id);
+    }
+    for (const [id, gain] of this.hornVoices) {
+      const voice = HORN_VOICES[id];
+      // Fast attack and release: a horn is on or off, not a swell.
+      gain.gain.setTargetAtTime(clamp(levels[id] ?? 0, 0, 1) * 0.11 * voice.gain, ctx.currentTime, 0.012);
+    }
+  }
+
+  private hornVoice(id: HornId): GainNode | undefined {
+    const ctx = this.ctx;
+    const voice = HORN_VOICES[id];
+    if (!ctx || !this.hornBus || !voice) return undefined;
+    const existing = this.hornVoices.get(id);
+    if (existing) return existing;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = voice.cutoff;
+    filter.Q.value = voice.q;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    let tail: AudioNode = gain;
+    let lfo: OscillatorNode | null = null;
+    let depth: GainNode | null = null;
+    if (voice.lfo) {
+      lfo = ctx.createOscillator();
+      lfo.type = voice.lfo.wave;
+      lfo.frequency.value = voice.lfo.rate;
+      depth = ctx.createGain();
+      depth.gain.value = voice.lfo.target === 'amp' ? voice.lfo.depth * 0.5 : voice.lfo.depth;
+      lfo.connect(depth);
+      if (voice.lfo.target === 'amp') {
+        // Chop the level between 0 and 1 around a 0.5 bias.
+        const chop = ctx.createGain();
+        chop.gain.value = 0.5;
+        depth.connect(chop.gain);
+        gain.connect(chop);
+        tail = chop;
+      }
+      lfo.start();
+    }
+    filter.connect(gain);
+    tail.connect(this.hornBus);
+    for (const freq of voice.notes) {
+      const osc = ctx.createOscillator();
+      osc.type = voice.wave;
+      osc.frequency.value = freq;
+      if (depth && voice.lfo?.target === 'pitch') depth.connect(osc.frequency);
+      osc.connect(filter);
+      osc.start();
+    }
+    this.hornVoices.set(id, gain);
+    return gain;
   }
 
   play(name: 'click' | 'countdown' | 'light' | 'go' | 'crash' | 'penalty' | 'lane' | 'finish'): void {

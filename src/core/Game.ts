@@ -41,6 +41,9 @@ import { applyUpdate, canInstall, INSTALLABLE_EVENT, promptInstall, UPDATE_EVENT
 import {
   BroadcastDirector, BroadcastFeed, RaceTiming, type BroadcastMoment, type BroadcastShot,
 } from '../game/Broadcast';
+import { championshipEndEvent, hornOf, Progression } from '../game/Progression';
+import type { VoteTally } from '../game/Awards';
+import type { HornId } from './Cosmetics';
 
 /** Party mode: at most one highlight replay this often (session seconds). */
 const HIGHLIGHT_GAP = 25;
@@ -71,6 +74,8 @@ export class Game {
   private split = false;
   /** Name, paint, body and setup, remembered in local storage between visits. */
   private profile: PlayerProfile = loadProfile();
+  /** Achievements, cosmetic unlocks, post-race awards and the result card. */
+  private progress = new Progression();
   private localId = 0;
   private snapshot: RaceSnapshot | null = null;
   /** Guest-side buffer: turns the host's periodic snapshots into smooth motion. */
@@ -205,6 +210,9 @@ export class Game {
     this.renderer.loadTrack(this.track);
     this.ui.broadcast.setTrack(this.track);
     this.applySettings();
+    // A locked cosmetic (progress reset, a profile from elsewhere) falls back.
+    if (this.profile.cosmetics) this.profile.cosmetics = this.progress.allowed(this.profile.cosmetics);
+    this.progress.awards.onChange(() => this.progress.refreshResultsAwards(this.snapshot, this.localId));
     this.createAuthority();
     window.addEventListener('resize', () => {
       if (this.settings.uiScale > 1) this.applyAccessibility();
@@ -309,9 +317,10 @@ export class Game {
     this.applyRaceLength();
     // Each robot reacts to lights out at its own difficulty's pace.
     this.race.robotReaction = (id) => this.aiDrivers.get(id)?.launchDelay();
+    this.race.robotLevel = (id) => this.aiDrivers.get(id)?.difficulty;
     // A party host watches from the big screen: it has no car of its own.
     if (!this.party) {
-      this.race.addCar(0, this.profile.name, this.profile.colorIndex, false, this.profile.design, this.profile.setup);
+      this.race.addCar(0, this.profile.name, this.profile.colorIndex, false, this.profile.design, this.profile.setup, this.profile.cosmetics);
     }
     if (this.split && this.role === 'solo' && this.mode === 'race') {
       this.race.addCar(P2_ID, 'Player 2', (this.profile.colorIndex + 3) % CAR_COLORS.length, false, undefined, DEFAULT_SETUP);
@@ -320,7 +329,7 @@ export class Game {
       const peer = this.roster.profiles.get(peerId);
       this.race.addCar(
         carId, peer?.name ?? `Player ${carId}`, peer?.colorIndex ?? carId % CAR_COLORS.length,
-        false, peer?.design, this.peerSetup(peerId),
+        false, peer?.design, this.peerSetup(peerId), peer?.cosmetics,
       );
     }
     this.roster.resetCarIds();
@@ -374,6 +383,8 @@ export class Game {
       playerName: this.profile.name,
       colorIndex: this.profile.colorIndex,
       design: this.profile.design,
+      cosmetics: this.profile.cosmetics,
+      cosmeticsHtml: this.progress.pickerHtml(this.profile.cosmetics),
       setup: this.role === 'guest' && this.sharedSetup ? (this.hostSetup ?? DEFAULT_SETUP) : this.profile.setup,
       setupLocked: this.role === 'guest' && this.sharedSetup,
       sharedSetup: this.sharedSetup,
@@ -555,6 +566,9 @@ export class Game {
       this.playSessionSounds(this.snapshot);
     }
 
+    // Structured race events: achievements for the local driver, awards.
+    this.progress.observe(this.snapshot, this.trackedCarId(), active && this.input.input(0).horn);
+
     // Guests always stream their input — a released, all-zero input while a
     // menu is open — so the host never keeps a stale throttle held down.
     if (!this.spectator) {
@@ -706,16 +720,20 @@ export class Game {
   /** Every car's horn, heard from the local car: your own at full volume,
    * rivals fading with distance. */
   private updateHorns(active: boolean, listener: CarVisual | undefined): void {
-    if (!active || !this.snapshot) { this.sound.horn(0); return; }
+    if (!active || !this.snapshot) { this.sound.hornMix({}); return; }
     const here = listener ? this.track.pointAt(listener.s, listener.lateral) : null;
-    let level = active && this.input.input(0).horn ? 1 : 0;
+    // Each horn sound at the loudest any car is sounding it.
+    const levels: Partial<Record<HornId, number>> = {};
+    const own = this.snapshot.cars.find((c) => c.id === this.localId);
+    if (active && this.input.input(0).horn) levels[own ? hornOf(own) : this.profile.cosmetics?.horn ?? 'classic'] = 1;
     for (const car of this.snapshot.cars) {
       if (!car.horn || car.id === this.localId) continue;
       const at = car.deslotted ? car.world : this.track.pointAt(car.s, car.lateral);
       const distance = here ? Math.hypot(at.x - here.x, at.z - here.z) : Infinity;
-      level = Math.max(level, hornLevel(car.id === P2_ID, distance));
+      const id = hornOf(car);
+      levels[id] = Math.max(levels[id] ?? 0, hornLevel(car.id === P2_ID, distance));
     }
-    this.sound.horn(level);
+    this.sound.hornMix(levels);
   }
 
   /**
@@ -910,6 +928,9 @@ export class Game {
       const robots = new Set(snap.session.results.filter((r) => r.carId >= AI_BASE).map((r) => r.carId));
       this.championship = recordRound(this.championship, snap.session.results, robots, this.driverIds());
       saveChampionship(this.championship);
+      if (isFinished(this.championship)) {
+        this.race?.pushEvent(championshipEndEvent(this.championship, snap.session.results, robots, this.driverIds()));
+      }
       this.championshipLive = false;
       this.championshipScored = true;
     }
@@ -964,6 +985,9 @@ export class Game {
       extra.hideNext = true;
       if (!this.spectator) extra.buttons!.push({ action: 'rematch', label: 'Vote for a rematch', primary: true });
     }
+    // Post-race awards above anything else, and the shareable result card.
+    if (snap.session.type === 'race') extra.html = this.progress.resultsAwardsHtml(snap, this.localId) + (extra.html ?? '');
+    if (snap.session.results.length) extra.buttons!.push({ action: 'share-result', label: 'Share result' });
     return extra;
   }
 
@@ -1172,6 +1196,7 @@ export class Game {
       join: this.partyRoom,
       replay: replayLabel,
       robots: new Set(snap.cars.filter((c) => !humans.has(c.id)).map((c) => c.id)),
+      awardsHtml: this.progress.podiumHtml(snap),
     });
   }
 
@@ -1379,7 +1404,7 @@ export class Game {
       sessionRunning: () => this.race?.session.phase === 'running',
       hasCar: (carId) => !!this.race?.getCar(carId),
       addGuestCar: (carId, peerId, profile) => {
-        this.race?.addCar(carId, profile.name, profile.colorIndex, false, profile.design, this.peerSetup(peerId));
+        this.race?.addCar(carId, profile.name, profile.colorIndex, false, profile.design, this.peerSetup(peerId), profile.cosmetics);
       },
       setCarHuman: (carId, human) => {
         const car = this.race?.getCar(carId);
@@ -1394,6 +1419,7 @@ export class Game {
           car.name = profile.name;
           car.colorIndex = profile.colorIndex;
           car.design = profile.design;
+          car.cosmetics = profile.cosmetics;
           // With a shared setup the car keeps the host's magnet and gearing.
           car.setup = this.peerSetup(peerId);
         }
@@ -1667,6 +1693,25 @@ export class Game {
 
   // ---------- UI actions ----------
 
+  /** Driver of the Day decided outside the stats (a host pick or the
+   * phone vote): a car id, or null to go back to the computed pick. */
+  setDriverOfTheDay(driverId: number | null): void {
+    this.progress.setDriverOfTheDay(driverId);
+  }
+
+  /** Driver of the Day by votes: car id → number of votes (null clears). */
+  setDriverOfTheDayVotes(tally: VoteTally | null): void {
+    this.progress.setDriverOfTheDayVotes(tally);
+  }
+
+  /** The car whose achievements this screen tracks (none for the party
+   * screen, a spectator or a guest still waiting for its car). */
+  private trackedCarId(): number | null {
+    if (this.party || this.spectator) return null;
+    if (this.role === 'guest' && !this.carIdAssigned) return null;
+    return this.localId;
+  }
+
   /** Change and persist the racer profile, and put it on the car at once:
    * the host/solo car directly, a guest's car via the host. */
   private updateProfile(change: Partial<PlayerProfile>): void {
@@ -1680,6 +1725,7 @@ export class Game {
         car.name = this.profile.name;
         car.colorIndex = this.profile.colorIndex;
         car.design = this.profile.design;
+        car.cosmetics = this.profile.cosmetics;
         car.setup = this.profile.setup;
       }
       if (this.role === 'host' && change.setup) this.shareSetup();
@@ -2020,6 +2066,24 @@ export class Game {
       case 'set-design':
         this.updateProfile({ design: Number(payload) });
         return;
+      case 'set-cosmetic': {
+        // Only unlocked items: anything else falls back to the default.
+        const slot = payload?.slot as string;
+        if (!['finish', 'livery', 'number', 'horn'].includes(slot)) return;
+        this.updateProfile({ cosmetics: this.progress.allowed({ ...this.profile.cosmetics, [slot]: payload.value }) });
+        return;
+      }
+      case 'achievements':
+        this.progress.openPanel(this.ui.modalApi);
+        return;
+      case 'share-result': {
+        const snap = this.snapshot;
+        if (!snap || !snap.session.results.length) return;
+        const outcome = await this.progress.shareCard(snap, this.map, this.localId);
+        if (outcome === 'downloaded') this.ui.toast('Result card saved as an image', 'good');
+        else if (outcome === 'failed') this.ui.toast('Could not create the result card', 'warn');
+        return;
+      }
       case 'resume':
         // A guest closes the menu and drives on; the host runs the sessions.
         this.menuOpen = false;
