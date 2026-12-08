@@ -30,6 +30,8 @@ export class GameRenderer {
 
   private track: TrackModel | null = null;
   private trackRenderer: TrackRenderer | null = null;
+  /** DRS race: the zone paint is shown. */
+  private drsMarkers = false;
   private environment: Environment;
   private carRenderer = new CarRenderer();
   private smoke = new SmokeSystem();
@@ -90,6 +92,7 @@ export class GameRenderer {
       this.trackRenderer.dispose();
     }
     this.trackRenderer = new TrackRenderer(track, track.map.theme);
+    this.trackRenderer.setDrsVisible(this.drsMarkers);
     this.scene.add(this.trackRenderer.group);
     this.carRenderer.setNight(track.map.theme === 'night');
     this.environment.rebuild(track, track.map.theme, this.trackRenderer.props);
@@ -176,6 +179,12 @@ export class GameRenderer {
   }
 
   /** Accessibility: bold, position-numbered car name tags. */
+  /** Show the painted DRS detection lines and zone markers (DRS races). */
+  setDrsMarkers(on: boolean): void {
+    this.drsMarkers = on;
+    this.trackRenderer?.setDrsVisible(on);
+  }
+
   setContrastMarkers(on: boolean): void {
     this.carRenderer.setContrastMarkers(on);
   }

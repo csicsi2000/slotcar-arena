@@ -106,11 +106,15 @@ export interface CarInput {
    * own screen (see PitQte): 0 none, 1 miss, 2 good, 3 perfect. Like
    * pitToggle it is consumed by the frame that reads it. */
   pitQte?: number;
+  /** Hold for push-to-pass: extra voltage from the boost budget, or the DRS
+   * flap in a zone the car is eligible for (see game/PushToPass). The host
+   * owns the budget and the eligibility; this is only the driver's wish. */
+  boost?: boolean;
 }
 
 export function emptyInput(): CarInput {
   return {
-    throttle: 0, laneChangeHeld: false, pitToggle: false, horn: false, pitQte: 0,
+    throttle: 0, laneChangeHeld: false, pitToggle: false, horn: false, pitQte: 0, boost: false,
   };
 }
 
@@ -288,6 +292,12 @@ export interface CarState {
   /** Tyre temperature, 0 cold … 1 working (unset = warm). Tyres cool off
    * behind the safety car and cost a little grip until they come back in. */
   tyreTemp?: number;
+  /** Push-to-pass (game/PushToPass): seconds of boost left in the budget
+   * (boost races), eligibility for the DRS zone ahead (DRS races), and
+   * which one is working on the car this frame. Host-owned. */
+  boostLeft?: number;
+  drsArmed?: boolean;
+  push?: 'boost' | 'drs';
 }
 
 export interface CarVisual {
@@ -368,6 +378,11 @@ export interface CarVisual {
   /** Tyre temperature, 0 cold … 1 working (unset = warm). Tyres cool off
    * behind the safety car and cost a little grip until they come back in. */
   tyreTemp?: number;
+  /** Push-to-pass: boost seconds left, DRS eligibility, and what is active
+   * this frame. Only sent in push-to-pass races; older hosts omit them. */
+  boostLeft?: number;
+  drsArmed?: boolean;
+  push?: 'boost' | 'drs';
 }
 
 export type SessionType = 'practice' | 'qualifying' | 'race';
@@ -394,6 +409,10 @@ export interface SessionState {
   /** Joker-lap race: no fuel burn or tyre wear, but every car must serve one
    * pit stop (the joker) before the flag. Older hosts omit it. */
   joker?: boolean;
+  /** Push-to-pass race (game/PushToPass): which variant is on, and the boost
+   * budget every car started with, in seconds. Unset: no push-to-pass. */
+  pushToPass?: 'boost' | 'drs';
+  boostBudget?: number;
 }
 
 /** Race format: the classic fuel-and-tyres race, or a karting-style joker
@@ -404,6 +423,18 @@ export type RaceMode = 'classic' | 'joker';
 export const RACE_MODE_OPTIONS: { id: RaceMode; label: string; hint: string }[] = [
   { id: 'classic', label: 'Classic', hint: 'Fuel burns and tyres wear: stop when you need to.' },
   { id: 'joker', label: 'Joker lap', hint: 'No fuel or tyre wear, but everyone has 1 pit to go: make one stop. Skip it and you are sent in on the last lap.' },
+];
+
+/** Push-to-pass: a race option independent of the race mode. Boost gives
+ * every car a small budget of extra voltage; DRS opens a drag-cutting flap
+ * in zones on the longest straights for a car within a second of the car
+ * ahead at the detection line. Never in time trial. */
+export type PushToPass = 'off' | 'boost' | 'drs';
+
+export const PUSH_TO_PASS_OPTIONS: { id: PushToPass; label: string; hint: string }[] = [
+  { id: 'off', label: 'Off', hint: 'No push-to-pass.' },
+  { id: 'boost', label: 'Boost', hint: 'Every car has a few seconds of extra voltage per race: hold BOOST for more top speed and acceleration. Boosting into a corner deslots you.' },
+  { id: 'drs', label: 'DRS', hint: 'Within 1 s of the car ahead at a detection line, hold BOOST in the DRS zone that follows to cut drag and gain top speed.' },
 ];
 
 /** Race distance: a number of laps, or a timed race in minutes. */

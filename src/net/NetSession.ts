@@ -473,6 +473,7 @@ export class NetSession {
     this._p2p.sendToHost({
       type: 'input', seq: ++this.seq, throttle: input.throttle,
       laneChangeHeld: input.laneChangeHeld, horn: input.horn,
+      ...(input.boost ? { boost: true } : {}),
       ...(press ? { press } : {}),
     });
     this.lastInputSend = now;

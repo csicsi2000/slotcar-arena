@@ -196,6 +196,11 @@ export class OwnCarPredictor {
       delete car.scRole;
     }
     car.tyreTemp = v.tyreTemp ?? 1;
+    // Push-to-pass: the budget and the DRS eligibility are the host's. The
+    // ghost spends the budget with the inputs it replays, like the host will.
+    if (v.boostLeft !== undefined) car.boostLeft = v.boostLeft;
+    else delete car.boostLeft;
+    car.drsArmed = !!v.drsArmed;
     car.lap = v.lap;
     car.bestLap = v.bestLap;
     car.lastLap = v.lastLap;
@@ -235,6 +240,7 @@ export class OwnCarPredictor {
       random: Math.random,
       consumption: session.consumption ?? 1,
       ...(session.joker ? { pitStopTime: JOKER_STOP_TIME } : {}),
+      ...(session.phase === 'running' && session.pushToPass ? { pushToPass: session.pushToPass } : {}),
     };
     const { track: _t, cars: _c, ...rest } = ctx;
     this.lastCtx = rest;
@@ -282,6 +288,9 @@ export class OwnCarPredictor {
       wear: car.wear,
       pitRequest: car.pitRequest,
       pitTimer: car.pitTimer,
+      ...(car.boostLeft !== undefined ? { boostLeft: car.boostLeft } : {}),
+      ...(base.drsArmed !== undefined ? { drsArmed: !!car.drsArmed } : {}),
+      push: car.push,
       yawOffset: wrapAngle(worldAngle - track.headingAt(drawnS)),
     };
   }

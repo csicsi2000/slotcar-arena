@@ -6,7 +6,7 @@ import type { GameSettings, KeyBindings } from './Settings';
 export interface InputHooks {
   canvas: HTMLCanvasElement;
   /** On-screen controls (throttle lever, touch pedal, hold buttons) — player 1. */
-  screen(): { throttle: number; lane: boolean; horn: boolean };
+  screen(): { throttle: number; lane: boolean; horn: boolean; boost?: boolean };
   /** True while a menu or modal covers the game: no driving, no hotkeys. */
   blocked(): boolean;
   unlockAudio(): void;
@@ -21,6 +21,7 @@ interface PadState {
   throttle: number;
   lane: boolean;
   horn: boolean;
+  boost: boolean;
 }
 
 /**
@@ -87,7 +88,7 @@ export class InputController {
     const own = (list: string[]) => list.filter((k) => !taken.has(k));
     return {
       throttle: own(s.keys.throttle),
-      lane: own(s.keys.lane), horn: own(s.keys.horn),
+      lane: own(s.keys.lane), horn: own(s.keys.horn), boost: own(s.keys.boost),
     };
   }
 
@@ -104,6 +105,7 @@ export class InputController {
     );
     input.laneChangeHeld = (mouse && this.rightDown) || screen.lane || down(k.lane) || !!pad?.lane;
     input.horn = screen.horn || down(k.horn) || !!pad?.horn;
+    input.boost = !!screen.boost || down(k.boost) || !!pad?.boost;
     return input;
   }
 
@@ -144,6 +146,7 @@ export class InputController {
         throttle: clamp(Math.max(value(PAD.RT), -pad.axes[1] > 0.15 ? -pad.axes[1] : 0), 0, 1),
         lane: pressed(PAD.A) || pressed(PAD.RB),
         horn: pressed(PAD.X),
+        boost: value(PAD.LT) > 0.5 || pressed(PAD.B),
       };
       const prev = this.padPrev[player];
       if (active && pressed(PAD.Y) && !prev.has(PAD.Y)) this.hooks.action('camera', player);

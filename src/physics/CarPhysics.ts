@@ -1,4 +1,5 @@
 import { stepTyreTemp, tyreTempGrip } from '../game/SafetyTrain';
+import { pushFactors, stepPush } from '../game/PushToPass';
 import type { CarInput, CarSetup, CarState, GameEvent, Penalty, Vec2 } from '../core/types';
 import {
   BASE_GRIP, clamp, DEFAULT_SETUP, defaultDesign, lerp, setupFactors, smoothstep, wrapAngle,
@@ -191,6 +192,8 @@ export interface PhysicsContext {
   /** Fixed service time for a stop (joker races, where there is no fuel or
    * tyre wear to work on). Unset: the time depends on the work needed. */
   pitStopTime?: number;
+  /** Push-to-pass in force (running race only; see game/PushToPass). */
+  pushToPass?: 'boost' | 'drs';
   addPenalty: (car: CarState, seconds: number, reason: string) => void;
   emit: (text: string, kind: GameEvent['kind']) => void;
   random: () => number;
@@ -465,19 +468,23 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
 
   const tune = setupFactors(car.setup);
   const consumption = ctx.consumption ?? 1;
-  const topSpeed = PHYSICS.maxSpeed * tune.topSpeed * draftBoost(car);
   let throttle = ctx.canDrive && !car.finished ? clamp(input.throttle, 0, 1) : 0;
   // The box lane drives itself: the pit limiter, the stop at the box and the
   // exit guard set the pace, so the driver's hands are free for the crew dial.
   if (ctx.canDrive && !car.finished && (inBoxLane || track.isPitLane(car.targetLane))) throttle = 1;
   if (car.fuel <= 0) throttle = Math.min(throttle, PHYSICS.emptyTankThrottle);
   if (car.pitTimer > 0) throttle = 0;
+  // Push-to-pass: boost voltage or an open DRS flap (never in the box lane,
+  // under the safety car or after the flag).
+  const push = stepPush(car, input, throttle, dt, track, ctx.pushToPass,
+    !car.finished && !car.inPit && !inBoxLane && !ctx.safetyActive && car.scLimit === undefined);
+  const topSpeed = PHYSICS.maxSpeed * tune.topSpeed * draftBoost(car) * push.topSpeed;
 
   // Controller voltage sets the motor's free-running speed: full power pulls
   // hard from low speed, while a partly open throttle holds a lower speed.
   const voltageSpeed = throttle * topSpeed;
   if (throttle > 0) {
-    car.speed += PHYSICS.acceleration * tune.accel * throttle * (1 - 0.45 * car.speed / topSpeed) * dt;
+    car.speed += PHYSICS.acceleration * tune.accel * push.accel * throttle * (1 - 0.45 * car.speed / topSpeed) * dt;
     if (car.speed > voltageSpeed) car.speed -= (car.speed - voltageSpeed) * PHYSICS.backEmf * dt;
   }
 
@@ -487,7 +494,7 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   car.pushedFor = Math.max(0, (car.pushedFor ?? 0) - dt);
   const freewheel = car.pushedFor > 0 && car.idleFor > PHYSICS.stallTime;
   const brakeAmount = freewheel ? 0 : 1 - smoothstep(throttle / PHYSICS.motorBrakeBand);
-  const aero = PHYSICS.quadraticDrag * (1 - DRAFT.dragCut * (car.draft ?? 0));
+  const aero = PHYSICS.quadraticDrag * (1 - DRAFT.dragCut * (car.draft ?? 0)) * (1 - push.dragCut);
   car.speed -= (PHYSICS.coastDrag + aero * car.speed * car.speed
     + PHYSICS.motorBrake * brakeAmount * Math.min(1, car.speed / 4)) * dt;
 
@@ -736,7 +743,8 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
         const share = (1 + PHYSICS.pushRestitution) / 2 * closing;
         // The push is applied after both cars were speed-limited this frame,
         // so cap it here too: a shove never lifts a car past the top speed.
-        const leaderTop = PHYSICS.maxSpeed * setupFactors(leader.setup).topSpeed * draftBoost(leader);
+        const leaderTop = PHYSICS.maxSpeed * setupFactors(leader.setup).topSpeed * draftBoost(leader)
+          * pushFactors(leader).topSpeed;
         leader.speed = Math.min(leader.speed + share, Math.max(leader.speed, leaderTop));
         trailer.speed -= share;
       }
@@ -1014,6 +1022,7 @@ export function deslot(car: CarState, ctx: PhysicsContext, reason: string): void
   car.pitchVel = 0;
 
   car.deslotted = true;
+  delete car.push;
   car.deslotTime = 0;
   car.offCount++;
   car.speed = 0;

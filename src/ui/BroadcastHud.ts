@@ -1,6 +1,7 @@
 import { CAR_COLORS, CAR_DESIGNS, formatTime, type CarVisual, type RaceSnapshot, type ResultRow } from '../core/types';
 import type { BroadcastMoment, DirectorCall, TimingRow } from '../game/Broadcast';
 import type { TrackModel } from '../track/TrackModel';
+import { pushCardStat, pushTowerTag } from './PushToPassHud';
 import { qrSvg } from './qr';
 import './party.css';
 
@@ -346,7 +347,7 @@ export class BroadcastHud {
       }
       const status = car.deslotted ? '<em class="out">OUT</em>'
         : car.inPit ? '<em class="pit">PIT</em>'
-          : car.finished && race ? '<em class="fin">FIN</em>' : '';
+          : car.finished && race ? '<em class="fin">FIN</em>' : race ? pushTowerTag(car, s.pushToPass) : '';
       const purple = Number.isFinite(fastest) && car.bestLap > 0 && car.bestLap === fastest && race ? '<i class="fl" title="Fastest lap"></i>' : '';
       const up = (this.gained.get(car.id) ?? 0) > now ? '<span class="up">▲</span>' : '';
       const focused = data.call.carId === car.id || data.call.otherId === car.id;
@@ -387,6 +388,7 @@ export class BroadcastHud {
           <span><small>Best</small><b>${car.bestLap ? car.bestLap.toFixed(3) : '–'}</b></span>
           <span><small>Tyres</small>${bar(1 - car.wear, car.wear > 0.7 ? 'low' : '')}</span>
           <span><small>Fuel</small>${bar(car.fuel, car.fuel < 0.2 ? 'low' : '')}</span>
+          ${race ? pushCardStat(car, s) : ''}
         </div>
         ${vs}
       </div>`;

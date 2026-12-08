@@ -8,6 +8,7 @@ import { batchStatic, keepUnbatched } from './batchStatic';
 import { PropKit, hash01 } from './PropKit';
 import { GROUND_Y, buildScenery, type SceneryContext } from './Scenery';
 import { buildPitComplex, garageFront } from './PitComplex';
+import { drsZones, paintClear } from '../game/PushToPass';
 import { flatDecal, grassTexture, grassTint, grassUv, roadGlyph, roadLetteringTexture, textTexture, type RoadGlyph } from './paint';
 
 interface RibbonOptions {
@@ -331,10 +332,62 @@ export class TrackRenderer {
   /** Lens state cache so the F1 lights only repaint on real changes. */
   private litLights = -1;
   private disposables: { dispose(): void }[] = [];
+  /** DRS paint (detection lines, zone start/end), shown in DRS races only. */
+  private drs: THREE.Group | null = null;
 
-  constructor(track: TrackModel, theme: Theme) {
+  constructor(private track: TrackModel, theme: Theme) {
     this.props = new PropSpace(track);
     this.build(track, theme);
+  }
+
+  /** Show or hide the DRS detection lines and zone markers. Built lazily. */
+  setDrsVisible(on: boolean): void {
+    if (on && !this.drs) this.buildDrsPaint(this.track);
+    if (this.drs) this.drs.visible = on;
+  }
+
+  /**
+   * DRS paint across the road: a white detection line with a DETECTION
+   * label, a double green line where the zone opens with a DRS label, and a
+   * single green line where it ends. The zone finder keeps every line clear
+   * of lane changers, pit branches and the grid; a label is only painted
+   * where it fits clear of them too.
+   */
+  private buildDrsPaint(track: TrackModel): void {
+    const group = new THREE.Group();
+    group.name = 'drs-paint';
+    const half = track.map.width / 2 - 0.15;
+    const line = (s: number, length: number, color: number) => {
+      const mesh = new THREE.Mesh(
+        makeRibbonGeometry(track, track.wrapS(s), length, -half, half, 0.056, false, { colorFn: () => color }),
+        glowMaterial(0.92),
+      );
+      keepUnbatched(mesh);
+      group.add(mesh);
+      this.disposables.push(mesh.geometry, mesh.material as THREE.Material);
+    };
+    const label = (s: number, text: string, color: string) => {
+      // Ahead of the line if it fits, else behind it.
+      const along = 5.2;
+      const at = [s + 1.2, s - 1.2 - along].find((from) => paintClear(track, track.wrapS(from), along));
+      if (at === undefined) return;
+      const tex = textTexture(text, color, 'rgba(10,14,22,0.78)');
+      const decal = flatDecal(track, track.wrapS(at + along / 2), 0, along, Math.min(2.2, half * 1.2), tex, 0.9);
+      keepUnbatched(decal);
+      group.add(decal);
+      this.disposables.push(decal.geometry, decal.material as THREE.Material, tex);
+    };
+    for (const zone of drsZones(track)) {
+      line(zone.detectS - 0.2, 0.4, 0xf4f6fb);
+      label(zone.detectS, 'DRS DETECTION', '#f4f6fb');
+      line(zone.startS - 0.9, 0.35, 0x4ee36a);
+      line(zone.startS - 0.2, 0.35, 0x4ee36a);
+      label(zone.startS, 'DRS', '#4ee36a');
+      line(zone.endS - 0.2, 0.35, 0x4ee36a);
+    }
+    group.visible = false;
+    this.group.add(group);
+    this.drs = group;
   }
 
   private add(mesh: THREE.Mesh): void {

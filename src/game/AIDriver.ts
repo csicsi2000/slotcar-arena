@@ -3,6 +3,7 @@ import {
 } from '../core/types';
 import { gripAvailable, gripDemand, PHYSICS } from '../physics/CarPhysics';
 import type { TrackModel } from '../track/TrackModel';
+import { drsZoneAt, PUSH } from './PushToPass';
 
 /** How each difficulty drives. Every number is measured against the real
  * physics, so a change in CarPhysics moves all three levels together. */
@@ -55,7 +56,17 @@ export interface AISessionInfo {
   consumption?: number;
   /** Joker-lap race: one mandatory stop, no fuel or tyre wear. */
   joker?: boolean;
+  /** Push-to-pass race and the boost budget per car (seconds). */
+  pushToPass?: 'boost' | 'drs';
+  boostBudget?: number;
 }
+
+/** Push-to-pass: attack a car this close ahead (m), defend from one this
+ * close behind, and spend spare boost when the budget is this far ahead of
+ * the race distance left. */
+const PUSH_ATTACK = 25;
+const PUSH_DEFEND = 15;
+const PUSH_PACE = 0.7;
 
 /** Planning step along the track, in metres. */
 const PLAN_STEP = 1.5;
@@ -186,8 +197,16 @@ export class AIDriver {
       this.decideLane(car, track, cars, ahead);
     }
 
+    // ---- Push-to-pass: whether this driver wants the boost / DRS here ----
+    const pushMode = session?.type === 'race' && !car.inPit ? session.pushToPass : undefined;
+    const wantPush = !!pushMode && this.wantsPush(car, track, cars, session!, pushMode);
+    // Planned with the extra top speed, so the car lifts (and lets go of the
+    // boost) where the corner ahead needs it.
+    const pushScale = !wantPush ? 1 : pushMode === 'boost' ? 1 + PUSH.boostTopSpeed : 1 + PUSH.drsTopSpeed + 0.04;
+    const straightTarget = this.straightTarget(car, pushScale);
+
     // ---- Speed plan ----
-    let target = this.plannedSpeed(car, track);
+    let target = this.plannedSpeed(car, track, pushScale);
     if (ahead && ahead.gap < 14) {
       // Stuck behind a slower car in the same lane: it cannot be passed
       // here, so close up and lean on its bumper gently — a ram above the
@@ -231,6 +250,9 @@ export class AIDriver {
 
     input.laneChangeHeld = this.holdLaneChange(car, track);
     input.horn = this.hornTimer > 0;
+    // Push only on the power with nothing ahead to brake for: never into a
+    // corner, never while held up by the car in front.
+    input.boost = wantPush && input.throttle >= 0.6 && target >= straightTarget - 0.5;
 
     // ---- In the box: the shorter queue, then the crew's quick-time hits ----
     if (car.lane === track.pitLane && car.laneT <= 0 && !car.serviced && car.pitTimer <= 0
@@ -296,11 +318,10 @@ export class AIDriver {
    * lifting can scrub off over the distance to it, minus the
    * reaction distance this driver loses before acting.
    */
-  plannedSpeed(car: CarState, track: TrackModel): number {
+  plannedSpeed(car: CarState, track: TrackModel, topScale = 1): number {
     const p = this.profile;
     const grip = this.planGrip(car);
-    let target = PHYSICS.maxSpeed * setupFactors(car.setup).topSpeed * p.topSpeed
-      * this.straightPace * (1 - (1 - this.form) * 0.5);
+    let target = this.straightTarget(car, topScale);
     if (car.inPit) return Math.min(target, PHYSICS.pitSpeed);
     const decel = liftDecel(car.speed) * 0.85;
     const reactDist = car.speed * p.reaction * this.reactionScale;
@@ -322,6 +343,46 @@ export class AIDriver {
       if (allowed < target) target = allowed;
     }
     return target;
+  }
+
+  /** This driver's speed on a long straight (`topScale` for a push). */
+  private straightTarget(car: CarState, topScale = 1): number {
+    return PHYSICS.maxSpeed * setupFactors(car.setup).topSpeed * this.profile.topSpeed
+      * this.straightPace * (1 - (1 - this.form) * 0.5) * topScale;
+  }
+
+  /**
+   * Push-to-pass intent. DRS: whenever eligible inside a zone. Boost: to
+   * attack a car just ahead, to defend from one closing in behind (brave
+   * drivers only), and otherwise only while the budget left is ahead of the
+   * race distance left, so it lasts to the flag.
+   */
+  private wantsPush(
+    car: CarState, track: TrackModel, cars: CarState[], session: AISessionInfo, mode: 'boost' | 'drs',
+  ): boolean {
+    if (mode === 'drs') return !!car.drsArmed && !!drsZoneAt(track, car.s);
+    const left = car.boostLeft ?? 0;
+    if (left <= 0.05) return false;
+    let ahead = Infinity;
+    let behind: CarState | null = null;
+    let behindGap = Infinity;
+    for (const other of cars) {
+      if (other.id === car.id || other.deslotted || other.inPit || other.finished) continue;
+      const fwd = track.forwardDistance(car.s, other.s);
+      if (fwd < ahead) ahead = fwd;
+      const back = track.forwardDistance(other.s, car.s);
+      if (back < behindGap) { behindGap = back; behind = other; }
+    }
+    if (ahead < PUSH_ATTACK) return true;
+    if (behind && behindGap < PUSH_DEFEND && this.profile.aggression > 0.3 && behind.speed > car.speed - 0.5) return true;
+    const budget = session.boostBudget ?? left;
+    let remaining = 1;
+    if (session.totalLaps > 0) {
+      remaining = clamp((session.totalLaps - Math.max(0, car.lap - 1)) / session.totalLaps, 0, 1);
+    } else if (session.timeLimit && session.timeLimit > 0) {
+      remaining = clamp(1 - (session.clock ?? 0) / session.timeLimit, 0, 1);
+    }
+    return left > budget * remaining * PUSH_PACE;
   }
 
   /** The nearest car in front of us that is, or soon will be, in our path:
