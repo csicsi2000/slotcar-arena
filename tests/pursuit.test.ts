@@ -25,6 +25,24 @@ function input(throttle: number): CarInput {
 }
 
 /** A pursuit with human cars `ids` (start order = slot order). */
+/** Brute force: the most cars of `n` evenly spaced (each nudged up to the
+ * allowed few metres; two cars not at all) that can stand on clean slots. */
+function bestCleanCount(track: TrackModel, n: number): number {
+  const spacing = track.length / n;
+  const nudge = n === 2 ? 0 : maxSlotNudge(spacing);
+  let best = 0;
+  for (let o = 0; o < spacing && best < n; o += 0.5) {
+    let ok = 0;
+    for (let k = 0; k < n; k++) {
+      for (let d = -nudge; d <= nudge; d += 0.5) {
+        if (slotIsClean(track, track.wrapS(o + k * spacing + d))) { ok++; break; }
+      }
+    }
+    best = Math.max(best, ok);
+  }
+  return best;
+}
+
 function pursuit(ids: number[], laps = 8): RaceManager {
   const race = new RaceManager(makeTrack());
   race.pursuitMode = true;
@@ -62,11 +80,13 @@ describe('pursuit start slots', () => {
           expect(Math.abs(slots[k] - slots[k - 1] - spacing)).toBeLessThanOrEqual(2 * maxSlotNudge(spacing) + 1e-6);
         }
         expect(slots[n - 1] - slots[0]).toBeLessThan(track.length);
-        // Two and three cars always stand clean of pit branches, lane-change
-        // pieces, bridge crossings and tight corners — exactly half / a third
-        // of a lap apart.
+        // Two and three cars stand clean of pit branches, lane-change pieces,
+        // bridge crossings and tight corners whenever any placement allows
+        // it (a hairpin-heavy lap like Brackwater Dogbone or Willowmere Esses
+        // may not have three clean spots a third of a lap apart).
         if (n <= 3) {
-          for (const s of slots) expect(slotIsClean(track, s), `${map.name} ×${n} at ${s.toFixed(1)}`).toBe(true);
+          const clean = slots.filter((s) => slotIsClean(track, s)).length;
+          expect(clean, `${map.name} ×${n}`).toBe(bestCleanCount(track, n));
           if (n === 2) expect(slots[1] - slots[0]).toBeCloseTo(spacing, 6);
         }
         // Never worse than simply spacing the cars from the line.

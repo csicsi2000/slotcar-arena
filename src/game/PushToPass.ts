@@ -38,6 +38,11 @@ export const PUSH = {
   /** |curvature| (1/m) below which the road counts as straight: flat out at
    * any speed a car can reach. */
   straightCurvature: 0.006,
+  /** A short kink gentler than this (radius ≥ 80 m) is taken flat out too,
+   * so a straight runs on through it (Brackwater Dogbone's Waist). */
+  kinkCurvature: 0.0125,
+  /** Longest kink a straight runs through, in metres. */
+  kinkLength: 30,
   /** Shortest straight that can carry a zone, in metres. */
   minStraight: 70,
   /** A second zone needs a straight at least this share of the longest. */
@@ -168,14 +173,14 @@ export function paintClear(track: TrackModel, s: number, length: number): boolea
 /** The nearest spot to `s` whose paint (which reaches a metre behind the
  * marker: the zone's double line) is clear: searching up to `reach` metres
  * in `dir` (+1 forward, -1 back) and up to `alt` metres the other way.
- * Stays put if there is none. */
-function clearSpot(track: TrackModel, s: number, dir: 1 | -1, reach = 60, alt = 0): number {
+ * Null if there is none: a line is never painted over a marker. */
+function clearSpot(track: TrackModel, s: number, dir: 1 | -1, reach = 60, alt = 0): number | null {
   const clear = (at: number) => paintClear(track, track.wrapS(at - 1), 1.2);
   for (let d = 0; d <= Math.max(reach, alt); d += 0.5) {
     if (d <= reach && clear(s + dir * d)) return track.wrapS(s + dir * d);
     if (d > 0 && d <= alt && clear(s - dir * d)) return track.wrapS(s - dir * d);
   }
-  return track.wrapS(s);
+  return null;
 }
 
 /**
@@ -199,7 +204,20 @@ function findZones(track: TrackModel): DrsZone[] {
   // One probe per metre.
   const n = Math.max(8, Math.floor(L));
   const straight: boolean[] = [];
-  for (let i = 0; i < n; i++) straight.push(Math.abs(track.curvatureAt(i * L / n)) < PUSH.straightCurvature);
+  const curv: number[] = [];
+  for (let i = 0; i < n; i++) curv.push(Math.abs(track.curvatureAt(i * L / n)));
+  for (let i = 0; i < n; i++) straight.push(curv[i] < PUSH.straightCurvature);
+  // Bridge short, gentle kinks between straight probes: a gap no longer
+  // than `kinkLength` whose every probe stays under `kinkCurvature`.
+  const maxGap = Math.round(PUSH.kinkLength * n / L);
+  for (let i = 0; i < n; i++) {
+    if (!straight[i] || straight[(i + 1) % n]) continue;
+    let j = 1;
+    while (j <= maxGap && !straight[(i + j) % n] && curv[(i + j) % n] < PUSH.kinkCurvature) j++;
+    if (j <= maxGap && straight[(i + j) % n]) {
+      for (let k = 1; k < j; k++) straight[(i + k) % n] = true;
+    }
+  }
   const first = straight.indexOf(false);
   if (first < 0) return [];
   // Maximal straight runs, walking once round the lap from a corner.
@@ -222,13 +240,18 @@ function findZones(track: TrackModel): DrsZone[] {
     .slice(0, maxZones);
   const zones: DrsZone[] = [];
   for (const run of picked) {
-    const startS = clearSpot(track, run.start + PUSH.zoneStartAfter, 1);
-    const endS = clearSpot(track, run.start + run.length - PUSH.zoneEndBefore, -1);
+    // Room to step past a whole starting grid's paint on a pit straight;
+    // the length check below keeps the zone inside its straight.
+    const startS = clearSpot(track, run.start + PUSH.zoneStartAfter, 1, 120);
+    const endS = clearSpot(track, run.start + run.length - PUSH.zoneEndBefore, -1, 120);
+    if (startS === null || endS === null) continue;
     const length = track.forwardDistance(startS, endS);
     if (length < PUSH.minZone || length > run.length) continue;
     // The nearest clear spot behind (past a whole starting grid if need
-    // be) or a little ahead, but always well before the zone.
+    // be) or a little ahead, but always well before the zone. No clear
+    // spot at all (a lap crowded with markers): no zone on this straight.
     const detectS = clearSpot(track, startS - PUSH.detectionLead, -1, 70, PUSH.detectionLead - 20);
+    if (detectS === null) continue;
     zones.push({ detectS, startS, endS, length });
   }
   return zones.sort((a, b) => a.startS - b.startS);

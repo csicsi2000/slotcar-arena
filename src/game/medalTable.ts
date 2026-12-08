@@ -23,4 +23,10 @@ export const PINNED_MEDALS: Record<string, { reference: number; hash: string }> 
   "builtin_quadrant_raceway": { reference: 15.957, hash: 'b84889cb' },
   "builtin_riverside_club": { reference: 17.665, hash: 'b3a88c6b' },
   "builtin_neon_quad": { reference: 20.055, hash: 'f924e53a' },
+  "builtin_crowsnest_climb": { reference: 27.169, hash: '68d871c0' },
+  "builtin_brackwater_dogbone": { reference: 13.322, hash: '35e7bb2a' },
+  "builtin_skyway_terminal": { reference: 18.550, hash: '54a877da' },
+  "builtin_steepwall_velodrome": { reference: 13.152, hash: '2d3afbad' },
+  "builtin_gaslight_downtown": { reference: 21.400, hash: '1105328c' },
+  "builtin_willowmere_esses": { reference: 17.657, hash: 'f7b73034' },
 };
