@@ -82,6 +82,8 @@ Before a session you can add **0–7 AI opponents** and choose **Easy / Medium /
 
 Only the host can start or skip sessions and deploy the safety car manually.
 
+**The safety car runs a real train.** When it is called, every car drops to a *delta* speed (slower than racing, faster than the safety car) and lane changes are off. The safety car waits in its bay until the race leader comes by, then pulls out just ahead of it. Behind it the cars queue in road order: each one can only close up to about two car lengths on the car in front, so nobody can overtake. Cars caught between the safety car and the leader are a lap down; they are **waved by** to pass it and rejoin at the back. After a while the safety car comes in. The leader then sets the pace and the queue holds until the leader crosses the line, then the **green flag**. Tyres cool off behind the safety car and cost a few percent of grip until about a lap of racing has warmed them up again. The HUD banner tells each driver what to do: their place in the queue, wave-by, or the restart.
+
 ---
 
 ## Game modes
@@ -113,6 +115,8 @@ One code works for every driver, **at any time**: the host's **Invite** button (
 
 **How rooms work:** the host registers the room on the free public PeerJS cloud server (`0.peerjs.com`) as `slotcar-arena-room-<CODE>`. Guests use it only to find the host and swap WebRTC handshakes. Game traffic then flows directly between the browsers. When strict NATs block a direct path, it goes through the free PeerJS TURN relay instead. The PeerJS client is loaded only when you host or join, so solo play never contacts it.
 
+**Your own signalling service (optional):** build with `VITE_SIGNAL_URL=wss://…` and rooms use the small Cloudflare Worker in `server/` (`signal-worker.ts`, deploy with `server/wrangler.toml`) instead of PeerJS. It relays only the handshake. With `TURN_KEY_ID` / `TURN_KEY_API_TOKEN` set, it also hands every player short-lived Cloudflare TURN credentials, so strict NATs still connect. It also enforces room capacity and lets a migrating host reclaim the old code.
+
 **Manual links (no server at all):** if the PeerJS service is unreachable, open *Manual link* in the same panel. The host creates an invite link, the friend opens it and sends back the reply link that is generated for them, and the host pastes it in. Repeat for each driver. The raw `SCA1:...` codes still work in the paste boxes.
 
 The host gets a distinct **host view**: a purple *Hosting* badge, the Invite button, all the session controls and a "you are hosting this room" banner in the menu. Guests get a green *Guest* badge, no session controls, and a menu that shows whose room they are in.
@@ -122,6 +126,8 @@ The host simulates the race (including AI cars) and broadcasts state; guests sen
 **Extras:**
 - **Watch a Race** joins a room without a car. The camera follows the leader.
 - **Reconnect:** if a guest's link drops, their tab retries the room code for a few seconds. The host keeps their car for two minutes, so they slot straight back into it.
+- **Host migration:** if the host leaves, the race carries on. Every guest works out the same successor from the last snapshot: the connected driver with the lowest car number. That driver's tab reclaims the room code and restarts the race from that snapshot, with the same laps, times, fuel and tyres. The others rejoin the same code and claim their cars back. Until they do, the AI drives their cars, and the old host's car too. If that fails, a *Host left — re-host?* banner offers to carry the race on in a new room.
+- **Room PIN and capacity:** the host can set an optional PIN in the room panel; drivers and spectators are asked for it when they join. A room takes up to 11 guest drivers, and a full room offers to let you watch instead. The track is sent with a checksum, so a guest notices a corrupted circuit.
 - **Ping:** the live standings show each guest's round-trip time to the host.
 - **Rematch:** guests vote on the results screen. When every racing guest has voted, the host's next race starts by itself.
 - **Save this circuit:** a guest can save the host's custom track to their own library from the menu.

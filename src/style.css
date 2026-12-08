@@ -408,6 +408,7 @@ html.mobile-ui .lap-big.final, html.mobile-ui .lap-big.finished { font-size: 22p
   background: rgba(255,176,46,.16); border: 1px solid var(--amber); color: var(--amber);
   padding: 8px 20px; border-radius: 10px; font-family: 'Rajdhani'; font-weight: 700;
   letter-spacing: .1em; font-size: 18px; text-transform: uppercase;
+  text-align: center; line-height: 1.15;
 }
 .toasts { position: absolute; top: 150px; right: 18px; z-index: 4; display: flex; flex-direction: column; gap: 7px; width: 320px; }
 .toast {

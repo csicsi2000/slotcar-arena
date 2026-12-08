@@ -1,19 +1,19 @@
 /**
  * Signalling seam: how two browsers swap their WebRTC offer and answer.
  *
- * The live path is PeerJS rooms (P2P.hostRoom / joinRoom on the free public
- * PeerJS server), with manual invite links as the fallback. The room-code
- * helpers below are shared with it. The rest of this module is an
- * alternative kept for a self-hosted service (a Cloudflare Worker + Durable
- * Object per room) should the public PeerJS server ever be insufficient:
+ * By default rooms run on the free public PeerJS server (P2P.hostRoom /
+ * joinRoom), with manual invite links as the fallback. The room-code helpers
+ * below are shared with it. Building with VITE_SIGNAL_URL switches rooms to
+ * our own service instead (`server/signal-worker.ts`, a Cloudflare Worker +
+ * Durable Object per room); NetSession then drives this module:
  *
  *  - `Handshake` is all a signaller needs from the peer layer; P2P already
  *    implements it (createInvite / acceptAnswer / answerInvite), so a room
  *    signaller can drive the existing transport unchanged.
  *  - `RoomSignaller` is the complete client side of the room protocol below,
- *    with an injectable socket so it is testable without a network. It is
- *    not wired into the UI yet: `signallingConfig()` returns `null` until a
- *    service URL is configured (VITE_SIGNAL_URL at build time).
+ *    with an injectable socket so it is testable without a network.
+ *    `signallingConfig()` returns `null` (PeerJS rooms) until a service URL
+ *    is configured (VITE_SIGNAL_URL at build time).
  *  - The service can also hand out short-lived TURN credentials (Cloudflare
  *    Realtime TURN) with the room/joined reply; the signaller passes them to
  *    `Handshake.setIceServers` before any peer connection is created, so
@@ -22,12 +22,17 @@
  * Room protocol (JSON over one WebSocket per browser):
  *
  *   client → service                       service → client
- *   { t: 'host' }                          { t: 'room', code, ice? }
+ *   { t: 'host', code?, capacity? }        { t: 'room', code, ice? }
  *   { t: 'join', code }                    { t: 'joined', guestId, ice? }  (to the guest)
  *                                          { t: 'guest', guestId }         (to the host)
  *   { t: 'signal', to, data }              { t: 'signal', from, data }     (relayed)
  *                                          { t: 'left', guestId }          (to the host)
  *                                          { t: 'error', reason }
+ *
+ * `code` on 'host' asks for a given code (host migration reclaims the old
+ * one); `capacity` lets the service turn guests away from a full room before
+ * any WebRTC work. The room PIN and the map checksum travel inside the game
+ * protocol itself (hello / map), so they work on every signalling path.
  *
  * `to` / `from` are a guestId, or 'host'. `data` is the opaque SCA1 code the
  * manual flow already puts in links, so both paths share one wire format.
@@ -58,7 +63,7 @@ export type ServiceMessage =
   | { t: 'error'; reason: string };
 
 export type ClientMessage =
-  | { t: 'host' }
+  | { t: 'host'; code?: string; capacity?: number }
   | { t: 'join'; code: string }
   | { t: 'signal'; to: SignalTarget; data: string };
 
@@ -142,9 +147,15 @@ export class RoomSignaller {
     private readonly connect: (url: string) => SignalSocket = (url) => new WebSocket(url) as unknown as SignalSocket,
   ) {}
 
-  /** Open a room as the host. Guests are handshaken as they arrive. */
-  host(): void {
-    this.open('host', { t: 'host' });
+  /** Open a room as the host. Guests are handshaken as they arrive.
+   * `code` asks for a given room code; `capacity` caps the guests. */
+  host(options: { code?: string; capacity?: number } = {}): void {
+    const code = options.code ? normaliseRoomCode(options.code) : null;
+    this.open('host', {
+      t: 'host',
+      ...(code ? { code } : {}),
+      ...(options.capacity ? { capacity: options.capacity } : {}),
+    });
   }
 
   /** Join a room by code as a guest. */
@@ -213,7 +224,8 @@ export class RoomSignaller {
         }
         return;
       case 'left':
-        this.events.onLog?.(`Guest ${msg.guestId} left the room`);
+        // A guest closes its signalling socket as soon as its data channel
+        // is open; real departures are reported by the peer layer.
         return;
       case 'error':
         this.events.onError?.(msg.reason);

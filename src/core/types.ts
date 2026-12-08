@@ -280,6 +280,14 @@ export interface CarState {
   draft?: number;
   /** 0..1 bump-drafting: coupled bumper to bumper, both cars go faster. */
   tandem?: number;
+  /** Safety car: the speed limit the train puts on this car (unset when the
+   * safety car is in), its role and its place in the queue. */
+  scLimit?: number;
+  scRole?: 'delta' | 'train' | 'wave' | 'restart';
+  scPlace?: number;
+  /** Tyre temperature, 0 cold … 1 working (unset = warm). Tyres cool off
+   * behind the safety car and cost a little grip until they come back in. */
+  tyreTemp?: number;
 }
 
 export interface CarVisual {
@@ -300,6 +308,9 @@ export interface CarVisual {
   setup?: CarSetup;
   /** A time-trial ghost: drawn translucent, never collides. */
   ghost?: boolean;
+  /** Host: a connected guest drives this car (host migration picks the
+   * successor among them). */
+  human?: boolean;
   s: number;
   lateral: number;
   speed: number;
@@ -349,6 +360,14 @@ export interface CarVisual {
   /** Slipstream (0..1) and bump-draft tandem (0..1). Older hosts omit them. */
   draft?: number;
   tandem?: number;
+  /** Safety car: the speed limit the train puts on this car (unset when the
+   * safety car is in), its role and its place in the queue. */
+  scLimit?: number;
+  scRole?: 'delta' | 'train' | 'wave' | 'restart';
+  scPlace?: number;
+  /** Tyre temperature, 0 cold … 1 working (unset = warm). Tyres cool off
+   * behind the safety car and cost a little grip until they come back in. */
+  tyreTemp?: number;
 }
 
 export type SessionType = 'practice' | 'qualifying' | 'race';
@@ -448,6 +467,11 @@ export interface SafetyCarState {
   phase: 'parked' | 'deploying' | 'pacing' | 'returning';
   /** Whether the race director may deploy the safety car at all. */
   enabled: boolean;
+  /** Called, but still in its bay waiting to pull out ahead of the leader. */
+  hold?: boolean;
+  /** "Safety car in this lap": the queue holds until the leader crosses the
+   * line, then the green flag. */
+  restart?: boolean;
 }
 
 export interface GameEvent {

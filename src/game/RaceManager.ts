@@ -3,11 +3,22 @@ import type {
   SessionState, SessionType, SafetyCarState, WeekendStage,
 } from '../core/types';
 import { clamp, emptyInput, formatTime, wrapAngle } from '../core/types';
+import { safetyTrain, trainLeader } from './SafetyTrain';
 
 /** Safety-car pace while leading the field, and its faster run in/out.
  * Exported so the guest's own-car prediction steps with the same cap. */
 export const SAFETY_PACE = 26;
 const SAFETY_RUN = 38;
+/** Seconds the safety car leads the queue before it comes in. */
+const SAFETY_DURATION = 22;
+/** Pickup window: the safety car pulls out of its bay when the leader is this
+ * many metres short of it, so it emerges ahead of the leader. */
+const PICKUP_MIN = 40;
+const PICKUP_MAX = 140;
+/** Pull out anyway after this long (the leader is in the pits or stuck). */
+const PICKUP_TIMEOUT = 30;
+/** Green flag anyway this long after the safety car went in. */
+const RESTART_TIMEOUT = 30;
 
 /** Joker-lap race: the service time of the mandatory stop (crew dial hits
  * shorten it as usual), and the time added to a car that takes the flag
@@ -158,6 +169,11 @@ export class RaceManager {
   private recentDeslots: number[] = [];
   /** Wall-clock time of the last safety-car deployment, for the re-deploy cooldown. */
   private lastSafetyDeployAt = -Infinity;
+  /** Simulation time the safety car started waiting in its bay for the leader. */
+  private safetyHoldSince = 0;
+  /** Restart: the car leading when the safety car went in, and its lap then.
+   * Green flag when it crosses the line. */
+  private restartLeader: { id: number; lap: number; at: number } | null = null;
   /** The safety car is optional; automatic reslotting is penalty enough. */
   safetyCarEnabled = false;
   /** Lights-out reaction of each robot, in seconds (set by the AI drivers,
@@ -188,7 +204,7 @@ export class RaceManager {
 
   private parkedSafetyCar(): SafetyCarState {
     return {
-      active: false, s: this.track.safetySpotS, speed: 0, duration: 16,
+      active: false, s: this.track.safetySpotS, speed: 0, duration: SAFETY_DURATION,
       remaining: 0, reason: '', spotS: this.track.safetySpotS, deploying: false,
       lateral: this.track.safetyOffset, phase: 'parked', enabled: this.safetyCarEnabled,
     };
@@ -267,6 +283,7 @@ export class RaceManager {
       car.pitRequest = v.pitRequest;
       car.pitTimer = v.pitTimer;
       car.jokerDone = !!v.jokerDone;
+      if (v.tyreTemp !== undefined) car.tyreTemp = v.tyreTemp;
       car.lapStartTime = this.time;
       if (v.penalties > 0) car.penalties = [{ seconds: v.penalties, reason: 'carried over', lap: v.lap }];
       this.cars.push(car);
@@ -274,6 +291,7 @@ export class RaceManager {
     this.grid = snap.grid.map(mapId).filter((id) => this.cars.some((c) => c.id === id));
     for (const car of this.cars) if (!this.grid.includes(car.id)) this.grid.push(car.id);
     this.safety = { ...snap.safety };
+    this.safetyCarEnabled = snap.safety.enabled;
     this.weekendActive = snap.weekend.active;
     this.weekendStage = snap.weekend.stage;
     this.readyCarIds = snap.weekend.readyCarIds.map(mapId);
@@ -338,6 +356,7 @@ export class RaceManager {
     this.safety = this.parkedSafetyCar();
     this.recentDeslots = [];
     this.lastSafetyDeployAt = -Infinity;
+    this.restartLeader = null;
     this.events = [];
     this.eventId = 0;
     this.robotLaunch.clear();
@@ -563,18 +582,25 @@ export class RaceManager {
     this.lastSafetyDeployAt = this.time;
     // A safety car still returning to its lane just turns back out.
     if (this.safety.phase === 'parked') {
+      // It waits in its bay until the leader comes by, then pulls out just
+      // ahead of it; until then the whole field runs on delta time.
       this.safety.s = this.track.safetySpotS;
       this.safety.lateral = this.track.safetyOffset;
       this.safety.speed = 0;
       this.safety.phase = 'deploying';
       this.safety.deploying = true;
+      this.safety.hold = true;
+      this.safetyHoldSince = this.time;
     } else {
       this.safety.phase = 'pacing';
+      this.safety.hold = false;
     }
+    this.safety.restart = false;
+    this.restartLeader = null;
     this.safety.active = true;
     this.safety.remaining = this.safety.duration;
     this.safety.reason = reason;
-    this.emit(`SAFETY CAR DEPLOYED from its lane — ${reason}`, 'warn');
+    this.emit(`SAFETY CAR DEPLOYED — ${reason}. Slow to delta, no overtaking`, 'warn');
   }
 
   /** Drive the safety car: out of its own lane, pace the field, then home. */
@@ -583,6 +609,16 @@ export class RaceManager {
     const track = this.track;
     if (sc.phase === 'parked') return;
     const lane0 = track.laneOffset(0);
+    if (sc.hold) {
+      // Pickup: pull out once the leader is close enough behind the bay that
+      // the safety car comes out ahead of it (or after a lap of waiting).
+      const leader = trainLeader(this.cars, track.length);
+      const behind = leader ? track.forwardDistance(leader.s, track.safetySpotS) : 0;
+      const ready = !leader || (behind >= PICKUP_MIN && behind <= PICKUP_MAX);
+      if (!ready && this.time - this.safetyHoldSince < PICKUP_TIMEOUT) return;
+      sc.hold = false;
+      this.emit(`Safety car out — ${leader ? `picking up ${leader.name}` : 'leading the field'}`, 'info');
+    }
     const target = sc.phase === 'pacing' ? SAFETY_PACE : SAFETY_RUN;
     sc.speed += Math.sign(target - sc.speed) * Math.min(Math.abs(target - sc.speed), 22 * dt);
     if (sc.phase === 'returning') {
@@ -608,10 +644,14 @@ export class RaceManager {
       sc.lateral = lane0;
       sc.remaining -= dt;
       if (sc.remaining <= 0) {
-        sc.active = false;
+        // The queue holds behind the leader until it crosses the line.
         sc.deploying = false;
         sc.phase = 'returning';
-        this.emit('Safety car in this lap — racing resumes', 'good');
+        sc.restart = true;
+        const leader = trainLeader(this.cars, track.length);
+        this.restartLeader = leader ? { id: leader.id, lap: leader.lap, at: this.time } : null;
+        if (!leader) this.greenFlag();
+        else this.emit('Safety car in this lap — hold position until the line', 'info');
       }
     } else if (sc.phase === 'returning') {
       if (track.inSafetyLane(sc.s)) {
@@ -624,11 +664,56 @@ export class RaceManager {
         if (toSpot < 0.5 || passed) {
           this.safety = this.parkedSafetyCar();
           this.safety.duration = sc.duration;
+          // Back in its bay before the leader reached the line: the restart
+          // is still on.
+          if (sc.restart) {
+            this.safety.active = true;
+            this.safety.restart = true;
+            this.safety.reason = sc.reason;
+          }
         }
       } else {
         sc.lateral = lane0;
       }
     }
+  }
+
+  /** Put the safety-car train's limits on the cars (or lift them). */
+  private applySafetyTrain(): void {
+    const slots = this.session.phase === 'running' ? safetyTrain(this.track, this.cars, this.safety) : new Map();
+    for (const car of this.cars) {
+      const slot = slots.get(car.id);
+      if (slot) {
+        car.scLimit = slot.limit;
+        car.scRole = slot.role;
+        car.scPlace = slot.place;
+      } else if (car.scLimit !== undefined) {
+        delete car.scLimit;
+        delete car.scRole;
+        delete car.scPlace;
+      }
+    }
+  }
+
+  /** Restart: green flag once the leader crosses the line. */
+  private checkRestart(): void {
+    if (!this.safety.restart) return;
+    const r = this.restartLeader;
+    const car = r ? this.getCar(r.id) : undefined;
+    // A leader that never gets there (stopped, deslotted) cannot hold the
+    // whole field forever.
+    if (!r || !car || car.finished || car.parked || car.lap > r.lap || this.time - r.at > RESTART_TIMEOUT) {
+      this.greenFlag();
+    }
+  }
+
+  private greenFlag(): void {
+    this.restartLeader = null;
+    this.safety.restart = false;
+    this.safety.active = false;
+    // The re-deploy cooldown runs from the restart, not the call.
+    this.lastSafetyDeployAt = this.time;
+    this.emit('GREEN FLAG — racing resumes', 'good');
   }
 
   update(dt: number, inputs: Map<number, CarInput>): void {
@@ -672,6 +757,7 @@ export class RaceManager {
       this.session.clock += dt;
       this.updateSafetyCar(dt);
     }
+    this.applySafetyTrain();
 
     const ctx: PhysicsContext = {
       track: this.track,
@@ -743,6 +829,7 @@ export class RaceManager {
       for (const car of this.cars) {
         if (!car.finished) this.checkLap(car, dt);
       }
+      this.checkRestart();
     }
 
     this.updatePositions();
@@ -1039,6 +1126,8 @@ export class RaceManager {
       parked: car.parked,
       draft: car.draft ?? 0,
       tandem: car.tandem ?? 0,
+      ...(car.scLimit !== undefined ? { scLimit: car.scLimit, scRole: car.scRole, scPlace: car.scPlace } : {}),
+      ...(car.tyreTemp !== undefined && car.tyreTemp < 1 ? { tyreTemp: car.tyreTemp } : {}),
     };
   }
 

@@ -135,6 +135,7 @@ function sanitizeCar(raw: unknown): CarVisual | null {
     ...(Number.isFinite(Number(r.ping)) ? { ping: Math.max(0, num(r.ping)) } : {}),
     ...(r.setup && typeof r.setup === 'object' ? { setup: carSetup(r.setup) } : {}),
     ...(r.ghost === true ? { ghost: true } : {}),
+    ...(r.human === true ? { human: true } : {}),
     s: num(r.s),
     lateral: num(r.lateral),
     speed: Math.max(0, num(r.speed)),
@@ -173,6 +174,12 @@ function sanitizeCar(raw: unknown): CarVisual | null {
     ...(Number.isFinite(Number(r.draft)) ? { draft: unit(r.draft) } : {}),
     ...(Number.isFinite(Number(r.tandem)) ? { tandem: unit(r.tandem) } : {}),
     ...(Number.isFinite(Number(r.ack)) ? { ack: Math.max(0, int(r.ack)) } : {}),
+    ...(Number.isFinite(Number(r.scLimit)) ? {
+      scLimit: Math.max(0, Math.min(100, num(r.scLimit))),
+      scRole: r.scRole === 'train' || r.scRole === 'wave' || r.scRole === 'restart' ? r.scRole : 'delta' as const,
+      scPlace: Math.max(0, int(r.scPlace)),
+    } : {}),
+    ...(Number.isFinite(Number(r.tyreTemp)) ? { tyreTemp: unit(r.tyreTemp, 1) } : {}),
   };
 }
 
@@ -193,6 +200,8 @@ function sanitizeSafety(raw: unknown): SafetyCarState | null {
     lateral: num(r.lateral),
     phase,
     enabled: bool(r.enabled),
+    ...(r.hold === true ? { hold: true } : {}),
+    ...(r.restart === true ? { restart: true } : {}),
   };
 }
 

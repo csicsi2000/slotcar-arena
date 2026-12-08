@@ -17,10 +17,13 @@ class FakeService {
     return socket;
   };
 
+  hostHello: ClientMessage | null = null;
+
   receive(from: FakeSocket, msg: ClientMessage): void {
     if (msg.t === 'host') {
       this.host = from;
-      from.deliver({ t: 'room', code: 'ABC234', ice: this.ice });
+      this.hostHello = msg;
+      from.deliver({ t: 'room', code: msg.code ?? 'ABC234', ice: this.ice });
     } else if (msg.t === 'join') {
       if (msg.code !== 'ABC234') { from.deliver({ t: 'error', reason: 'No such room' }); return; }
       const id = this.nextGuest++;
@@ -59,7 +62,7 @@ function fakeHandshake(log: string[]): Handshake & { ice: RTCIceServer[] } {
 
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 
-describe('room signalling (prepared, not yet wired)', () => {
+describe('room signalling', () => {
   it('stays on the manual link flow until a service URL is configured', () => {
     expect(signallingConfig({})).toBeNull();
     expect(signallingConfig({ VITE_SIGNAL_URL: 'https://not-a-socket' })).toBeNull();
@@ -99,6 +102,20 @@ describe('room signalling (prepared, not yet wired)', () => {
     expect(hostLog).toEqual(['offer', 'accept SCA1:answer']);
     expect(guestLog).toEqual(['answer SCA1:offer']);
     expect(connected).toBe(7);
+  });
+
+  it('asks for a given code and capacity (host migration reclaims the old room)', async () => {
+    const service = new FakeService();
+    let room = '';
+    const host = new RoomSignaller({ url: 'wss://x' }, fakeHandshake([]), { onRoom: (c) => { room = c; } }, service.connect);
+    host.host({ code: 'xyz-789', capacity: 11 });
+    await flush();
+    expect(service.hostHello).toEqual({ t: 'host', code: 'XYZ789', capacity: 11 });
+    expect(room).toBe('XYZ789');
+    // A bad code is dropped rather than sent.
+    host.host({ code: 'nope' });
+    await flush();
+    expect(service.hostHello).toEqual({ t: 'host' });
   });
 
   it('reports a bad room instead of hanging', async () => {

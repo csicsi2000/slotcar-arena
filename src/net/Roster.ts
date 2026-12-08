@@ -130,6 +130,12 @@ export class Roster {
     this.nextCarId = Math.max(0, ...this.peerCars.values(), ...[...this.parked.values()].map((p) => p.carId)) + 1;
   }
 
+  /** Never hand out these ids to a new guest (cars restored by a host
+   * migration). Robot ids at or above `ceiling` are ignored. */
+  reserveCarIds(ids: Iterable<number>, ceiling = 50): void {
+    for (const id of ids) if (id < ceiling && id >= this.nextCarId) this.nextCarId = id + 1;
+  }
+
   /** A fresh car id for a new guest. */
   allocateCarId(): number {
     return this.nextCarId++;

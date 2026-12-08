@@ -63,8 +63,11 @@ describe('RaceManager', () => {
     forceDeslot();
     expect(race.safety.active).toBe(true);
 
-    // Run past the safety period and past the 9 s event-pruning window.
-    for (let i = 0; i < 1000; i++) race.update(0.02, new Map());
+    // Run through the whole procedure (pickup, queue, restart) and past the
+    // 9 s event-pruning window. The car never moves, so every stage ends on
+    // its timeout.
+    for (let i = 0; i < 6000 && race.safety.active; i++) race.update(0.02, new Map());
+    for (let i = 0; i < 500; i++) race.update(0.02, new Map());
     expect(race.safety.active).toBe(false);
 
     // A fresh deslot inside the 24 s cooldown must not redeploy.

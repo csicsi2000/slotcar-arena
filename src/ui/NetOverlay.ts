@@ -9,9 +9,14 @@ export class NetOverlay {
   private readonly strip: HTMLElement;
   private readonly banner: HTMLElement;
   private readonly bannerText: HTMLElement;
+  private readonly retry: HTMLButtonElement;
+  private readonly rehost: HTMLButtonElement;
   private last = '';
+  /** A migration message or the "host left" choice, shown over the
+   * automatic reconnecting / stalled banner. */
+  private notice: { text: string; hostLeft: boolean } | null = null;
 
-  constructor(root: HTMLElement, actions: { retry(): void; exit(): void }) {
+  constructor(root: HTMLElement, actions: { retry(): void; exit(): void; rehost(): void }) {
     this.strip = document.createElement('div');
     this.strip.className = 'net-overlay';
     this.strip.setAttribute('aria-hidden', 'true');
@@ -26,16 +31,39 @@ export class NetOverlay {
     retry.className = 'btn';
     retry.textContent = 'Retry';
     retry.onclick = () => actions.retry();
+    this.retry = retry;
+    const rehost = document.createElement('button');
+    rehost.className = 'btn primary';
+    rehost.textContent = 'Host a new room';
+    rehost.style.display = 'none';
+    rehost.onclick = () => actions.rehost();
+    this.rehost = rehost;
     const exit = document.createElement('button');
     exit.className = 'btn';
     exit.textContent = 'Exit to menu';
     exit.onclick = () => actions.exit();
-    this.banner.append(this.bannerText, retry, exit);
+    this.banner.append(this.bannerText, rehost, retry, exit);
     root.append(this.strip, this.banner);
+  }
+
+  /** Host migration in progress (`hostLeft` false) or failed: the host is
+   * gone for good and the driver may re-host (`hostLeft` true). Null clears. */
+  setNotice(text: string | null, hostLeft = false): void {
+    this.notice = text ? { text, hostLeft } : null;
+    if (!this.notice) return;
+    this.bannerText.textContent = text;
+    this.rehost.style.display = hostLeft ? '' : 'none';
+    this.retry.style.display = hostLeft ? 'none' : '';
+    this.banner.style.display = '';
   }
 
   /** `renderDelay` in seconds (guest), `visible` false hides the strip. */
   update(stats: NetStats | null, renderDelay: number | null, ownPing: number | null, visible: boolean): void {
+    if (this.notice) {
+      // Migration owns the banner; the strip follows the new transport.
+      this.strip.style.display = 'none';
+      return;
+    }
     if (!stats || stats.role === 'solo') {
       this.strip.style.display = 'none';
       this.banner.style.display = 'none';
@@ -60,6 +88,8 @@ export class NetOverlay {
     this.strip.style.display = visible ? '' : 'none';
     const stalled = stats.role === 'guest' && stats.snapshotAge !== null && stats.snapshotAge > 3;
     if (stats.reconnecting || stalled) {
+      this.rehost.style.display = 'none';
+      this.retry.style.display = '';
       this.bannerText.textContent = stats.reconnecting
         ? 'Connection to the host lost — reconnecting…'
         : 'No updates from the host — waiting…';

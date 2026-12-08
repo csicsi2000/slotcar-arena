@@ -1,3 +1,4 @@
+import { stepTyreTemp, tyreTempGrip } from '../game/SafetyTrain';
 import type { CarInput, CarSetup, CarState, GameEvent, Penalty, Vec2 } from '../core/types';
 import {
   BASE_GRIP, clamp, DEFAULT_SETUP, defaultDesign, lerp, setupFactors, smoothstep, wrapAngle,
@@ -176,6 +177,9 @@ export const PIT_QTE = {
   releaseAfter: 12,
 };
 
+/** Braking a car gets when the safety car cuts its limit, m/s². */
+const SC_BRAKE = 40;
+
 export interface PhysicsContext {
   track: TrackModel;
   cars: CarState[];
@@ -291,7 +295,8 @@ export function gripDemand(track: TrackModel, car: CarState): number {
 export function gripAvailable(car: CarState): number {
   return PHYSICS.grip * setupFactors(car.setup).grip
     * (1 - clamp(car.wear, 0, 1) * PHYSICS.wearGripLoss)
-    * (1 - clamp(car.gripPenalty * 0.22, 0, 0.6));
+    * (1 - clamp(car.gripPenalty * 0.22, 0, 0.6))
+    * tyreTempGrip(car.tyreTemp);
 }
 
 /** True when another car occupies the lane we want to move into. */
@@ -487,7 +492,11 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
     + PHYSICS.motorBrake * brakeAmount * Math.min(1, car.speed / 4)) * dt;
 
   if (inBoxLane || track.isPitLane(car.targetLane)) car.speed = Math.min(car.speed, PHYSICS.pitSpeed);
-  if (ctx.safetyActive) car.speed = Math.min(car.speed, ctx.safetySpeed);
+  // Under the safety car the train sets each car's limit (delta time, the
+  // queue, a wave-by); older hosts only send the global pace. Over the limit
+  // the car brakes hard rather than snapping down to it.
+  const scCap = car.scLimit ?? (ctx.safetyActive ? ctx.safetySpeed : undefined);
+  if (scCap !== undefined && car.speed > scCap) car.speed = Math.max(scCap, car.speed - SC_BRAKE * dt);
   car.speed = clamp(car.speed, 0, topSpeed);
   if (car.finished) car.speed = Math.min(car.speed, 5);
 
@@ -608,7 +617,7 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   // car switches at the next lane-change point it crosses. One-sided zones
   // only allow one direction.
   if (car.laneWish > 0 && car.laneT <= 0 && car.laneCooldown <= 0
-      && ctx.canDrive && !ctx.safetyActive && !car.finished && !track.isPitLane(car.lane)) {
+      && ctx.canDrive && (!ctx.safetyActive || car.scRole === 'wave') && !car.finished && !track.isPitLane(car.lane)) {
     const zones = track.crossedLaneChanges(oldS, car.s);
     for (const zone of zones) {
       const target = chooseTargetLane(car, zone.dir, ctx);
@@ -647,6 +656,7 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
     car.slide = Math.max(0, car.slide - dt * 3.2);
   }
   if (ctx.canDrive && !car.finished) {
+    car.tyreTemp = stepTyreTemp(car.tyreTemp ?? 1, car.scLimit !== undefined, car.speed / PHYSICS.maxSpeed, car.slide, dt);
     car.wear = clamp(
       car.wear + ((ds / track.length) * PHYSICS.wearPerLap * consumption + (consumption > 0 ? car.slide * dt * 0.012 : 0)) * tune.wear,
       0, 1,

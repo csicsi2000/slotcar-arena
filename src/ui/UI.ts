@@ -171,6 +171,11 @@ export interface HUDData {
   /** Local car's slipstream (0..1) and bump-draft tandem (0..1). */
   draft: number;
   tandem: number;
+  /** Local car under the safety car: its role and place in the queue, and
+   * its tyre temperature (0 cold … 1 warm). */
+  scRole?: 'delta' | 'train' | 'wave' | 'restart';
+  scPlace?: number;
+  tyreTemp?: number;
   cornerLimit: number;
   lap: number;
   totalLaps: number;
@@ -1237,6 +1242,7 @@ export class UI {
 
     const banner = $('hud-safety-banner');
     setStyle(banner, 'display', data.safety.active ? '' : 'none');
+    if (data.safety.active) setText(banner, safetyBannerText(data));
 
     setText($('hud-speed'), String(Math.round(data.speed * 3.6)));
     setStyle($('hud-speed-bar'), 'width', `${Math.min(100, (data.speed / data.maxSpeed) * 100)}%`);
@@ -1814,7 +1820,7 @@ export class UI {
 
   showNetwork(
     role: 'host' | 'guest', peers: string[], useStun = true,
-    prefill: { invite?: string; room?: string } = {},
+    prefill: { invite?: string; room?: string; pin?: string } = {},
   ): void {
     this.netPeers = peers.length;
     // A fresh session starts with a fresh log, not messages from an old one.
@@ -1836,6 +1842,11 @@ export class UI {
           <input type="text" id="net-room-link" readonly placeholder="Opening a room…" />
           <button class="btn primary" data-net="copy-room">Copy invite link</button>
           <p class="hint" style="margin-top:8px">Send the link — opening it joins your race. Or friends press <b>Join Multiplayer</b> and type the code. One code works for every driver.</p>
+          <label class="hint" style="display:flex;gap:8px;align-items:center;margin-top:8px">
+            Room PIN <input type="text" id="net-pin" maxlength="12" autocomplete="off" spellcheck="false"
+              placeholder="none" value="${esc(prefill.pin ?? '')}" style="width:8em" />
+          </label>
+          <p class="hint">Optional. Drivers are asked for it when they join; spectators too.</p>
           <details class="net-manual" ${manualOpen}>
             <summary>Manual link (no server, for when the room service is down)</summary>
             <h3>1 · Invite a player</h3>
@@ -1874,6 +1885,8 @@ export class UI {
     (modal.querySelector('#net-stun') as HTMLInputElement).onchange = (e) => {
       this.emit('set-stun', (e.target as HTMLInputElement).checked);
     };
+    const pinInput = modal.querySelector('#net-pin') as HTMLInputElement | null;
+    if (pinInput) pinInput.onchange = () => { this.emit('set-room-pin', pinInput.value.trim()); };
     const offer = modal.querySelector('#net-offer') as HTMLTextAreaElement | null;
     const answer = modal.querySelector('#net-answer') as HTMLTextAreaElement | null;
 
@@ -2056,5 +2069,22 @@ export class UI {
   private destroyEditor(): void {
     this.editor?.destroy();
     this.editor = null;
+  }
+}
+
+/** The safety-car banner for the local driver: what the train wants of them.
+ * Kept short: on a phone it shares a narrow slot between the controls. */
+export function safetyBannerText(data: Pick<HUDData, 'safety' | 'scRole' | 'scPlace' | 'tyreTemp'>): string {
+  if (data.safety.restart) {
+    const cold = data.tyreTemp !== undefined && data.tyreTemp < 0.7 ? ' · cold tyres' : '';
+    return data.scRole === 'restart' && data.scPlace === 1
+      ? `SC in — you lead, green at the line${cold}`
+      : `SC in this lap — hold position${cold}`;
+  }
+  switch (data.scRole) {
+    case 'wave': return 'Waved by — pass the safety car';
+    case 'train': return `Safety car · P${data.scPlace ?? 0} in queue · no overtaking`;
+    default:
+      return data.safety.hold ? 'Safety car — slow to delta' : 'Safety car — delta, close up';
   }
 }

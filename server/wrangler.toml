@@ -1,0 +1,20 @@
+# Optional self-hosted room signalling (see signal-worker.ts).
+#
+#   cd server
+#   npx wrangler deploy
+#   npx wrangler secret put TURN_KEY_ID          # optional: Cloudflare Realtime TURN
+#   npx wrangler secret put TURN_KEY_API_TOKEN
+#
+# Then build the game against it:
+#   VITE_SIGNAL_URL=wss://slotcar-signal.<your-account>.workers.dev/ npm run build
+name = "slotcar-signal"
+main = "signal-worker.ts"
+compatibility_date = "2024-09-23"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Rooms"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Rooms"]

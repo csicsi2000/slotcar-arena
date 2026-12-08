@@ -14,10 +14,11 @@ import { codeToLink, inviteCodeFromLocation, P2P, roomCodeFromLocation } from '.
 import { NetSession, type NetHost, type NetRole } from '../net/NetSession';
 import type { Roster } from '../net/Roster';
 import { roomLink } from '../net/signalling';
+import { planMigration, REJOIN_DELAY_MS, REJOIN_WINDOW_MS } from '../net/HostMigration';
 import { SnapshotBuffer } from '../net/SnapshotBuffer';
 import { OwnCarPredictor } from '../net/OwnCarPredictor';
 import { PerfOverlay } from '../ui/PerfOverlay';
-import { UI, type MenuData, type ResultsExtra } from '../ui/UI';
+import { UI, type HUDData, type MenuData, type ResultsExtra } from '../ui/UI';
 import {
   championshipTableHtml, showChampionship, showSettings, showTimeTrial, showTutorial,
 } from '../ui/Panels';
@@ -127,6 +128,12 @@ export class Game {
   private pausedRendered = false;
   /** Host: optional PIN for the room. */
   private roomPin = localStorage.getItem('slotcar.roomPin') ?? '';
+  /** After a host migration: the PIN the old room used, so the drivers who
+   * rejoin with it are let in (null: use our own `roomPin`). */
+  private inheritedPin: string | null = null;
+  /** Guest: the room and last snapshot of a host that left, kept for a
+   * manual re-host once the automatic migration has given up. */
+  private lostRoom: { code: string | null; snap: RaceSnapshot } | null = null;
   /** Host migration in progress (guest promoted, or waiting for one). */
   private migrating = false;
   private aiDrivers = new Map<number, AIDriver>();
@@ -212,7 +219,8 @@ export class Game {
     });
     this.netOverlay = new NetOverlay(uiRoot, {
       retry: () => this.net.retryHost(),
-      exit: () => this.leaveNetwork(),
+      exit: () => { this.netOverlay.setNotice(null); this.leaveNetwork(); },
+      rehost: () => void this.rehostAfterLoss(),
     });
     // Closing the tab tears the data channels down cleanly, so the others
     // see the driver leave at once instead of after a long ICE timeout,
@@ -655,6 +663,16 @@ export class Game {
     );
   }
 
+  /** The local car's safety-car role and tyre temperature, as the host has them. */
+  private safetyHud(snap: RaceSnapshot): Pick<HUDData, 'scRole' | 'scPlace' | 'tyreTemp'> {
+    const own = snap.cars.find((c) => c.id === this.localId);
+    if (!own) return {};
+    return {
+      ...(own.scRole ? { scRole: own.scRole, scPlace: own.scPlace } : {}),
+      ...(own.tyreTemp !== undefined ? { tyreTemp: own.tyreTemp } : {}),
+    };
+  }
+
   /** True while there is something to drive or watch: a live session, a
    * race weekend between its sessions, or a guest's view of the host's room. */
   private hasDrivableSession(): boolean {
@@ -998,6 +1016,7 @@ export class Game {
       maxSpeed: PHYSICS.maxSpeed,
       draft: local?.draft ?? 0,
       tandem: local?.tandem ?? 0,
+      ...this.safetyHud(snap),
       gamepadConnected: this.input.gamepadConnected(0),
       cornerLimit,
       lap: local?.lap ?? 0,
@@ -1289,6 +1308,7 @@ export class Game {
   ): void {
     // A fresh transport and an empty roster.
     this.net.start(role);
+    this.inheritedPin = null;
     this.party = party && role === 'host';
     this.partyRoom = null;
     this.partyError = null;
@@ -1309,7 +1329,7 @@ export class Game {
     this.menuOpen = false;
     this.ui.hideMenu();
     this.loadMap(this.map);
-    if (showPanel) this.ui.showNetwork(role, this.peerNameList(), P2P.useStun, prefill);
+    if (showPanel) this.ui.showNetwork(role, this.peerNameList(), P2P.useStun, { ...prefill, pin: this.roomPin });
   }
 
   /**
@@ -1364,6 +1384,9 @@ export class Game {
       setCarHuman: (carId, human) => {
         const car = this.race?.getCar(carId);
         if (car) car.robot = !human;
+        // A driver back in a car the AI looked after (host migration) takes
+        // the wheel again.
+        if (human) this.aiDrivers.delete(carId);
       },
       applyGuestProfile: (carId, peerId, profile) => {
         const car = this.race?.getCar(carId);
@@ -1384,12 +1407,13 @@ export class Game {
         if (this.race?.session.phase !== 'finished' || this.ui.editorOpen) return;
         this.startSession('race');
       },
-      roomPin: () => this.roomPin,
+      roomPin: () => this.inheritedPin ?? this.roomPin,
       roomCapacity: () => MAX_GUESTS,
 
       // ----- Guest -----
       localProfile: () => this.profile,
       onWelcome: (msg) => {
+        this.net.claim = null;
         this.localId = msg.carId;
         this.hostName = msg.hostName;
         this.hostParty = !!msg.party;
@@ -1455,26 +1479,146 @@ export class Game {
         }
         this.leaveNetwork();
       },
-      onHostGone: (code) => this.onHostGone(code),
-      linkChanged: () => this.updateNetOverlay(),
+      onHostGone: (code) => void this.onHostGone(code),
+      linkChanged: () => {
+        // The link dropped: whoever answers the room code next may be a
+        // successor host (see onHostGone), so ask for our car by the id it
+        // has in the migration plan. The old host, if it comes back, knows
+        // us by token first and ignores the claim.
+        if (this.role === 'guest' && this.net.reconnecting && this.snapshot && this.carIdAssigned && !this.spectator) {
+          this.net.claim = planMigration(this.snapshot)?.mapId(this.localId) ?? null;
+        }
+        this.updateNetOverlay();
+      },
     };
   }
 
-  /** Guest: reconnecting gave up — the host left. Offer to carry on. */
-  private onHostGone(code: string | null): void {
+  /**
+   * Guest: reconnecting gave up — the host left. Every guest runs the same
+   * plan from its last snapshot: the connected driver with the lowest car id
+   * reclaims the room code and carries the race on, the others rejoin it and
+   * claim their cars back. If that fails, offer to re-host by hand.
+   */
+  private async onHostGone(code: string | null): Promise<void> {
     if (this.migrating) return;
+    const snap = this.snapshot;
+    const plan = snap && code ? planMigration(snap) : null;
+    if (!snap || !code || !plan) {
+      this.hostLeft(code, snap);
+      return;
+    }
     this.migrating = true;
-    const rehost = window.confirm(
-      `The host left${code ? ` room ${code}` : ''}. Host a new room on this circuit so the others can rejoin?`,
+    try {
+      const heir = snap.cars.find((c) => c.id === plan.successor);
+      const ok = !this.spectator && plan.successor === this.localId
+        ? await this.takeOverRoom(code, snap, plan.successor)
+        : await this.rejoinMigratedRoom(code, this.spectator ? null : plan.mapId(this.localId), heir?.name ?? 'another driver');
+      if (!ok) this.hostLeft(code, snap);
+    } finally {
+      this.migrating = false;
+    }
+  }
+
+  /** The automatic migration is over and failed: show the "host left" banner. */
+  private hostLeft(code: string | null, snap: RaceSnapshot | null): void {
+    const canHost = !!snap && !this.spectator && snap.cars.some((c) => c.id === this.localId);
+    this.lostRoom = canHost && snap ? { code, snap } : null;
+    this.netOverlay.setNotice(
+      `The host left${code ? ` room ${code}` : ''}.${canHost ? ' Re-host the race so the others can rejoin?' : ''}`,
+      canHost,
     );
-    this.migrating = false;
-    if (!rehost) { this.leaveNetwork(); return; }
-    this.setupNetwork('host');
+  }
+
+  /** "Host a new room" on the host-left banner: carry the race on from the
+   * last snapshot under the old code if the server has it free, or a new one. */
+  private async rehostAfterLoss(): Promise<void> {
+    const lost = this.lostRoom;
+    if (!lost || this.migrating) return;
+    this.migrating = true;
+    try {
+      if (!await this.takeOverRoom(lost.code, lost.snap, this.localId)) {
+        this.netOverlay.setNotice(null);
+        this.setupNetwork('host');
+      }
+    } finally {
+      this.migrating = false;
+    }
+  }
+
+  /**
+   * Become the host: seed a fresh authority from the last snapshot (our car
+   * becomes car 0, every other car is AI-driven until its driver claims it
+   * back), then open the room — under the old code when there is one.
+   */
+  private async takeOverRoom(code: string | null, snap: RaceSnapshot, successor: number): Promise<boolean> {
+    const plan = planMigration(snap, successor);
+    if (!plan) return false;
+    const pin = this.net.pin;
+    this.netOverlay.setNotice(code ? `The host left — taking over room ${code}…` : 'Opening a new room…');
+    this.setupNetwork('host', {}, false);
+    const race = this.race;
+    if (!race) return false;
+    this.inheritedPin = pin;
+    race.restore(snap, plan.mapId, new Set(plan.robots));
+    this.aiDrivers.clear();
+    for (const id of plan.robots) this.aiDrivers.set(id, new AIDriver(id, this.difficulty));
+    for (const id of plan.claimable) this.roster.claimable.add(id);
+    this.roster.reserveCarIds(race.cars.map((c) => c.id), P2_ID);
+    this.localId = 0;
+    this.sessionLive = true;
+    this.lostRoom = null;
+    const session = this.net.generation;
+    try {
+      const opened = code ? await this.net.reclaimRoom(code) : await this.net.hostRoom();
+      if (this.net.generation !== session) return true;
+      this.netOverlay.setNotice(null);
+      this.ui.toast(`You are hosting room ${opened} now — the race goes on`, 'good');
+    } catch (err) {
+      if (this.net.generation !== session) return true;
+      // The old code is still held: keep the race and open a new room.
+      try {
+        const opened = await this.net.hostRoom();
+        if (this.net.generation !== session) return true;
+        this.ui.toast(`Room ${code} was not free — the race goes on in room ${opened}. Share the new link.`, 'warn');
+        this.ui.showNetwork('host', this.peerNameList(), P2P.useStun, { pin: this.inheritedPin ?? this.roomPin });
+      } catch {
+        this.ui.toast(`Could not open a room: ${(err as Error).message}`, 'warn');
+      }
+      this.netOverlay.setNotice(null);
+    }
+    return true;
+  }
+
+  /** Rejoin the old room code once the successor holds it, and claim our
+   * car (its id under the new host) back. */
+  private async rejoinMigratedRoom(code: string, claim: number | null, heir: string): Promise<boolean> {
+    // Same transport, same view: the last snapshot stays on screen until
+    // the new host's first one replaces it.
+    this.netOverlay.setNotice(`The host left — ${heir} is taking over room ${code}…`);
+    this.net.claim = claim;
+    const session = this.net.generation;
+    const deadline = performance.now() + REJOIN_WINDOW_MS;
+    while (performance.now() < deadline) {
+      await new Promise((r) => window.setTimeout(r, REJOIN_DELAY_MS));
+      if (this.net.generation !== session) return true;
+      try {
+        await this.net.joinRoom(code);
+        if (this.net.generation !== session) return true;
+        this.netOverlay.setNotice(null);
+        this.ui.toast(`${heir} is hosting now — back in the race`, 'good');
+        return true;
+      } catch { /* the successor may not hold the code yet */ }
+    }
+    return this.net.generation !== session;
   }
 
   private leaveNetwork(): void {
     // Closes the transport, forgets the roster and goes back to solo.
     this.net.stop();
+    this.net.claim = null;
+    this.inheritedPin = null;
+    this.lostRoom = null;
+    this.netOverlay.setNotice(null);
     const wasParty = this.party;
     this.party = false;
     this.partyRoom = null;
@@ -2063,6 +2207,17 @@ export class Game {
       case 'set-stun':
         P2P.useStun = !!payload;
         return;
+      case 'set-room-pin': {
+        // Only new joins are checked; drivers already in stay in.
+        this.roomPin = String(payload ?? '').slice(0, 12);
+        this.inheritedPin = null;
+        try {
+          if (this.roomPin) localStorage.setItem('slotcar.roomPin', this.roomPin);
+          else localStorage.removeItem('slotcar.roomPin');
+        } catch { /* private mode: the PIN lasts for this tab */ }
+        this.ui.toast(this.roomPin ? 'Room PIN set — new players must enter it' : 'Room PIN removed', 'info');
+        return;
+      }
       case 'host-room': {
         if (!this.net.active) return null;
         const code = await this.net.hostRoom();

@@ -4,6 +4,7 @@ import { SnapshotEncoder } from './SnapshotDelta';
 import { cleanName, sanitizeProfile, type PlayerProfile } from '../core/Profile';
 import { mapChecksum } from '../track/MapFormat';
 import { P2P, type NetMessage } from './P2P';
+import { normaliseRoomCode, RoomSignaller, signallingConfig, type SignallingConfig } from './signalling';
 import { Roster } from './Roster';
 
 /** Car id of a guest who joined only to watch. */
@@ -127,6 +128,13 @@ export class NetSession {
   claim: number | null = null;
   /** Guest: reconnecting after the host link dropped. */
   reconnecting = false;
+  /** Our own signalling service (VITE_SIGNAL_URL), or null for PeerJS rooms. */
+  private readonly signal: SignallingConfig | null = signallingConfig();
+  /** Host: the open room on our signalling service, kept for the session. */
+  private signaller: RoomSignaller | null = null;
+  private serviceRoom: Promise<string> | null = null;
+  /** Guest: resolves a service join once the data channel to the host opens. */
+  private guestOpen: (() => void) | null = null;
   private rematchTimer: number | undefined;
   private lastBroadcast = 0;
   private lastPing = 0;
@@ -181,6 +189,7 @@ export class NetSession {
 
   /** Open a fresh session as host or guest, dropping any previous one. */
   start(role: 'host' | 'guest'): void {
+    this.closeSignaller();
     this._p2p?.close();
     this._role = role;
     this.roster.clear();
@@ -202,6 +211,7 @@ export class NetSession {
 
   /** Leave the session and go back to solo. */
   stop(): void {
+    this.closeSignaller();
     this._p2p?.close();
     this._p2p = null;
     this._generation++;
@@ -239,18 +249,103 @@ export class NetSession {
   /** Host: open a PeerJS room; resolves to its code. */
   async hostRoom(): Promise<string> {
     if (!this._p2p) throw new Error('Not in a multiplayer session');
+    if (this.signal) return this.hostOnService(this._p2p, this.signal);
     return this._p2p.hostRoom();
   }
 
-  /** Guest: join a PeerJS room by code or link. */
+  /** Guest: join a room by code or link. */
   async joinRoom(code: string): Promise<void> {
-    await this._p2p?.joinRoom(code);
+    const p2p = this._p2p;
+    if (!p2p) return;
+    if (this.signal) await this.joinOnService(p2p, this.signal, code);
+    else await p2p.joinRoom(code);
   }
 
   /** Host migration: open the room under the code the old host used. */
   async reclaimRoom(code: string): Promise<string> {
     if (!this._p2p) throw new Error('Not in a multiplayer session');
+    if (this.signal) return this.hostOnService(this._p2p, this.signal, code);
     return this._p2p.hostRoom(code);
+  }
+
+  // ---------- Own signalling service ----------
+
+  private closeSignaller(): void {
+    this.signaller?.close();
+    this.signaller = null;
+    this.serviceRoom = null;
+    this.guestOpen = null;
+  }
+
+  /**
+   * Host: open a room on our signalling service. It hands out TURN
+   * credentials with the room and handshakes every guest who arrives for as
+   * long as the session lasts. Resolves with the room code.
+   */
+  private hostOnService(p2p: P2P, config: SignallingConfig, code?: string): Promise<string> {
+    if (this.serviceRoom && !code) return this.serviceRoom;
+    this.signaller?.close();
+    const task = new Promise<string>((resolve, reject) => {
+      let settled = false;
+      const settle = (err: Error | null, room?: string) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        if (err) {
+          if (this.serviceRoom === task) this.closeSignaller();
+          reject(err);
+        } else {
+          resolve(room!);
+        }
+      };
+      const timer = window.setTimeout(() => settle(new Error('The signalling service did not answer')), 15000);
+      const signaller = new RoomSignaller(config, p2p, {
+        onRoom: (room) => settle(null, room),
+        onGuestConnected: (peer) => this.host.netLog(`Player ${peer} finished the handshake`),
+        onError: (reason) => {
+          if (!settled) settle(new Error(reason));
+          else this.host.netLog(reason);
+        },
+        onLog: (text) => this.host.netLog(text),
+      });
+      this.signaller = signaller;
+      signaller.host({ code, capacity: this.host.roomCapacity() });
+    });
+    this.serviceRoom = task;
+    return task;
+  }
+
+  /**
+   * Guest: join a room through our signalling service. Resolves once the data
+   * channel to the host is open; the service socket is closed after that.
+   */
+  private joinOnService(p2p: P2P, config: SignallingConfig, text: string): Promise<void> {
+    const code = normaliseRoomCode(text);
+    if (!code) return Promise.reject(new Error('That is not a room code — it has 6 letters and digits'));
+    p2p.joinedRoom = code;
+    this.signaller?.close();
+    let signaller: RoomSignaller | null = null;
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const settle = (err: Error | null) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        this.guestOpen = null;
+        signaller?.close();
+        if (this.signaller === signaller) this.signaller = null;
+        if (err) reject(err);
+        else resolve();
+      };
+      const timer = window.setTimeout(() => settle(new Error('The host did not answer — is the room still open?')), 20000);
+      this.guestOpen = () => settle(null);
+      signaller = new RoomSignaller(config, p2p, {
+        onError: (reason) => settle(new Error(reason)),
+        onLog: (log) => this.host.netLog(log),
+      });
+      this.signaller = signaller;
+      signaller.join(code);
+    });
   }
 
   /** Host: a manual invite code ('' without a session). */
@@ -285,7 +380,7 @@ export class NetSession {
       if (this._p2p !== p2p || this._role !== 'guest') return;
       this.host.netLog(`Reconnecting to room ${code}… (try ${attempt}/5)`);
       try {
-        await p2p.joinRoom(code);
+        await this.joinRoom(code);
         if (this._p2p !== p2p) return;
         this.reconnecting = false;
         this.reconnectCount++;
@@ -346,7 +441,9 @@ export class NetSession {
    */
   publishSnapshot(snapshot: RaceSnapshot, now: number): void {
     if (!this._p2p) return;
+    const guests = new Set(this.roster.peerCars.values());
     for (const car of snapshot.cars) {
+      if (guests.has(car.id)) car.human = true;
       const ping = this.roster.pings.get(car.id);
       if (ping !== undefined) car.ping = ping;
       const ack = this.roster.lastSeq.get(car.id);
@@ -405,6 +502,7 @@ export class NetSession {
       this.host.peersChanged();
       this.host.toast(`Player ${peerId} connected`, 'good');
     } else if (peerId === -1 && this._p2p) {
+      this.guestOpen?.();
       const profile = this.host.localProfile();
       this._p2p.sendToHost({
         type: 'hello', name: profile.name,

@@ -187,6 +187,15 @@ export class OwnCarPredictor {
     // The tow depends on the other cars, which only the host simulates.
     car.draft = v.draft ?? 0;
     car.tandem = v.tandem ?? 0;
+    // The safety-car train's limit depends on the whole queue: host-owned.
+    if (v.scLimit !== undefined) {
+      car.scLimit = v.scLimit;
+      car.scRole = v.scRole;
+    } else {
+      delete car.scLimit;
+      delete car.scRole;
+    }
+    car.tyreTemp = v.tyreTemp ?? 1;
     car.lap = v.lap;
     car.bestLap = v.bestLap;
     car.lastLap = v.lastLap;
