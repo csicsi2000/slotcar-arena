@@ -26,6 +26,7 @@ Then open the URL Vite prints (usually `http://localhost:5173`). Build with `npm
 | Throttle (analog) | Drag the **throttle lever** up, hold **left mouse**, or hold **W / ↑** | **Right trigger (RT / R2)** — fully analog |
 | Lane change / enter box (hold) | **Space**, **F**, **right mouse**, or the **LANE CHANGE** button — held at the painted pit-entry line it takes you into the box from any lane | **A / Cross** or **RB / R1** |
 | Horn (hold) | **E** or the **HORN** button | **X / Square** |
+| Push-to-pass: boost / DRS (hold) | **Shift** or the **BOOST** button (split-screen P2: **↓**), only in races with push-to-pass on | **LT / L2** or **B / Circle** |
 | Ready up (race weekend) | **R** or the **READY** button | — |
 | Camera view (cycle) | **C** or the **VIEW** button — Follow → **Cockpit** → Overview | **Y / Triangle** |
 | Zoom / pan | Mouse wheel, pinch, on-screen **ZOOM + / −** (also zooms the follow view; the cockpit has no zoom), middle-mouse drag to pan | — |
@@ -82,6 +83,15 @@ Before a session you can add **0–7 AI opponents** and choose **Easy / Medium /
 
 Only the host can start or skip sessions and deploy the safety car manually.
 
+**Sector times.** Every lap is split into three sectors. Each split is coloured F1-style: purple for the fastest of anyone in the session, green for your personal best, yellow otherwise. Live splits appear under your lap times in the HUD and in the **Lap Times** panel, along with your best sectors and ideal lap. In multiplayer the host times the sectors, so every guest sees the same numbers, and the party-mode timing tower shows three mini-sector bars per driver.
+
+**Push-to-pass** is an optional race setting (Quick Race, Race Weekend, Championship; the host picks it in rooms and party mode), off by default:
+
+- **Boost** gives every car a small budget of extra power, about a second per race lap (4–20 s). Hold the push-to-pass control for more top speed and acceleration, but let go before the corners: the extra speed needs extra grip, and holding it into a tight bend puts you off the slot.
+- **DRS** opens zones on the longest straights. Cross the white detection line within a second of the car ahead (from lap 2, not behind the safety car) and you can hold the control in the green-marked zone to open the flap and cut drag.
+
+The HUD shows your boost left or your DRS state, the car glows at the back while pushing, and the broadcast tower tags cars that are boosting. Push-to-pass is not available in practice, qualifying or time trial.
+
 **The safety car runs a real train.** When it is called, every car drops to a *delta* speed (slower than racing, faster than the safety car) and lane changes are off. The safety car waits in its bay until the race leader comes by, then pulls out just ahead of it. Behind it the cars queue in road order: each one can only close up to about two car lengths on the car in front, so nobody can overtake. Cars caught between the safety car and the leader are a lap down; they are **waved by** to pass it and rejoin at the back. After a while the safety car comes in. The leader then sets the pace and the queue holds until the leader crosses the line, then the **green flag**. Tyres cool off behind the safety car and cost a few percent of grip until about a lap of racing has warmed them up again. The HUD banner tells each driver what to do: their place in the queue, wave-by, or the restart.
 
 ---
@@ -89,10 +99,23 @@ Only the host can start or skip sessions and deploy the safety car manually.
 ## Game modes
 
 - **Quick Race / Race Weekend** — single race, or practice → qualifying → race. Pick the distance in the menu: 3, 5, 8, 12 or 20 laps, or 3/5/10 minutes (the leader takes the flag after time runs out). Fuel and tyre use scale with distance so every race from 5 laps up needs exactly one stop; 3–4 laps is a sprint.
-- **Time Trial** — solo, no rivals, unlimited time, no fuel or tyre wear. Every lap that beats your best is saved per circuit as a ghost car (browser storage), and the HUD shows a live delta against it. Export your ghost as a `.slotcar-ghost.json` file and import a friend's as a rival ghost.
+- **Time Trial** — solo, no rivals, unlimited time, no fuel or tyre wear. Every lap that beats your best is saved per circuit as a ghost car (browser storage), and the HUD shows a live delta against it, plus a sector delta. Export your ghost as a `.slotcar-ghost.json` file and import a friend's as a rival ghost. *Race against* picks your best lap, the rival ghost or the **next medal** ghost.
+  - **Medals:** every circuit, including your own custom tracks, has bronze, silver and gold lap times, plus a hidden **author** time that appears once you win gold. The targets come from a reference lap driven by the Hard AI on the neutral setup with no tyre wear: author is that lap, gold is 4% slower, silver 10% and bronze 20%. Medals are won with clean time-trial laps. Your best medal shows on each circuit's thumbnail in the track list, and your racer card counts them. The next-medal ghost drives exactly at your next target's pace. Built-in times are fixed in `src/game/medalTable.ts`; regenerate them with `npx vite-node scripts/medal-table.ts` after changing physics. Custom-track medals are worked out the first time you open a time trial there and saved in your browser.
+  - **Lift-off coach:** a slot car has no brake, so where you lift off is the skill. After each lap the coach plots your speed against the ghost you are racing, or the medal reference lap. It marks, corner by corner, whether you lifted earlier or later than the reference, where you came off the slot, and the biggest thing to fix. Collapse or close it whenever you like; on phones it stays a one-line chip until you tap it.
+- **Pursuit** — pick *Pursuit* as the race mode and the cars start spread evenly round the lap, each one hunting the car in front. Catch your target, either by running into the back of it in your lane or by getting past it in the other lane, and it is out: it pulls off and you take over its target. The last car running wins. If more than one car is still running at the lap limit (your chosen race distance), the win goes to the driver who gained the most ground on their target. The HUD shows who you are chasing and who is chasing you, in metres and seconds. Fuel and tyres don't matter, a deslot never brings out the safety car (the marshal still costs you time), and a jump start moves your slot back towards your chaser. Pursuit works in split screen, online and in party mode, and only scores championship points in a championship set up as a pursuit championship (*Race type* on the New championship form).
 - **Championship** — pick circuits and a round format (single race or full weekend); F1 points (25-18-15-12-10-8-6-4-2-1 + 1 for the fastest lap), standings after every round, saved in the browser. Works when hosting too.
-- **Split screen** — two players on one screen (solo). Player 2 uses the arrow keys (↑ throttle, ↓ brake, ← / Enter lane change, → horn) and V for the camera; with gamepads connected, one pad per player (a single pad goes to player 2).
+- **Split screen** — two players on one screen (solo). Player 2 uses the arrow keys (↑ throttle, ↓ push-to-pass, ← / Enter lane change, → horn) and V for the camera; with gamepads connected, one pad per player (a single pad goes to player 2).
 - **Instant replay** — the last 25 seconds are recorded; the results screen offers a replay with pause, seek and slow motion. A finish closer than 0.25 s opens as a slow-motion **photo finish**.
+- **Post-race awards** — after every race, the results screen and the party podium hand out Driver of the Day, Hard Charger, Best Overtake, Cleanest Driver, Gravel Collector, Fastest Pit Stop and Top Speed. Driver of the Day is worked out from places gained and clean laps, unless the party phones vote for it.
+- **Shareable result card** — *Share result* on the results screen makes an image with the circuit outline, the classification and the awards. It opens your device's share sheet, or downloads the image where sharing is not available.
+
+### Achievements and unlocks
+
+More than thirty achievements reward wins, comebacks, clean racing, quick pit work, career milestones, medals and the special modes (pursuit, boost). Progress is saved in the browser, and an unlock pops a toast that screen readers announce. The **Achievements** button at the top of the menu shows progress bars, what is still locked, and what each one unlocks.
+
+Achievements and medals unlock **cosmetics** for your racer card: paint finishes (metallic, matte, chrome, glowing paint that lights up on night tracks, gold leaf), livery stripes, racing numbers and horn sounds. Locked items are greyed out with their unlock condition. Your choices follow your car into multiplayer races, where other players see and hear them.
+
+Behind both, the host records what happens in a race as **structured events**: laps, finishes, overtakes (including passes through a lane switch), deslots, contacts, pit stops graded by the crew dial, jump starts, catches and the final classification. The events ride along with the race snapshots, so every guest earns achievements from the same stream, and validation cleans them on arrival.
 
 ### Car setup
 
@@ -142,6 +165,10 @@ During the session the big screen runs like a TV broadcast:
 - **Highlight replays:** a big overtake or a deslot is replayed in slow motion a few seconds later, with a REPLAY sting.
 - **Graphics:** a timing tower with live gaps (interval and gap to the leader, measured at timing loops round the lap), pit/out/finished tags and the fastest lap; a top bar with the circuit, session and clock; SAFETY CAR, FINAL LAP and chequered-flag banners; the start lights; a lower third for the car on camera (position, speed, lap, last and best lap, tyres, fuel); pop-ups for overtakes, fastest laps, deslots and pit stops; a live track map; and a small QR code in the corner so latecomers can still join.
 - **Classification:** at the flag, a podium and the full result with gaps, pit stops and the fastest lap, then *Race again*, *Race weekend* or *Back to lobby*.
+- **Predictions:** before lights out, everyone with a phone, drivers and spectators alike, can call the winner, the first car to deslot and the fastest lap from the Predictions card in their lobby. Picks lock when the lights go out. A correct winner is worth 3 points and each other correct pick 2. The big screen shows who picked what under the start lights, and the lobby and the classification keep a prediction league for the evening, which starts over when the party ends.
+- **Driver of the Day:** after the chequered flag every phone gets a 15-second vote for any finisher except its own driver. Votes can change until time runs out, each phone counts once, and the big screen shows the countdown and then the winner with their vote count.
+- **Emoji reactions:** phones in party mode and guests in online rooms can send one of six reactions (🎉 🔥 👏 😮 😂 😬) from the small smiley button. They float up over the big screen, or over the HUD online, next to the sender's name; with reduced motion they fade in place. The host allows about one every 1.5 seconds per player. *Settings → Reactions* hides them.
+- **Head-to-head records:** every finished race you and another human driver both complete counts as a win for whoever finished ahead (a retirement does not count). Records follow your driver identity, not your name, and show the latest name ("You lead Alex 7–4") in the lobby and on the results screen, online and in party mode.
 
 Click a driver in the timing tower (or press **1–9** for that position) to pin the cameras to them, click again or press **A** to hand control back to the director. **Esc** opens the lobby; the race keeps running behind it.
 
