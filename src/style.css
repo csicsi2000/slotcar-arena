@@ -918,6 +918,24 @@ html.mobile-ui .mobile-small.horn-hold { touch-action: none; }
 .design-chip:hover { color: var(--text); }
 .design-chip.active { color: #04121a; background: var(--accent); border-color: var(--accent); }
 .profile-note { font-size: 10px; color: var(--muted); letter-spacing: .03em; }
+/* Paint, body and setup fold away so the garage card stays compact. */
+.profile-details { border-top: 1px solid var(--line); padding-top: 10px; }
+.profile-details > summary {
+  display: flex; align-items: baseline; gap: 8px; cursor: pointer; list-style: none;
+  font-family: 'Rajdhani', sans-serif; font-size: 15px; font-weight: 700; letter-spacing: .03em;
+}
+.profile-details > summary::-webkit-details-marker { display: none; }
+.profile-details > summary::before {
+  content: '▸'; display: inline-block; color: var(--accent); font-size: 12px;
+  transition: transform .15s; flex: none;
+}
+.profile-details[open] > summary::before { transform: rotate(90deg); }
+.profile-details > summary:hover { color: var(--accent); }
+.profile-details .summary-hint {
+  font-family: 'Inter', sans-serif; font-size: 10px; font-weight: 500; letter-spacing: .06em;
+  text-transform: uppercase; color: var(--muted);
+}
+.profile-details-body { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; }
 
 /* ---------- Host / guest roles ---------- */
 .role-banner {

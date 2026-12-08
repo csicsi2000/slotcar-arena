@@ -814,7 +814,7 @@ export class UI {
   }
 
   /** Paint swatches + body-style picker for the racer profile. */
-  private profileHtml(data: MenuData, medals = ''): string {
+  private profileHtml(data: MenuData, medals = '', detailsOpen = false): string {
     const swatches = CAR_COLORS.map((c, i) => `
       <button class="swatch ${i === data.colorIndex ? 'active' : ''}" data-color="${i}" style="background:${hex(c)}" title="Paint ${i + 1}" aria-label="Paint ${i + 1}"></button>`).join('');
     const locked = data.setupLocked ? 'disabled title="Set by the host"' : '';
@@ -831,21 +831,29 @@ export class UI {
         <label class="profile-row"><span class="row-label">Name</span><input id="menu-name" maxlength="18" value="${esc(data.playerName)}" /></label>
         <div class="profile-row"><span class="row-label">Paint</span><div class="swatches">${swatches}</div></div>
         <div class="profile-row"><span class="row-label">Body</span><div class="designs">${designs}</div></div>
-        ${data.cosmeticsHtml ?? ''}
-        <div class="profile-row setup-row"><span class="row-label">Magnet${infoTip(MAGNET_TIP)}</span>
-          <span class="setup-end">loose</span>${setupSlider('magnet', 'menu-magnet', data.setup.magnet, locked)}<span class="setup-end">strong</span></div>
         <div class="profile-row setup-row"><span class="row-label">Gearing${infoTip(GEAR_TIP)}</span>
           <span class="setup-end">short</span>${setupSlider('gear', 'menu-gear', data.setup.gear, locked)}<span class="setup-end">long</span></div>
+        <details class="profile-details" id="profile-details" ${detailsOpen ? 'open' : ''}>
+          <summary>
+            <span class="summary-title">More customisation</span>
+            <span class="summary-hint">Finish · livery · number · horn · magnet</span>
+          </summary>
+          <div class="profile-details-body">
+            ${data.cosmeticsHtml ?? ''}
+            <div class="profile-row setup-row"><span class="row-label">Magnet${infoTip(MAGNET_TIP)}</span>
+              <span class="setup-end">loose</span>${setupSlider('magnet', 'menu-magnet', data.setup.magnet, locked)}<span class="setup-end">strong</span></div>
+            <div class="profile-note">${data.setupLocked
+              ? 'Magnet and gearing are set by the host — every car in the room runs the same setup.'
+              : data.role === 'host' && data.sharedSetup
+                ? 'Your magnet and gearing apply to every driver in the room, so the race stays fair.'
+                : data.role === 'host'
+                  ? 'Every driver tunes their own magnet and gearing.'
+                  : data.role === 'guest'
+                    ? 'The host lets every driver tune their own car — this setup is yours.'
+                    : 'Saved in this browser — your setup is ready next time.'}</div>
+          </div>
+        </details>
         ${medals}
-        <div class="profile-note">${data.setupLocked
-          ? 'Magnet and gearing are set by the host — every car in the room runs the same setup.'
-          : data.role === 'host' && data.sharedSetup
-            ? 'Your magnet and gearing apply to every driver in the room, so the race stays fair.'
-            : data.role === 'host'
-              ? 'Every driver tunes their own magnet and gearing.'
-              : data.role === 'guest'
-                ? 'The host lets every driver tune their own car — this setup is yours.'
-                : 'Saved in this browser — your setup is ready next time.'}</div>
       </div>`;
   }
 
@@ -990,6 +998,8 @@ export class UI {
     const prevScroll = this.menu?.querySelector<HTMLElement>('.menu')?.scrollTop ?? 0;
     const focused = this.menu?.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
     const focusKey = focused ? focusSelector(focused) : null;
+    // Paint/body picks rebuild the menu: keep the customisation drawer open.
+    const detailsOpen = this.menu?.querySelector<HTMLDetailsElement>('#profile-details')?.open ?? false;
     this.menu?.remove();
     const maps = [...data.maps, ...data.customMaps];
     const medalBook = loadMedalBook();
@@ -1142,7 +1152,7 @@ export class UI {
           </section>
           <section class="menu-card car-card">
             <h2 class="card-title">Your car</h2>
-            ${this.profileHtml(data, medalCountHtml(medalCounts(maps, medalBook), maps.length))}
+            ${this.profileHtml(data, medalCountHtml(medalCounts(maps, medalBook), maps.length), detailsOpen)}
           </section>
           <section class="menu-card players-card">
             <div class="card-head">
