@@ -1,4 +1,4 @@
-import type { ElevationPoint, LaneChangeZone, MapDefinition, Projection, TrackSample, Vec2 } from '../core/types';
+import type { BankZone, ElevationPoint, LaneChangeZone, MapDefinition, Projection, TrackSample, Vec2 } from '../core/types';
 import { BASE_GRIP, clamp, lerp, smoothstep, wrapAngle } from '../core/types';
 import { findCrossings, type Crossing } from './Crossings';
 
@@ -25,6 +25,12 @@ export const BANK_SHELF = 1.3;
 export const BANK_SLOPE = 0.7;
 /** Bank angle (radians) below which road counts as flat for placing lanes. */
 const BANK_FLAT = 0.002;
+
+/** Index of the bank zone covering lap fraction f, or -1 for none. Zones
+ * may wrap past the start line; the first zone listed wins an overlap. */
+export function zoneIndex(zones: readonly BankZone[], f: number): number {
+  return zones.findIndex((z) => (z.from <= z.to ? f >= z.from && f < z.to : f >= z.from || f < z.to));
+}
 
 /** The road width a map is actually built with: its own, or wider if its
  * lanes would otherwise be too narrow for cars to run side by side. */
@@ -102,6 +108,8 @@ export class TrackModel {
    * side. A corner with positive curvature bends toward -normal, so its
    * inside is the -normal side and its bank is negative. */
   private banks: number[] = [];
+  /** True once any sample leans (map-wide banking or a bank zone). */
+  private banked = false;
 
   constructor(map: MapDefinition) {
     // Everything downstream (physics, renderer, pit and scenery placement)
@@ -339,22 +347,34 @@ export class TrackModel {
    * corner on the lap, eased in and out over ~12 m so the road twists
    * smoothly from flat straights into the banking. Flat crossings and
    * bridges stay flat — a banked deck over another road would not fit.
+   * A map's `bankZones` give stretches of the lap their own angle (0 keeps
+   * one flat); the same easing blends the road across a zone boundary.
    */
   private buildBanking(): void {
     const count = this.samples.length;
     this.banks = new Array(count).fill(0);
-    const maxDeg = clamp(this.map.banking ?? 0, 0, 30);
-    if (maxDeg <= 0) return;
-    const maxRad = (maxDeg * Math.PI) / 180;
-    let kRef = 0;
-    for (const sample of this.samples) kRef = Math.max(kRef, Math.abs(sample.curvature));
-    if (kRef < 1e-4) return;
-    const raw = this.samples.map((sample) => {
+    this.banked = false;
+    // Every sample belongs to a group: a bank zone (its index) or the rest of
+    // the lap (-1), which uses the map-wide angle. Each group scales its own
+    // corners against its own tightest one, so a steep bowl and a flat (or
+    // gently banked) infield do not borrow each other's reference.
+    const zones = this.map.bankZones ?? [];
+    const group = this.samples.map((sample) => zoneIndex(zones, sample.s / this.length));
+    const degOf = (g: number) => clamp(g < 0 ? this.map.banking ?? 0 : zones[g].banking, 0, 30);
+    const kRef = new Map<number, number>();
+    for (let i = 0; i < count; i++) {
+      kRef.set(group[i], Math.max(kRef.get(group[i]) ?? 0, Math.abs(this.samples[i].curvature)));
+    }
+    if (![...kRef.keys()].some((g) => degOf(g) > 0 && (kRef.get(g) ?? 0) >= 1e-4)) return;
+    const raw = this.samples.map((sample, i) => {
+      const maxRad = (degOf(group[i]) * Math.PI) / 180;
+      const ref = kRef.get(group[i]) ?? 0;
+      if (maxRad <= 0 || ref < 1e-4) return 0;
       // Gentle kinks (radius > ~400 m) do not lean at all.
       const k = Math.abs(sample.curvature);
       if (k < 0.0025 || sample.y > 0.3 || this.nearFlatCrossing(sample.s, 2)) return 0;
       // Lean into the turn: lower the inside (-normal when k > 0).
-      return -Math.sign(sample.curvature) * maxRad * Math.min(1, Math.sqrt(k / kRef));
+      return -Math.sign(sample.curvature) * maxRad * Math.min(1, Math.sqrt(k / ref));
     });
     const RADIUS = 12;
     let source = raw;
@@ -378,6 +398,12 @@ export class TrackModel {
       source = out;
     }
     this.banks = source;
+    this.banked = source.some((b) => b !== 0);
+  }
+
+  /** True when any stretch of the lap is banked. */
+  get hasBanking(): boolean {
+    return this.banked;
   }
 
   /**
@@ -389,7 +415,7 @@ export class TrackModel {
    */
   private clearOfBanking(start: number, length: number, minLength = length): { start: number; length: number } {
     const original = { start: this.wrapS(start), length };
-    if (!this.map.banking || !this.banks.some((b) => Math.abs(b) > BANK_FLAT)) return original;
+    if (!this.banked || !this.banks.some((b) => Math.abs(b) > BANK_FLAT)) return original;
     const margin = 6;
     const flat = (a: number, len: number) => {
       for (let d = -margin; d <= len + margin; d += 1) {
@@ -418,7 +444,7 @@ export class TrackModel {
 
   /** Signed bank angle at s, in radians (0 on a flat track). */
   bankAt(s: number): number {
-    if (!this.banks.length || !this.map.banking) return 0;
+    if (!this.banked) return 0;
     const i = this.indexAtS(s);
     const a = this.samples[i];
     const segLen = this.segmentLength(i);

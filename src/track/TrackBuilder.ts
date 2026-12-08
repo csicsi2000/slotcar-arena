@@ -276,11 +276,22 @@ export function pickLaneChanges(track: TrackModel, count = 9): LaneChangeZone[] 
 
   // Alternate two-way X spots with one-way ones.
   const pattern: (0 | 1 | -1)[] = [0, 1, 0, -1];
+  // Where switches may go at all. On a short lap the box lane's keep-clear
+  // zone can swallow two or three of the evenly spaced targets, which then
+  // find no room on either side; aiming at even shares of this usable
+  // stretch instead still spreads the points evenly over the road they can
+  // actually use. Tried only when the plain lap-wide targets fail.
+  const usable: number[] = [];
+  for (let s = 0; s < L; s += 1) if (!bad(s)) usable.push(s);
+  const schemes: ((k: number, want: number) => number)[] = [
+    (k, want) => ((k + 0.5) / want) * L,
+    (k, want) => usable[Math.min(usable.length - 1, Math.floor(((k + 0.5) / want) * usable.length))] ?? 0,
+  ];
   for (let want = count; want >= 4; want--) {
     // Neighbouring switches need room for the branch itself plus a short
     // run-up, but no more than an even share of the lap.
     const spacing = Math.max(26, Math.min(L / 16, L / (want * 1.5)));
-    for (const limit of [0.008, 0.02, 0.045, 0.12]) {
+    for (const scheme of schemes) for (const limit of [0.008, 0.02, 0.045, 0.12]) {
       const calm = (c: number): boolean => Math.abs(track.curvatureAt(c)) <= limit && !bad(c);
       // Aim each switch at an even share of the lap and take the nearest
       // calm spot to that target, so the points spread round the whole lap
@@ -292,7 +303,7 @@ export function pickLaneChanges(track: TrackModel, count = 9): LaneChangeZone[] 
       for (let k = 0; k < want; k++) {
         const x = split && pattern[k % pattern.length] === 0;
         const spots = (c: number): number[] => (x ? [c, track.wrapS(c + SPLIT_SWITCH_GAP)] : [c]);
-        const target = ((k + 0.5) / want) * L;
+        const target = scheme(k, want);
         for (let j = 0; j <= 240; j++) {
           const candidates = j === 0 ? [target] : [target + j * step, target - j * step];
           const s = candidates.map((c) => track.wrapS(c)).find((c) => spots(c).every((p) =>

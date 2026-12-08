@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Theme } from '../core/types';
+import type { Theme, Vec2 } from '../core/types';
 import {
   BANK_SHELF, branchProfile, LANE_CHANGE_LENGTH, PIT_BRANCH_LENGTH, PIT_LINE_SWITCH_LENGTH, SAFETY_LANE_LENGTH, type TrackModel,
 } from '../track/TrackModel';
@@ -364,7 +364,7 @@ export class TrackRenderer {
     // Banked corners raise their outside edge; a grass embankment runs from
     // the shelf behind the kerb down to the ground so the turn sits on a
     // solid bank instead of floating.
-    if (track.map.banking) {
+    if (track.hasBanking) {
       // Same texture, world-anchored mapping and colour wash as the open
       // ground, so the bank reads as the grass rising up to the track.
       const grassTex = grassTexture(theme);
@@ -1049,29 +1049,39 @@ export class TrackRenderer {
     const pillarGeo = new THREE.BoxGeometry(0.95, 1, 0.95);
     const beamGeo = new THREE.BoxGeometry(0.9, 0.45, half * 1.65);
     const pillarMat = new THREE.MeshStandardMaterial({ color: 0x5a6274, roughness: 0.85 });
-    this.disposables.push(pillarGeo, beamGeo, pillarMat);
+    const portalGeo = new THREE.BoxGeometry(1, 0.45, 0.9);
+    this.disposables.push(pillarGeo, beamGeo, portalGeo, pillarMat);
     const underpass = (s: number) => track.crossings.some((c) => {
       const lowS = track.heightAtS(c.sA) < track.heightAtS(c.sB) ? c.sA : c.sB;
       const highS = lowS === c.sA ? c.sB : c.sA;
       return Math.abs(track.signedDistance(s, highS)) < track.map.width / Math.max(0.35, Math.sin(c.angle)) + 4
         && Math.abs(track.heightAtS(highS) - track.heightAtS(lowS)) > 0.6;
     });
+    // A shallow crossing is a long stretch of deck over the road it shadows.
+    const stackedOver = (s: number) => track.crossings.some((c) => Math.sin(c.angle) < 0.35
+      && [c.sA, c.sB].some((cs) => Math.abs(track.signedDistance(s, cs)) < track.map.width / 0.35 + 4));
     for (let s = 0; s < L; s += 6) {
       if (!elevated(s) || flat(s)) continue;
       const sample = track.sampleAt(s);
-      const spans = underpass(s);
+      const stacked = sample.y > 3.5 && stackedOver(s);
+      const spans = underpass(s) && !stacked;
       // Under a crossing the deck spans the road below on wider-set piers.
       const lats = spans ? [] : [-half * 0.65, half * 0.65];
       if (!spans && Math.round(s / 6) % 2 !== 0) continue;
-      for (const lat of lats) {
+      if (stacked && this.buildPortal(track, s, half, sample.y, pillarGeo, portalGeo, pillarMat)) continue;
+      const free = lats.filter((lat) => !this.props.blocked(track.pointAt(s, lat), 0.6, 0.6, s, 30));
+      for (const lat of free) {
         const p = track.pointAt(s, lat);
-        if (this.props.blocked(p, 0.6, 0.6, s, 30)) continue;
         const pillar = new THREE.Mesh(pillarGeo, pillarMat);
         pillar.scale.y = Math.max(0.2, sample.y - 0.4);
         pillar.position.set(p.x, (sample.y - 0.4) / 2, p.z);
         pillar.castShadow = true;
         this.group.add(pillar);
       }
+      // A deck stacked over a parallel road can't stand on it: a portal frame
+      // straddles both roads instead, legs outside, beam well above the cars.
+      if (lats.length && !free.length && sample.y > 3.5
+        && this.buildPortal(track, s, half, sample.y, pillarGeo, portalGeo, pillarMat)) continue;
       if (lats.length) {
         const center = track.pointAt(s, 0);
         const crossBeam = new THREE.Mesh(beamGeo, pillarMat);
@@ -1080,6 +1090,35 @@ export class TrackRenderer {
         this.group.add(crossBeam);
       }
     }
+  }
+
+  /** Two legs clear of every road and a cross beam under the deck at s. */
+  private buildPortal(track: TrackModel, s: number, half: number, deckY: number,
+    legGeo: THREE.BufferGeometry, beamGeo: THREE.BufferGeometry, mat: THREE.Material): boolean {
+    const leg = (side: number): Vec2 | null => {
+      for (let lat = half + 1.2; lat <= half + 18; lat += 0.5) {
+        const p = track.pointAt(s, side * lat);
+        if (!this.props.blocked(p, 0.6, 0.6, s, 30)) return p;
+      }
+      return null;
+    };
+    const a = leg(-1);
+    const b = leg(1);
+    if (!a || !b) return false;
+    const top = deckY - 0.4;
+    for (const p of [a, b]) {
+      const pillar = new THREE.Mesh(legGeo, mat);
+      pillar.scale.y = top;
+      pillar.position.set(p.x, top / 2, p.z);
+      pillar.castShadow = true;
+      this.group.add(pillar);
+    }
+    const beam = new THREE.Mesh(beamGeo, mat);
+    beam.scale.x = Math.hypot(b.x - a.x, b.z - a.z) + 0.95;
+    beam.position.set((a.x + b.x) / 2, deckY - 0.62, (a.z + b.z) / 2);
+    beam.rotation.y = -Math.atan2(b.z - a.z, b.x - a.x);
+    this.group.add(beam);
+    return true;
   }
 
   dispose(): void {

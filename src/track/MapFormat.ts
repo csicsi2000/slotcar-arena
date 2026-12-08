@@ -1,4 +1,4 @@
-import type { CrossingMode, ElevationPoint, LaneChangeZone, MapDefinition, Theme, Vec2 } from '../core/types';
+import type { BankZone, CrossingMode, ElevationPoint, LaneChangeZone, MapDefinition, Theme, Vec2 } from '../core/types';
 import { uid } from '../core/types';
 import { sanitizePieces } from './Pieces';
 
@@ -90,6 +90,19 @@ export function validateMap(input: unknown): ValidationResult {
   const banking = isFiniteNumber(raw.banking)
     ? Math.round(Math.max(0, Math.min(30, raw.banking)) * 10) / 10
     : 0;
+  // Per-section banking overrides: well-formed zones are kept (clamped like
+  // `banking`), anything else is dropped.
+  const bankZones: BankZone[] = Array.isArray(raw.bankZones)
+    ? raw.bankZones.slice(0, 16).filter((z): z is BankZone =>
+      !!z && isFiniteNumber((z as BankZone).from) && isFiniteNumber((z as BankZone).to)
+      && isFiniteNumber((z as BankZone).banking))
+      .map((z) => ({
+        from: Math.max(0, Math.min(1, z.from)),
+        to: Math.max(0, Math.min(1, z.to)),
+        banking: Math.round(Math.max(0, Math.min(30, z.banking)) * 10) / 10,
+      }))
+      .filter((z) => z.from !== z.to)
+    : [];
   // Editor-only piece list: kept when well-formed, silently dropped otherwise.
   const pieces = raw.pieces === undefined ? null : sanitizePieces(raw.pieces);
 
@@ -112,6 +125,7 @@ export function validateMap(input: unknown): ValidationResult {
     safetySpot,
     ...(crossings ? { crossings } : {}),
     ...(banking > 0 ? { banking } : {}),
+    ...(bankZones.length ? { bankZones } : {}),
     ...(pieces ? { pieces } : {}),
   };
   return { ok: true, errors: [], map };

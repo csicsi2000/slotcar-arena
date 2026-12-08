@@ -47,6 +47,23 @@ import type { SpecElement } from './TrackBuilder';
  *    a dogleg on the back straight.
  *  - Canyon Knot: a trefoil — three lobes and three crossings, every one of
  *    them a bridge, so the lap runs over and under itself.
+ *
+ * Character circuits (each built around one idea):
+ *  - Crowsnest Climb: a switchback hillclimb — the Station hairpin, then
+ *    four hairpins stacked up the hill on viaducts (Mill, Shepherd, Chapel,
+ *    Eagle) to 16 m, and the long sweeping Plunge back down to the line.
+ *  - Brackwater Dogbone: two bulb hairpins joined by two straights that
+ *    pinch together at the Waist, so cars pass nose to nose.
+ *  - Skyway Terminal: a double-decker — out along the pier at street level,
+ *    round the Turning Circle and back on the upper deck right over the
+ *    road you came out on, before the Skyway peel lets it go.
+ *  - Steepwall Velodrome: a tiny 30° bowl (Steepwall, Pavilion Wall) with a
+ *    flat infield road course across its middle; a bank zone keeps the
+ *    infield flat.
+ *  - Gaslight Downtown: a city grid — only right angles, short blocks and
+ *    the square Post Office box chicane, no sweepers.
+ *  - Willowmere Esses: a chain of linked S-bends with hardly a straight
+ *    between them, palindromic round the Oxbow.
  */
 
 export interface Waypoint {
@@ -78,7 +95,18 @@ export interface CircuitSpec {
   elevations?: { mark: string; height: number }[];
   /** Bank angle of the tightest corners, in degrees (see MapDefinition). */
   banking?: number;
+  /** Stretches between two named marks with their own bank angle (0 keeps
+   * them flat), overriding `banking` there (see MapDefinition.bankZones). */
+  bankZones?: { from: string; to: string; banking: number }[];
 }
+
+/**
+ * Every authored corner polygon is stretched by this factor before it is
+ * filleted. Corner radii are kept, so each bend drives exactly as authored
+ * while every straight between them grows — bigger circuits with longer
+ * straights to race down.
+ */
+export const CIRCUIT_SCALE = 1.3;
 
 const TAU = Math.PI * 2;
 const wrapPi = (a: number) => {
@@ -655,6 +683,302 @@ const NEON_QUAD: CircuitSpec = {
   ],
 };
 
+/*
+ * Character circuits: each one is built around a single idea no other
+ * layout has — a switchback hillclimb, a dogbone, a double-decker, a banked
+ * velodrome with a flat infield, a downtown grid and a chain of esses. They
+ * are sketched in BUILT metres (the F helper divides by CIRCUIT_SCALE), so
+ * the spacing between parallel legs, decks and blocks reads directly.
+ */
+
+/** A corner given in built metres rather than authored ones. */
+const F = (
+  x: number, z: number, r: number, name: string, marks?: Record<string, number>,
+): Waypoint => W(x / CIRCUIT_SCALE, z / CIRCUIT_SCALE, r, name, marks);
+
+const RAD = Math.PI / 180;
+
+/** Where the line through p with heading h (degrees) meets the line through q with heading g. */
+function meet(p: [number, number], h: number, q: [number, number], g: number): [number, number] {
+  const [ax, az] = [Math.cos(h * RAD), Math.sin(h * RAD)];
+  const [bx, bz] = [Math.cos(g * RAD), Math.sin(g * RAD)];
+  const det = ax * -bz - az * -bx;
+  const t = ((q[0] - p[0]) * -bz - (q[1] - p[1]) * -bx) / det;
+  return [p[0] + ax * t, p[1] + az * t];
+}
+
+/**
+ * One constant-radius corner of more than 165° (a bulb or a loop end),
+ * written as the polygon corners whose fillets merge into a single arc:
+ * the circle (cx, cz, r) entered at heading h0 and left at heading h1
+ * (degrees, built metres). Every polygon edge between them is tangent to the
+ * circle with a zero-length straight, which polygonToElements joins up.
+ */
+function loopCorners(
+  cx: number, cz: number, r: number, h0: number, h1: number, name: string, parts: number,
+): Waypoint[] {
+  const sweep = h1 - h0;
+  const dir = sweep > 0 ? 1 : -1;
+  const step = sweep / parts;
+  const out: Waypoint[] = [];
+  for (let k = 0; k < parts; k++) {
+    const hm = (h0 + step * (k + 0.5)) * RAD;
+    const d = r / Math.cos((step / 2) * RAD);
+    // The centre sits on the inside of the turn: left of the heading for a
+    // left-hander, right of it for a right-hander.
+    out.push(F(cx + d * Math.sin(hm) * dir, cz - d * Math.cos(hm) * dir, r, name));
+  }
+  return out;
+}
+
+/** Entry point of a loopCorners circle at heading h (degrees), on the given turning side. */
+function tangentPoint(cx: number, cz: number, r: number, h: number, dir: 1 | -1): [number, number] {
+  return [cx + r * Math.sin(h * RAD) * dir, cz - r * Math.cos(h * RAD) * dir];
+}
+
+const CROWSNEST: CircuitSpec = {
+  id: 'builtin_crowsnest_climb',
+  name: 'Crowsnest Climb',
+  description: 'A hillclimb on stilts: up the valley wall through five switchbacks on a ladder of viaducts — Mill, Shepherd, Chapel, Eagle, then over the summit — before the Plunge, one long, fast sweeper all the way back down to the station straight.',
+  theme: 'dusk',
+  width: 6.8,
+  pitFrom: 'crow_pit0',
+  pitTo: 'crow_pit1',
+  safety: 'crow_safety',
+  elevations: [
+    { mark: 'crow_l1a', height: 0 }, { mark: 'crow_l1b', height: 3.5 },
+    { mark: 'crow_l2a', height: 3.5 }, { mark: 'crow_l2b', height: 7 },
+    { mark: 'crow_l3a', height: 7 }, { mark: 'crow_l3b', height: 10.5 },
+    { mark: 'crow_l4a', height: 10.5 }, { mark: 'crow_l4b', height: 14 },
+    { mark: 'crow_l5a', height: 14 }, { mark: 'crow_l5b', height: 16 },
+    { mark: 'crow_l5c', height: 16 }, { mark: 'crow_d1', height: 0 },
+  ],
+  points: [
+    F(110, 0, 12, 'Station hairpin', { crow_pit0: 0.08, crow_pit1: 0.62, crow_safety: 0.5 }),
+    F(110, 24, 12, 'Station hairpin'),
+    F(-50, 24, 10, 'Mill switchback', { crow_l1a: 0.02, crow_l1b: 1 }),
+    F(-50, 44, 10, 'Mill switchback'),
+    F(90, 44, 10, 'Shepherd switchback', { crow_l2a: 0, crow_l2b: 1 }),
+    F(90, 64, 10, 'Shepherd switchback'),
+    F(-50, 64, 10, 'Chapel switchback', { crow_l3a: 0, crow_l3b: 1 }),
+    F(-50, 84, 10, 'Chapel switchback'),
+    F(90, 84, 10, 'Eagle switchback', { crow_l4a: 0, crow_l4b: 1 }),
+    F(90, 104, 10, 'Eagle switchback'),
+    F(-130, 104, 52, 'The Plunge', { crow_l5a: 0, crow_l5b: 0.55, crow_l5c: 1 }),
+    F(-130, 0, 52, 'The Plunge'),
+    F(-10, 0, 150, 'Station line', { crow_d1: 0 }),
+  ],
+};
+
+const BRACKWATER: CircuitSpec = (() => {
+  // Both straights pinch to 14 m apart at the Waist (cars pass nose to nose
+  // there), open out a little toward the ends, then flick wide into a tight
+  // constant-radius bulb hairpin at either end.
+  const pinch = 7;
+  const neck = 10;
+  const xf = 95;
+  const r = 18;
+  const flick = 30;
+  const beta = Math.atan2(neck - pinch, xf) / RAD;
+  const enter = -beta - flick;
+  const leave = 180 + beta + flick;
+  // The bulb circle sits on the axis, tangent to the line out of the flick.
+  const d = (neck - r * Math.cos(enter * RAD)) / Math.sin(enter * RAD);
+  const cx = xf + d * Math.cos(enter * RAD) - r * Math.sin(enter * RAD);
+  const fBR = [xf, -neck];
+  const fTR = [xf, neck];
+  return {
+    id: 'builtin_brackwater_dogbone',
+    name: 'Brackwater Dogbone',
+    description: 'A sprint on a dog bone: two long straights that squeeze together at the Waist, so you pass oncoming cars a door-width away, and a tight bulb hairpin at each end — Ferry Bulb and Lantern Bulb. Short laps, constant traffic, no time to breathe.',
+    theme: 'day',
+    width: 6.6,
+    pitFrom: 'brack_pit0',
+    pitTo: 'brack_pit1',
+    safety: 'brack_safety',
+    points: [
+      F(fBR[0], fBR[1], 16, 'Ferry flick', { brack_pit0: 0.05, brack_pit1: 0.62 }),
+      ...loopCorners(cx, 0, r, enter, leave, 'Ferry Bulb', 2),
+      F(fTR[0], fTR[1], 16, 'Ferry exit'),
+      F(0, pinch, 40, 'The Waist (north)'),
+      F(-fTR[0], fTR[1], 16, 'Lantern flick'),
+      ...loopCorners(-cx, 0, r, 180 - flick - beta, 360 + flick + beta, 'Lantern Bulb', 2),
+      F(-fBR[0], fBR[1], 16, 'Lantern exit'),
+      F(0, -pinch, 40, 'The Waist (south)', { brack_safety: 0.35 }),
+    ],
+  };
+})();
+
+const SKYWAY: CircuitSpec = (() => {
+  // The Pier: the lap runs out along it at street level, loops round the
+  // turning circle at its head and comes back along the same pier on the
+  // upper deck — the two roads cross at a shallow 11° X, so for most of the
+  // pier one lies right on top of the other — before peeling away.
+  const e = 5;
+  const pierLen = 120;
+  const tilt = Math.atan2(2 * e, pierLen) / RAD;
+  const r = 16;
+  const flick = 30;
+  const cx = pierLen + 34;
+  const enter = tilt + flick;
+  const leave = 180 - tilt - flick;
+  const bulbIn = tangentPoint(cx, 0, r, enter, -1);
+  const bulbOut = tangentPoint(cx, 0, r, leave - 360, -1);
+  const fIn = meet([0, -e], tilt, bulbIn, enter);
+  const fOut = meet([0, e], 180 - tilt, bulbOut, leave);
+  const peel = meet([0, e], 180 - tilt, [-28, 0], 90);
+  return {
+    id: 'builtin_skyway_terminal',
+    name: 'Skyway Terminal',
+    description: 'Out along the Pier at street level, round the Turning Circle, then back along the same pier on the upper deck with the traffic streaming beneath you — before the Skyway peels off over the terminal roofs and drops back to the boulevard.',
+    theme: 'night',
+    width: 6.6,
+    bridges: true,
+    pitFrom: 'sky_pit0',
+    pitTo: 'sky_pit1',
+    safety: 'sky_safety',
+    points: [
+      F(0, -e, 60, 'Pier gate', { sky_pit0: 0.08, sky_pit1: 0.62, sky_safety: 0.42 }),
+      F(fIn[0], fIn[1], 24, 'Pier head'),
+      ...loopCorners(cx, 0, r, enter, leave - 360, 'Turning Circle', 2),
+      F(fOut[0], fOut[1], 24, 'Upper deck'),
+      F(peel[0], peel[1], 20, 'Skyway peel'),
+      F(-28, 84, 20, 'Terminal roof'),
+      F(-180, 84, 24, 'Boulevard north'),
+      F(-180, -e, 24, 'Boulevard south'),
+      F(-90, -e, 200, 'Terminal kink'),
+    ],
+  };
+})();
+
+const STEEPWALL: CircuitSpec = {
+  id: 'builtin_steepwall_velodrome',
+  name: 'Steepwall Velodrome',
+  description: 'A tiny bowl banked to the 30° limit, wall-steep and flat out, with a flat infield road course: drop off the boards at the Paddock, cut across the middle of the bowl through the Tunnel and the Gate, then climb back up onto the banking.',
+  theme: 'day',
+  width: 7.0,
+  banking: 30,
+  bankZones: [{ from: 'velo_flat0', to: 'velo_flat1', banking: 0 }],
+  pitFrom: 'velo_pit0',
+  pitTo: 'velo_pit1',
+  safety: 'velo_safety',
+  points: [
+    F(-110, 60, 30, 'Pavilion Wall'),
+    F(-110, 0, 30, 'Pavilion Wall exit'),
+    F(-51, 0, 9, 'Paddock drop', { velo_flat0: 0.35 }),
+    F(-51, 30, 9, 'Tunnel turn'),
+    F(51, 30, 9, 'Gate turn', { velo_safety: 0.4 }),
+    F(51, 0, 9, 'Boards climb'),
+    F(110, 0, 30, 'Steepwall', { velo_flat1: 0.65 }),
+    F(110, 60, 30, 'Steepwall exit'),
+    F(-65, 60, 120, 'Finish line', { velo_pit0: 0.4, velo_pit1: 0.76 }),
+  ],
+};
+
+const GASLIGHT: CircuitSpec = {
+  id: 'builtin_gaslight_downtown',
+  name: 'Gaslight Downtown',
+  description: 'Downtown after dark, block by block: every corner a right angle — Bank Street, Opera, Market, Cathedral — the tight Post Office box chicane, then Harbour Avenue, the tram lines, the Gasworks and Union Square back to the station. Not a single sweeper.',
+  theme: 'night',
+  width: 6.2,
+  pitFrom: 'gas_pit0',
+  pitTo: 'gas_pit1',
+  safety: 'gas_safety',
+  points: [
+    F(130, 0, 12, 'Bank Street', { gas_pit0: 0.08, gas_pit1: 0.6, gas_safety: 0.45 }),
+    F(130, 50, 12, 'Opera corner'),
+    F(70, 50, 11, 'Market'),
+    F(70, 110, 12, 'Cathedral'),
+    F(30, 110, 8, 'Post Office box (in)'),
+    F(30, 90, 8, 'Post Office box'),
+    F(10, 90, 8, 'Post Office box'),
+    F(10, 110, 8, 'Post Office box (out)'),
+    F(-60, 110, 12, 'Harbour Avenue'),
+    F(-60, 75, 11, 'Tram corner'),
+    F(-100, 75, 12, 'Gasworks'),
+    F(-100, 40, 11, 'Foundry Lane'),
+    F(-150, 40, 12, 'Union Square'),
+    F(-150, 0, 12, 'Station corner'),
+    F(-40, 0, 12, 'Station line'),
+  ],
+};
+
+/**
+ * A mirror-symmetric chain of esses: `half` climbs from the first corner to
+ * the top, `mid` is the corner at the very top, and the way back down is
+ * `half` reflected — so the chain ends level with where it began and the
+ * closing edge is a straight, the only one on the lap.
+ */
+function esses(
+  half: { deg: number; r: number; after: number; name: string }[],
+  mid: { deg: number; r: number; name: string },
+  back: string[],
+): { x: number; z: number; r: number; name: string }[] {
+  const legs = [
+    ...half,
+    { ...mid, after: half[half.length - 1].after },
+    ...half.slice().reverse().map((c, i, arr) => ({
+      ...c, name: back[i], after: i < arr.length - 1 ? arr[i + 1].after : 0,
+    })),
+  ];
+  const out: { x: number; z: number; r: number; name: string }[] = [];
+  let x = 0;
+  let z = 0;
+  let h = 0;
+  legs.forEach((leg, i) => {
+    out.push({ x, z, r: leg.r, name: leg.name });
+    h += leg.deg;
+    const next = legs[i + 1];
+    if (!next) return;
+    const run = leg.r * Math.tan((Math.abs(leg.deg) / 2) * RAD) + leg.after
+      + next.r * Math.tan((Math.abs(next.deg) / 2) * RAD);
+    x += Math.cos(h * RAD) * run;
+    z += Math.sin(h * RAD) * run;
+  });
+  return out;
+}
+
+const WILLOWMERE: CircuitSpec = (() => {
+  const chain = esses(
+    [
+      { deg: 115, r: 24, after: 7, name: 'Kingfisher' },
+      { deg: -50, r: 20, after: 6, name: 'Otter' },
+      { deg: 50, r: 18, after: 6, name: 'Heron' },
+      { deg: -50, r: 20, after: 6, name: 'Willow' },
+      { deg: 50, r: 18, after: 6, name: 'Weir' },
+      { deg: -40, r: 20, after: 6, name: 'Mill Race' },
+      { deg: 105, r: 20, after: 6, name: 'Bulrush' },
+      { deg: -50, r: 20, after: 6, name: 'Lock Gate' },
+      { deg: 50, r: 18, after: 6, name: 'Swan' },
+      { deg: -30, r: 22, after: 6, name: 'Reedbed' },
+    ],
+    { deg: 60, r: 20, name: 'The Oxbow' },
+    ['Ferry', 'Alder', 'Dipper', 'Watermeadow', 'Eel Trap', 'Punt', 'Coracle', 'Moorhen', 'Mayfly', 'Towpath'],
+  );
+  const first = chain[0];
+  const last = chain[chain.length - 1];
+  return {
+    id: 'builtin_willowmere_esses',
+    name: 'Willowmere Esses',
+    description: 'The river road: one straight past the boathouse, then a lap-long chain of linked S-bends that follows every meander — Kingfisher, Otter, Heron, Weir, round the Oxbow and back down past the Punt and the Towpath. Find the rhythm or lose it all.',
+    theme: 'day',
+    width: 6.4,
+    pitFrom: 'wil_pit0',
+    pitTo: 'wil_pit1',
+    safety: 'wil_safety',
+    points: [
+      ...chain.map((c, i) => F(c.x, c.z, c.r, c.name,
+        i === 0 ? { wil_pit0: 0.06, wil_pit1: 0.7, wil_safety: 0.45 } : undefined)),
+      F((first.x + last.x) / 2, (first.z + last.z) / 2, 60, 'Boathouse'),
+    ],
+  };
+})();
+
 export const F1_SPECS: CircuitSpec[] = [PINEWOOD, ARDENWALD, PORT_LUMIERE, KUROGANE, LAGOA_VERDE, HAWKSMOOR, DUSTBOWL];
-export const ORIGINAL_SPECS: CircuitSpec[] = [NEON_CITY, ALPINE, SUNSET, TRIPLE_KNOT, REDLINE, SALTFLAT, COPPERHEAD, QUADRANT, RIVERSIDE, NEON_QUAD];
+/** The character circuits (see above), shipped after the house circuits. */
+export const CHARACTER_SPECS: CircuitSpec[] = [CROWSNEST, BRACKWATER, SKYWAY, STEEPWALL, GASLIGHT, WILLOWMERE];
+export const ORIGINAL_SPECS: CircuitSpec[] = [
+  NEON_CITY, ALPINE, SUNSET, TRIPLE_KNOT, REDLINE, SALTFLAT, COPPERHEAD, QUADRANT, RIVERSIDE, NEON_QUAD,
+  ...CHARACTER_SPECS,
+];
 export const ALL_SPECS: CircuitSpec[] = [...F1_SPECS, ...ORIGINAL_SPECS];

@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { BASE_GRIP, emptyInput } from '../src/core/types';
 import { createCar, deslot, PHYSICS, resolveCarContacts, stepCar } from '../src/physics/CarPhysics';
-import { branchProfile, LANE_CHANGE_LENGTH } from '../src/track/TrackModel';
+import { branchProfile, LANE_CHANGE_LENGTH, TrackModel } from '../src/track/TrackModel';
+import { BUILTIN_MAPS } from '../src/track/builtinMaps';
 import { disableDeslots, makeCtx, makeTrack, testMap } from './helpers';
 
 beforeEach(() => disableDeslots());
@@ -555,6 +556,32 @@ describe('deslot and recovery', () => {
     for (let i = 0; i < 150 && car.deslotted; i++) stepCar(car, input(), 0.02, ctx);
     expect(car.deslotted).toBe(false);
     expect(car.roll).toBe(0);
+  });
+
+  it('lands on a lower viaduct of a switchback ladder instead of dropping through it', () => {
+    const map = BUILTIN_MAPS.find((m) => m.id === 'builtin_crowsnest_climb')!;
+    const track = new TrackModel(map);
+    const high = track.samples.find((p) => p.y > 9)!;
+    // A mid-height leg far along the lap, with nothing stacked over it.
+    const low = track.samples.find((p) => p.y > 3 && p.y < 7
+      && Math.abs(track.signedDistance(p.s, high.s)) > 150
+      && Math.abs(track.curvatureAt(p.s)) < 1e-3)!;
+    expect(low).toBeDefined();
+    const car = createCar(0, 'P1', 0, track, high.s, 0);
+    car.speed = 20;
+    const ctx = makeCtx(track, [car]);
+    deslot(car, ctx, 'test');
+    // Mid-air over the lower leg, coming down from the leg above.
+    car.world = { ...low.pos };
+    car.worldVel = { x: 0, z: 0 };
+    car.worldY = low.y + 2;
+    car.falling = true;
+    car.worldVelY = 0;
+    for (let i = 0; i < 100 && car.falling; i++) stepCar(car, input(), 0.02, ctx);
+    expect(car.falling).toBe(false);
+    expect(car.worldY).toBeCloseTo(track.sampleAt(car.slideS!).y, 1);
+    expect(car.worldY).toBeGreaterThan(2.5);
+    expect(Math.abs(track.signedDistance(car.slideS!, low.s))).toBeLessThan(2);
   });
 
   it('keeps a deslotted car on the table: it stops against the rim', () => {
