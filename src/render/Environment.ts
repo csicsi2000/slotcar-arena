@@ -367,6 +367,11 @@ export class Environment {
     });
     this.disposables.push(poleGeo, baseGeo, armGeo, poleMat, lampGeo, lampMat, haloMat, haloMat.map!);
 
+    // Raised road low enough for a 6 m lamp to poke through it.
+    const decks = track.samples.filter((sample) => sample.y > 0.6 && sample.y < 7.2);
+    const reach = track.map.width / 2 + 1.4;
+    const underDeck = (p: Vec2, ownS: number) => decks.some((d) =>
+      Math.abs(track.signedDistance(d.s, ownS)) > 30 && Math.hypot(d.pos.x - p.x, d.pos.z - p.z) < reach);
     for (let i = 0; i < count; i++) {
       const s = track.wrapS((i / count) * track.length);
       const y = track.sampleAt(s).y;
@@ -374,6 +379,8 @@ export class Environment {
       if (y > 0.3) continue;
       const lateral = track.map.width / 2 + 2.8;
       const pos = track.pointAt(s, lateral);
+      // ...and never under a deck that runs above the road (stacked roads).
+      if (underDeck(pos, s) || underDeck(track.pointAt(s, lateral - 1.6), s)) continue;
       if (props) {
         if (props.blocked(pos, 0.4, 0.3)) continue;
         props.reserve(pos, 0.5);

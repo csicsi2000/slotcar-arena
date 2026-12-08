@@ -142,6 +142,36 @@ function bridgeHeightAt(bridges: Bridge[], s: number, track: TrackModel): number
   return h;
 }
 
+/**
+ * How far (metres, back and ahead along the raised pass from the crossing
+ * at `up`) the other pass stays close enough to clip: within 1.7 road widths
+ * plus a margin, the distance at which TrackCheck stops caring about levels.
+ * Only the other pass's own stretch around `low` counts, never road just
+ * before or after the raised point itself.
+ */
+export function sideBySide(track: TrackModel, up: number, low: number): { back: number; ahead: number } {
+  const reach = track.map.width * 1.7 + 2;
+  const window = 400;
+  // Samples are a few tens of centimetres apart; every third is plenty for
+  // a reach of several metres.
+  const others = track.samples.filter((sample, i) => i % 3 === 0
+    && Math.abs(track.signedDistance(low, sample.s)) < window);
+  const near = (s: number): boolean => {
+    const p = track.pointAt(s);
+    return others.some((o) => Math.abs(track.signedDistance(s, o.s)) > MIN_SEPARATION * 1.6
+      && Math.hypot(o.pos.x - p.x, o.pos.z - p.z) < reach);
+  };
+  const walk = (dir: 1 | -1): number => {
+    let last = 0;
+    for (let d = 1; d <= window; d += 1) {
+      if (near(track.wrapS(up + dir * d))) last = d;
+      else if (d - last > 6) break;
+    }
+    return last;
+  };
+  return { back: walk(-1), ahead: walk(1) };
+}
+
 /** Which pass of a crossing is lifted, and which stays low. */
 function pickPasses(c: Crossing, track: TrackModel, busy: (s: number) => boolean): { up: number; low: number } {
   const up = busy(c.sB) && !busy(c.sA) ? c.sA : c.sB;
@@ -178,6 +208,7 @@ export function planBridges(track: TrackModel, modes: CrossingMode[], height = 5
     .filter(({ idx }) => (modes[idx] ?? 'bridge') === 'bridge');
 
   let bridges: Bridge[] = [];
+  const sides = new Map<number, { back: number; ahead: number }>();
   while (active.length) {
     // Height fixpoint: raising one pass can put it under another, so repeat
     // until no bridge grows any further. Heights only ever rise, and every
@@ -194,8 +225,20 @@ export function planBridges(track: TrackModel, modes: CrossingMode[], height = 5
         const lowH = bridgeHeightAt(bridges.filter((b) => b.from !== idx), low, track);
         const target = Math.max(height, lowH + height);
         const plateau = Math.min(40, (track.map.width + 4) / (2 * Math.max(0.35, Math.sin(c.angle))) + 4);
+        // The angle estimate stops at ~20°. A shallower crossing runs the two
+        // passes side by side — one deck stacked over the other — for far
+        // longer, so measure that stretch and hold the deck up over all of it.
+        let side = sides.get(idx);
+        if (!side) {
+          side = Math.sin(c.angle) < 0.35 ? sideBySide(track, up, low) : { back: 0, ahead: 0 };
+          sides.set(idx, side);
+        }
         const ramp = Math.max(30, target * 7);
-        next.push({ start: up - plateau - ramp, end: up + plateau + ramp, height: target, ramp, from: idx });
+        next.push({
+          start: up - Math.max(plateau, side.back) - ramp,
+          end: up + Math.max(plateau, side.ahead) + ramp,
+          height: target, ramp, from: idx,
+        });
         const prev = bridges.find((b) => b.from === idx);
         if (!prev || prev.height !== target) changed = true;
       }

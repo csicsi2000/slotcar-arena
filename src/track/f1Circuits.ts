@@ -1,6 +1,6 @@
 import type { ElevationPoint, MapDefinition } from '../core/types';
 import { withAutoBridges } from './Crossings';
-import { ALL_SPECS, F1_SPECS, polygonToElements, type CircuitSpec } from './circuitSpecs';
+import { ALL_SPECS, CIRCUIT_SCALE, F1_SPECS, polygonToElements, type CircuitSpec } from './circuitSpecs';
 import { buildTrack, pickLaneChanges, type CornerInfo } from './TrackBuilder';
 import { TrackModel, roadWidthFor } from './TrackModel';
 
@@ -12,13 +12,7 @@ import { TrackModel, roadWidthFor } from './TrackModel';
  * bridges.
  */
 
-/**
- * Every authored corner polygon is stretched by this factor before it is
- * filleted. Corner radii are kept, so each bend drives exactly as authored
- * while every straight between them grows — bigger circuits with longer
- * straights to race down.
- */
-export const CIRCUIT_SCALE = 1.3;
+export { CIRCUIT_SCALE };
 
 export function assembleCircuit(spec: CircuitSpec): { map: MapDefinition; corners: CornerInfo[] } {
   const elements = polygonToElements(
@@ -28,6 +22,11 @@ export function assembleCircuit(spec: CircuitSpec): { map: MapDefinition; corner
   const f = built.fractions;
   for (const mark of [spec.pitFrom, spec.pitTo, spec.safety]) {
     if (f[mark] === undefined) throw new Error(`${spec.id}: mark ${mark} is missing from the circuit`);
+  }
+  for (const zone of spec.bankZones ?? []) {
+    for (const mark of [zone.from, zone.to]) {
+      if (f[mark] === undefined) throw new Error(`${spec.id}: bank-zone mark ${mark} is missing`);
+    }
   }
   for (const knot of spec.elevations ?? []) {
     if (f[knot.mark] === undefined) throw new Error(`${spec.id}: elevation mark ${knot.mark} is missing`);
@@ -46,6 +45,9 @@ export function assembleCircuit(spec: CircuitSpec): { map: MapDefinition; corner
     safetySpot: f[spec.safety],
     description: spec.description,
     ...(spec.banking ? { banking: spec.banking } : {}),
+    ...(spec.bankZones ? {
+      bankZones: spec.bankZones.map((z) => ({ from: f[z.from], to: f[z.to], banking: z.banking })),
+    } : {}),
   };
 
   if (spec.bridges) {

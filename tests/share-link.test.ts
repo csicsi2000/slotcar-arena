@@ -35,6 +35,7 @@ describe('track share links', () => {
       expect(back!.pit.start).toBeCloseTo(map.pit.start, 3);
       expect(back!.laneChanges).toHaveLength(map.laneChanges!.length);
       expect(back!.elevations?.length ?? 0).toBe(map.elevations?.length ?? 0);
+      expect(back!.bankZones ?? []).toEqual(map.bankZones ?? []);
       expect(checkTrack(back!).errors, map.name).toEqual([]);
     }
     console.log(`share link lengths: min ${Math.min(...lengths)}, max ${Math.max(...lengths)}, `

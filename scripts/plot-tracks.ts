@@ -4,7 +4,7 @@
  * straight lengths, net turn and the tightest corner. Run with
  *   npx vite-node scripts/plot-tracks.ts [name-filter]
  */
-import { ALL_SPECS, polygonToElements } from '../src/track/circuitSpecs';
+import { ALL_SPECS, CIRCUIT_SCALE, polygonToElements } from '../src/track/circuitSpecs';
 
 const filter = (process.argv[2] ?? '').toLowerCase();
 
@@ -12,7 +12,9 @@ for (const spec of ALL_SPECS) {
   if (filter && !spec.name.toLowerCase().includes(filter)) continue;
   let elements;
   try {
-    elements = polygonToElements(spec.points);
+    // Fillet the polygon exactly as the game builds it: stretched by the
+    // circuit scale, corner radii kept.
+    elements = polygonToElements(spec.points.map((p) => ({ ...p, x: p.x * CIRCUIT_SCALE, z: p.z * CIRCUIT_SCALE })));
   } catch (err) {
     console.log(`\n${spec.name}: ${(err as Error).message}`);
     continue;

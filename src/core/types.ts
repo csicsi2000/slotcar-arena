@@ -25,6 +25,22 @@ export interface LaneChangeZone {
   dir: -1 | 0 | 1;
 }
 
+/**
+ * A stretch of the lap with its own bank angle, overriding the map-wide
+ * `banking` there. Inside the zone the tightest corner leans by `banking`
+ * degrees and gentler ones proportionally less, exactly like the map-wide
+ * value; 0 keeps the stretch flat. Zones may wrap past the start line
+ * (`from` > `to`).
+ */
+export interface BankZone {
+  /** Lap fraction (0..1) where the zone starts. */
+  from: number;
+  /** Lap fraction (0..1) where it ends. */
+  to: number;
+  /** Bank angle of the zone's tightest corner, degrees (0–30). */
+  banking: number;
+}
+
 /** The portable, human-editable map file format (version 1). */
 export interface MapDefinition {
   format: 'slotcar-map';
@@ -55,6 +71,9 @@ export interface MapDefinition {
    * tightest corners lean in by; gentler corners lean proportionally less
    * and straights stay flat. Banking adds grip, so cars carry more speed. */
   banking?: number;
+  /** Optional per-section overrides of `banking` (a flat infield inside a
+   * banked bowl, say). Stretches outside every zone use `banking`. */
+  bankZones?: BankZone[];
   /** Editor-managed: the set-piece list a piece-built track was made from,
    * so the piece editor can reopen it. Ignored by the game itself. */
   pieces?: TrackPiece[];

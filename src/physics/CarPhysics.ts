@@ -908,13 +908,29 @@ function deckBelow(car: CarState, track: TrackModel): number | null {
   // down to the ground, so a car sliding off it rides down the bank.
   const banked = track.bankRaisedSide(s) === Math.sign(lateral);
   const edge = half + (banked ? track.bankFootprint(s) : PHYSICS.deckOverhang + PHYSICS.deckTipMargin);
-  if (Math.abs(lateral) > edge) return null;
+  if (Math.abs(lateral) > edge) return car.falling ? deckCaught(car, track) : null;
   const y = track.surfaceY(s, banked ? lateral : clamp(lateral, -half, half));
   if (y < 0.15) return null;
   // A car skidding along its own road follows the surface up a ramp or a
   // climb (the change per step is small); a falling car only lands on a
   // deck it comes down onto from above.
   if (car.falling ? car.worldY < y - 0.6 : Math.abs(y - car.worldY) > 1.5) return null;
+  return y;
+}
+
+/**
+ * A car dropping off its own deck can come down on another one below it —
+ * the next leg of a switchback ladder, the lower level of a stacked bridge —
+ * instead of falling through it to the table. Returns that deck's height and
+ * makes it the one the car skids along from now on, or null over open air.
+ */
+function deckCaught(car: CarState, track: TrackModel): number | null {
+  const p = track.project(car.world);
+  const half = track.map.width / 2;
+  if (Math.abs(p.lateral) > half + PHYSICS.deckOverhang) return null;
+  const y = track.surfaceY(p.s, clamp(p.lateral, -half, half));
+  if (y < 0.15 || car.worldY < y - 0.6) return null;
+  car.slideS = p.s;
   return y;
 }
 

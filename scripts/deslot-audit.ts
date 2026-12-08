@@ -3,7 +3,7 @@
  * fast and very fast) and reports where it ends up: off the table, far from
  * the road, stuck under a bridge deck, clipping into the road surface, or
  * reslotted somewhere other than where it came off. Run with
- *   npx vite-node scripts/deslot-audit.ts
+ *   npx vite-node scripts/deslot-audit.ts [name filter]
  */
 import { emptyInput } from '../src/core/types';
 import { createCar, deslot, PHYSICS, stepCar, type PhysicsContext } from '../src/physics/CarPhysics';
@@ -19,8 +19,9 @@ function ctxFor(track: TrackModel, cars: ReturnType<typeof createCar>[]): Physic
   } as unknown as PhysicsContext;
 }
 
+const only = process.argv[2]?.toLowerCase();
 let problems = 0;
-for (const map of BUILTIN_MAPS) {
+for (const map of BUILTIN_MAPS.filter((m) => !only || m.name.toLowerCase().includes(only))) {
   const track = new TrackModel(map);
   const b = track.bounds();
   const table = { minX: b.minX - 20, maxX: b.maxX + 20, minZ: b.minZ - 20, maxZ: b.maxZ + 20 };
@@ -47,9 +48,11 @@ for (const map of BUILTIN_MAPS) {
           rest = { ...car.world }; restY = car.worldY;
           const p = track.project(car.world);
           maxDist = Math.max(maxDist, Math.abs(p.lateral));
-          // Inside a raised deck: below the surface of a road it is over.
+          // Inside a raised deck: in the slab of a road it is over (a car well
+          // below it is on the road that passes underneath, which may itself
+          // be raised on a hillside).
           const deckY = track.surfaceY(p.s, Math.max(-map.width / 2, Math.min(map.width / 2, p.lateral)));
-          if (Math.abs(p.lateral) < map.width / 2 && deckY > 1 && car.worldY > 0.3 && car.worldY < deckY - 0.4) {
+          if (Math.abs(p.lateral) < map.width / 2 && deckY > 1 && car.worldY > Math.max(0.3, deckY - 1.6) && car.worldY < deckY - 0.4) {
             flag('inside-deck', `y=${car.worldY.toFixed(2)} deck=${deckY.toFixed(2)}`);
           }
           if (!car.falling && car.worldY > 0.15 && Math.abs(p.lateral) > map.width / 2 + 1.5 && deckY < car.worldY - 1) {
