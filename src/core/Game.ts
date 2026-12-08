@@ -20,8 +20,10 @@ import { OwnCarPredictor } from '../net/OwnCarPredictor';
 import { PerfOverlay } from '../ui/PerfOverlay';
 import { UI, type HUDData, type MenuData, type ResultsExtra } from '../ui/UI';
 import {
-  championshipTableHtml, showChampionship, showSettings, showTimeTrial, showTutorial,
+  championshipTableHtml, refreshTimeTrialMedals, showChampionship, showSettings, showTimeTrial, showTutorial,
 } from '../ui/Panels';
+import { ProgressController } from '../game/ProgressController';
+import type { GhostTarget } from '../game/TimeTrial';
 import { AIDriver } from '../game/AIDriver';
 import { PitQte, pitQteSeed, qteLagWindow, QTE_NONE, seededRandom } from '../game/PitQte';
 import { NetOverlay } from '../ui/NetOverlay';
@@ -158,6 +160,17 @@ export class Game {
   /** The round just scored, for the results screen. */
   private championshipScored = false;
   private timeTrial = new TimeTrial();
+  /** Medals, the lift-off coach and the progress hooks (see ProgressEvents). */
+  private medalProgress = new ProgressController({
+    toast: (text, kind) => this.ui.toast(text, kind),
+    medal: (medal, lap, next) => {
+      this.ui.medalBanner.show(medal, lap, next);
+      this.sound.play('finish');
+    },
+    coach: (report) => this.ui.coach.show(report),
+    hideCoach: () => this.ui?.coach.hide(),
+    medalsReady: () => refreshTimeTrialMedals(this.medalProgress.medalInfo(this.timeTrial)),
+  });
   private replayRecorder = new ReplayRecorder();
   private replayClock = 0;
   private replay: ReplayPlayer | null = null;
@@ -377,6 +390,7 @@ export class Game {
     this.predictor.clear();
     this.resultShown = false;
     this.timeTrial.load(map.id, map.name, this.track.length);
+    this.medalProgress.loadCircuit(map, this.timeTrial, this.mode === 'timetrial');
     this.replayRecorder.clear();
     this.net.sendMap(map);
   }
@@ -1031,10 +1045,12 @@ export class Game {
       ...(snap.session.joker && snap.session.type === 'race' ? { jokerDone: !!c.jokerDone } : {}),
     }));
     // Time trial: the live gap to the ghost, and a fresh ghost when a lap beats it.
-    let timeTrial: { delta: number | null; vs: string } | null = null;
+    let timeTrial: HUDData['timeTrial'] = null;
     if (this.mode === 'timetrial' && local && this.role === 'solo') {
       if (snap.session.phase === 'running') {
+        const previousBest = this.timeTrial.best?.lapTime ?? null;
         const best = this.timeTrial.update(snap.session.clock, local, this.track, this.profile);
+        this.medalProgress.timeTrialFrame(this.timeTrial, best, previousBest);
         if (best) {
           this.ui.toast(`New best lap ${best.lapTime.toFixed(3)} s — saved as your ghost`, 'good');
           this.sound.play('finish');
@@ -1044,8 +1060,10 @@ export class Game {
       timeTrial = {
         delta: this.timeTrial.delta(snap.session.clock, local, this.track),
         vs: target ? target.label : 'no ghost yet — set a lap',
+        sector: this.timeTrial.sectorDelta(local, this.track),
       };
     }
+    this.medalProgress.frame(snap, local, this.mode === 'timetrial');
     const wk = snap.weekend;
     this.ui.updateHUD({
       mapName: this.map.name,
@@ -1101,6 +1119,7 @@ export class Game {
         inZone: !!local && snap.session.pushToPass === 'drs' && !!drsZoneAt(this.track, local.s),
         enabled: !!local && local.lap >= PUSH.drsFromLap && !snap.safety.active && snap.session.phase === 'running',
       }),
+      sectors: local?.sectors,
       weekend: {
         active: wk.active,
         stage: wk.stage,
@@ -2018,7 +2037,7 @@ export class Game {
         this.refreshMenu();
         return;
       case 'laptimes':
-        if (this.snapshot) this.ui.showLapTimes(this.snapshot.cars, this.localId);
+        if (this.snapshot) this.ui.showLapTimes(this.snapshot.cars, this.localId, this.snapshot.session.bestSectors);
         return;
       case 'set-difficulty':
         this.difficulty = String(payload) as Difficulty;
@@ -2117,7 +2136,14 @@ export class Game {
       case 'timetrial':
         if (this.role !== 'solo') { this.ui.toast('Time trial is a solo mode', 'warn'); return; }
         this.timeTrial.load(this.map.id, this.map.name, this.track.length);
-        showTimeTrial(this.ui.modalApi, { mapName: this.map.name, best: this.timeTrial.best, rival: this.timeTrial.rival });
+        this.medalProgress.loadCircuit(this.map, this.timeTrial, true);
+        showTimeTrial(this.ui.modalApi, {
+          mapName: this.map.name, best: this.timeTrial.best, rival: this.timeTrial.rival,
+          medals: this.medalProgress.medalInfo(this.timeTrial), target: this.timeTrial.targetPref,
+        });
+        return;
+      case 'tt-target':
+        this.timeTrial.setTarget(String(payload) as GhostTarget);
         return;
       case 'tt-start':
         this.split = false;

@@ -1,0 +1,167 @@
+/* ---------- Medals, sector splits and the lift-off coach ---------- */
+:root {
+  --medal-bronze: #d08a4e;
+  --medal-silver: #c9d3e0;
+  --medal-gold: #ffd23b;
+  --medal-author: #2ee6ff;
+  --sec-purple: #c58bff;
+  --sec-green: #4ee36a;
+  --sec-yellow: #ffd23b;
+}
+
+.medal-disc {
+  display: inline-block; flex: none; width: 12px; height: 12px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff8 0 18%, transparent 40%), var(--medal-c, #888);
+  box-shadow: 0 0 0 1.5px rgba(0,0,0,.35), 0 0 6px var(--medal-c, transparent);
+}
+.medal-disc.md { width: 18px; height: 18px; }
+.medal-bronze { --medal-c: var(--medal-bronze); }
+.medal-silver { --medal-c: var(--medal-silver); }
+.medal-gold { --medal-c: var(--medal-gold); }
+.medal-author { --medal-c: var(--medal-author); }
+
+/* Track cards: the best medal sits on the thumbnail's corner. */
+.map-thumb-wrap { position: relative; flex: none; line-height: 0; }
+.map-medal {
+  position: absolute; right: -3px; top: -3px; width: 18px; height: 18px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff9 0 18%, transparent 42%), var(--medal-c);
+  box-shadow: 0 0 0 2px rgba(8,12,20,.9), 0 0 10px var(--medal-c);
+}
+
+/* Racer card tally. */
+.medal-counts { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.medal-count { display: inline-flex; align-items: center; gap: 4px; font-family: 'Rajdhani'; font-size: 16px; }
+.medal-counts small { color: var(--muted); font-size: 11px; }
+
+/* Time-trial panel: the four targets. */
+.medal-table { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; margin: 10px 0 4px; }
+.medal-target {
+  display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px;
+  background: rgba(255,255,255,.04); border: 1px solid var(--line); font-size: 12px;
+}
+.medal-target b { margin-left: auto; font-family: 'Rajdhani'; font-size: 18px; font-variant-numeric: tabular-nums; }
+.medal-target em { font-style: normal; color: var(--green); font-weight: 700; }
+.medal-target.won { border-color: rgba(78,227,106,.45); background: rgba(78,227,106,.06); }
+.tt-target { display: flex; gap: 6px; flex-wrap: wrap; }
+.tt-target .btn.on { border-color: var(--accent); color: var(--accent); }
+
+/* Sector chips. */
+.sec-chips { display: inline-flex; gap: 4px; }
+.sec {
+  display: inline-flex; align-items: baseline; gap: 3px; padding: 1px 6px; border-radius: 5px;
+  font-family: 'Rajdhani'; font-weight: 700; font-size: 14px; font-variant-numeric: tabular-nums;
+  background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); color: var(--muted);
+}
+.sec small { font-family: 'Inter'; font-size: 8px; letter-spacing: .08em; opacity: .75; }
+.sec-yellow { color: var(--sec-yellow); border-color: color-mix(in srgb, var(--sec-yellow) 45%, transparent); }
+.sec-green { color: var(--sec-green); border-color: color-mix(in srgb, var(--sec-green) 50%, transparent); }
+.sec-purple { color: var(--sec-purple); border-color: color-mix(in srgb, var(--sec-purple) 60%, transparent); background: rgba(197,139,255,.12); }
+.sec-chips.compact .sec { width: 14px; height: 6px; padding: 0; border-radius: 2px; border: 0; background: rgba(255,255,255,.14); }
+.sec-chips.compact .sec-yellow { background: var(--sec-yellow); }
+.sec-chips.compact .sec-green { background: var(--sec-green); }
+.sec-chips.compact .sec-purple { background: var(--sec-purple); }
+/* High-contrast markers: a split's colour is also told by its outline. */
+html.hi-contrast .sec-purple { outline: 2px solid var(--sec-purple); }
+html.hi-contrast .sec-green { outline: 1px dashed var(--sec-green); }
+
+/* HUD race panel: live splits under the lap times. */
+.rp-sectors { display: flex; justify-content: space-between; gap: 4px; margin-top: 5px; }
+.rp-sectors:empty { display: none; }
+.rp-sectors .sec-chips { width: 100%; }
+.rp-sectors .sec { flex: 1; justify-content: center; font-size: 13px; padding: 1px 2px; }
+.race-panel .delta .sec-delta { font-size: 14px; margin-left: 6px; opacity: .9; }
+.race-panel .delta .sec-delta.ahead { color: var(--green); }
+.race-panel .delta .sec-delta.behind { color: var(--red); }
+html.mobile-ui .rp-sectors { justify-content: center; margin-top: 2px; }
+html.mobile-ui .rp-sectors .sec-chips { width: auto; }
+html.mobile-ui .rp-sectors .sec { flex: none; font-size: 11px; padding: 0 4px; }
+html.mobile-ui .rp-sectors .sec small { display: none; }
+
+/* Lap Times panel. */
+.lap-sectors { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 8px; }
+.lap-sectors > div { display: flex; align-items: center; gap: 6px; }
+.lap-sectors .hint { font-size: 11px; }
+
+/* Party timing tower: three mini-sector bars per driver. */
+.bc-sec { gap: .15em; }
+.bc-sec .sec { width: .9em; height: .34em; }
+
+/* Medal unlock banner. */
+.medal-banner {
+  position: absolute; top: 22%; left: 50%; transform: translateX(-50%); z-index: 5;
+  display: flex; align-items: center; gap: 12px; padding: 10px 22px; border-radius: 14px;
+  background: linear-gradient(100deg, rgba(14,19,29,.95), rgba(30,38,56,.95));
+  border: 1px solid var(--medal-c, var(--accent)); box-shadow: 0 0 34px color-mix(in srgb, var(--medal-c, var(--accent)) 45%, transparent);
+  animation: medal-pop .35s cubic-bezier(.2,1.4,.4,1);
+  pointer-events: none;
+}
+.medal-banner[hidden] { display: none; }
+.medal-banner strong { display: block; font-family: 'Rajdhani'; font-size: 28px; letter-spacing: .06em; color: var(--medal-c, var(--accent)); text-transform: uppercase; line-height: 1; }
+.medal-banner span { font-size: 12px; color: var(--muted); }
+.medal-banner .medal-disc.md { width: 34px; height: 34px; }
+@keyframes medal-pop { from { transform: translateX(-50%) scale(.6); opacity: 0; } }
+html.mobile-ui .medal-banner { top: calc(52px + env(safe-area-inset-top)); padding: 6px 14px; gap: 8px; }
+html.mobile-ui .medal-banner strong { font-size: 18px; }
+html.mobile-ui .medal-banner .medal-disc.md { width: 22px; height: 22px; }
+
+/* Lift-off coach: over the standings slot (a time trial has no rivals). */
+.lift-coach {
+  position: absolute; right: 18px; bottom: 122px; z-index: 3; width: 340px; max-width: calc(100vw - 36px);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px 10px;
+  backdrop-filter: blur(8px); box-shadow: 0 10px 34px rgba(0,0,0,.4); pointer-events: auto;
+}
+.lift-coach[hidden] { display: none; }
+.lc-head { display: flex; align-items: center; gap: 8px; }
+.lc-head h4 { margin: 0; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); white-space: nowrap; }
+.lc-time { flex: 1; min-width: 0; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lc-time .ahead { color: var(--green); }
+.lc-time .behind { color: var(--red); }
+.lc-x {
+  flex: none; width: 24px; height: 24px; border-radius: 7px; border: 1px solid var(--line);
+  background: rgba(255,255,255,.04); color: var(--text); font-size: 15px; line-height: 1; cursor: pointer; padding: 0;
+}
+.lc-x:hover, .lc-x:focus-visible { border-color: var(--accent); }
+.lc-tip { margin: 6px 0 4px; font-size: 12px; line-height: 1.35; }
+.lc-chart { display: block; width: 100%; height: 104px; }
+.lc-axis { stroke: rgba(255,255,255,.15); stroke-width: 1; }
+.lc-ref { fill: none; stroke: #8d9ab1; stroke-width: 1.4; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+.lc-you { fill: none; stroke: var(--accent); stroke-width: 1.8; vector-effect: non-scaling-stroke; }
+.lc-ref-mark { fill: none; stroke: #c9d3e0; stroke-width: 1.2; }
+.lc-mark { stroke: #0b0f14; stroke-width: 1.2; }
+.lc-match { fill: var(--green); }
+.lc-early { fill: var(--amber); }
+.lc-late { fill: var(--red); }
+.lc-extra, .lc-missed { fill: #8d9ab1; }
+.lc-turn { fill: var(--muted); font: 600 8px 'Inter'; text-anchor: middle; }
+.lc-deslot path { stroke: var(--red); stroke-width: 2.2; stroke-linecap: round; }
+.lc-legend { display: flex; gap: 10px; font-size: 10px; color: var(--muted); margin-top: 2px; }
+.lc-key::before { content: ''; display: inline-block; width: 12px; height: 2px; margin-right: 4px; vertical-align: middle; background: var(--accent); }
+.lc-key.ref::before { background: repeating-linear-gradient(90deg, #8d9ab1 0 4px, transparent 4px 6px); }
+.lc-key.lift::before { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
+.lc-key.off::before { content: '✕'; width: auto; height: auto; background: none; color: var(--red); font-weight: 700; }
+.lc-corners { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.lc-c { font: 700 11px 'Rajdhani'; padding: 1px 6px; border-radius: 5px; border: 1px solid var(--line); color: var(--muted); }
+.lc-c.lc-match { color: var(--green); border-color: rgba(78,227,106,.45); background: none; }
+.lc-c.lc-early { color: var(--amber); border-color: rgba(255,176,46,.5); background: none; }
+.lc-c.lc-late { color: var(--red); border-color: rgba(255,59,92,.5); background: none; }
+.lc-c.lc-extra, .lc-c.lc-missed { background: none; }
+.lift-coach.collapsed { display: flex; align-items: center; gap: 6px; padding: 5px 6px 5px 10px; width: auto; max-width: 420px; }
+.lc-chip {
+  display: flex; align-items: baseline; gap: 8px; min-width: 0; flex: 1; border: 0; background: none; color: var(--text);
+  cursor: pointer; padding: 0; font-size: 12px; text-align: left;
+}
+.lc-chip b { color: var(--accent); font-size: 10px; letter-spacing: .14em; }
+.lc-chip span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Phones: a one-line chip at the top centre; tapping opens the chart. */
+html.mobile-ui .lift-coach {
+  right: auto; left: 50%; transform: translateX(-50%); bottom: auto;
+  top: calc(50px + env(safe-area-inset-top)); width: min(520px, calc(100vw - 24px)); padding: 7px 9px;
+}
+html.mobile-ui .lift-coach.collapsed { width: auto; max-width: calc(100vw - 2 * (190px + env(safe-area-inset-right))); min-width: 160px; }
+html.mobile-ui .lc-chart { height: 76px; }
+html.mobile-ui .lc-legend { display: none; }
+html.mobile-ui .lc-x { width: 30px; height: 30px; }
+.tt-sub { margin: 14px 0 0; font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+/* Room in the tower for the mini-sector bars. */
+.bc .bc-tower { width: calc(var(--bc-u) * 19.5); }

@@ -18,12 +18,12 @@ import type { RaceSnapshot } from '../core/types';
 /** Per-car fields that rarely change. */
 const SLOW_CAR = [
   'name', 'colorIndex', 'design', 'setup', 'laps', 'bestLap', 'lastLap',
-  'penalties', 'jumpStart', 'jokerDone', 'parked', 'boostLeft', 'drsArmed',
+  'penalties', 'jumpStart', 'jokerDone', 'parked', 'boostLeft', 'drsArmed', 'sectors',
 ] as const;
 /** Top-level fields that rarely change. */
 const SLOW_TOP = ['events', 'grid', 'mapId', 'weekend'] as const;
 /** Session fields that rarely change. */
-const SLOW_SESSION = ['results'] as const;
+const SLOW_SESSION = ['results', 'bestSectors'] as const;
 
 /** Every this many frames everything is sent. */
 export const KEY_EVERY = 15;
@@ -37,16 +37,26 @@ type Rec = Record<string, unknown>;
  * absent (an optional one) is never mistaken for an omitted one. */
 export type WireSnapshot = Rec;
 
-/** Drop `fields` from `target` where `drop` says so, listing them in `_o`. */
+/** Drop `fields` from `target` where `drop` says so, and mark them in `_o`
+ * as a bitmask of their index in `fields`: listing names cost bytes for
+ * every slow field on every car in every frame, even unused ones. */
 function omit(target: Rec, fields: readonly string[], drop: (field: string) => boolean): void {
-  const o: string[] = [];
-  for (const field of fields) {
+  let o = 0;
+  fields.forEach((field, i) => {
     if (drop(field)) {
       delete target[field];
-      o.push(field);
+      o |= 1 << i;
     }
-  }
-  if (o.length) target._o = o;
+  });
+  if (o) target._o = o;
+}
+
+/** The fields a wire record omitted: a bitmask, or a name list from older hosts. */
+function omittedFields(raw: unknown, fields: readonly string[]): string[] {
+  if (Array.isArray(raw)) return raw.filter((f): f is string => typeof f === 'string');
+  const mask = Number(raw);
+  if (!Number.isInteger(mask) || mask <= 0) return [];
+  return fields.filter((_, i) => (mask & (1 << i)) !== 0);
 }
 
 export class SnapshotEncoder {
@@ -114,7 +124,7 @@ export class SnapshotDecoder {
     let missing = false;
     const fill = (source: Rec, fields: readonly string[], prefix: string): Rec => {
       const target: Rec = { ...source };
-      const omitted = Array.isArray(source._o) ? source._o.filter((f): f is string => typeof f === 'string') : [];
+      const omitted = omittedFields(source._o, fields);
       delete target._o;
       for (const field of fields) {
         const path = prefix + field;

@@ -134,16 +134,26 @@ export class AIDriver {
    * when the race gets under way (-1 = not chosen yet). */
   private jokerLap = -1;
 
-  constructor(carId: number, difficulty: Difficulty) {
+  /** `neutral` drives the profile exactly as written: no talent spread, no
+   * form swings and no mistakes, so the same track always gives the same
+   * lap (the medal reference lap, see Medals.ts). */
+  constructor(carId: number, difficulty: Difficulty, opts: { neutral?: boolean } = {}) {
     this.carId = carId;
     this.difficulty = difficulty;
-    this.profile = AI_PROFILES[difficulty];
+    this.profile = opts.neutral
+      ? { ...AI_PROFILES[difficulty], mistakeRate: 0, talentSpread: 0, formSwing: 0 }
+      : AI_PROFILES[difficulty];
     const spread = this.profile.talentSpread;
     this.talent = 1 + spread * (Math.random() * 1.3 - 1);
     this.straightPace = 1 - Math.random() * spread * 0.7;
     this.reactionScale = 0.9 + Math.random() * 0.6;
     this.form = 1 - Math.random() * this.profile.formSwing;
     this.formTarget = this.form;
+    if (opts.neutral) {
+      this.talent = 1;
+      this.straightPace = 1;
+      this.reactionScale = 1;
+    }
   }
 
   /** Form drifts slowly between a driver's best and a bad spell. */

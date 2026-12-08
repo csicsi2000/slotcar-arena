@@ -1,5 +1,7 @@
 /** Shared types used across every subsystem. */
 
+import type { SectorTimes } from '../game/Sectors';
+
 export interface Vec2 {
   x: number;
   z: number;
@@ -383,6 +385,9 @@ export interface CarVisual {
   boostLeft?: number;
   drsArmed?: boolean;
   push?: 'boost' | 'drs';
+  /** Sector splits and their colours, timed on the host (see Sectors.ts).
+   * Older hosts omit them. */
+  sectors?: SectorTimes;
 }
 
 export type SessionType = 'practice' | 'qualifying' | 'race';
@@ -413,6 +418,8 @@ export interface SessionState {
    * budget every car started with, in seconds. Unset: no push-to-pass. */
   pushToPass?: 'boost' | 'drs';
   boostBudget?: number;
+  /** Fastest split of anyone per sector this session (0 = none yet). */
+  bestSectors?: number[];
 }
 
 /** Race format: the classic fuel-and-tyres race, or a karting-style joker

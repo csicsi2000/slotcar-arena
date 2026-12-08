@@ -17,6 +17,10 @@ import { mapLengthLabel, mapPreviewSvg } from './MapThumb';
 import { bindStatsTabs, resultTabs, statsTabsHtml } from './ResultsStats';
 import { BroadcastHud } from './BroadcastHud';
 import { qrSvg } from './qr';
+import { LiftCoachPanel } from './LiftCoach';
+import { lapSectorsHtml, MedalBanner, medalCountHtml, sectorChipsHtml, thumbWithMedal } from './ProgressUi';
+import { bestMedal, loadMedalBook, medalCounts } from '../game/Medals';
+import type { SectorTimes } from '../game/Sectors';
 
 /** Who this browser is in the session: alone, running the room, or a guest in it. */
 export type NetRole = 'solo' | 'host' | 'guest';
@@ -236,8 +240,11 @@ export interface HUDData {
     /** Joker race only: the car has served its joker. */
     jokerDone?: boolean;
   }[];
-  /** Time trial: lap time against the ghost (negative = ahead). */
-  timeTrial: { delta: number | null; vs: string } | null;
+  /** Time trial: lap time against the ghost (negative = ahead), and the
+   * latest sector against the ghost's same sector. */
+  timeTrial: { delta: number | null; vs: string; sector?: { sector: number; delta: number } | null } | null;
+  /** The local car's sector splits (purple / green / yellow). */
+  sectors?: SectorTimes;
   /** Push-to-pass race: the boost meter or DRS state (null/absent otherwise). */
   push?: PushHudInfo | null;
 }
@@ -334,6 +341,11 @@ export class UI {
   private broadcastMode = false;
   /** Push-to-pass meter and BOOST hold buttons. */
   readonly push: PushToPassHud;
+  /** Time trial: the speed-trace coach shown after each lap. */
+  readonly coach: LiftCoachPanel;
+  /** Medal-unlock celebration over the HUD. */
+  readonly medalBanner: MedalBanner;
+  private sectorsHtml = '';
 
   constructor(root: HTMLElement, emit: (action: string, payload?: any) => any) {
     this.root = root;
@@ -369,6 +381,7 @@ export class UI {
           <div class="rp-row"><span>Last lap</span><b id="hud-last-lap">--:--.---</b></div>
           <div class="rp-row rp-best"><span>Best lap</span><b id="hud-best">--:--.---</b></div>
         </div>
+        <div class="rp-sectors" id="hud-sectors" aria-label="Sector times"></div>
       </div>
       <div class="hud-top">
         <div class="hud-top-right">
@@ -519,6 +532,8 @@ export class UI {
     this.pitQteDials = [new PitQteDial(this.hud), new PitQteDial(root, 'p2')];
     this.broadcast = new BroadcastHud(root, emit);
     this.push = new PushToPassHud(this.hud);
+    this.coach = new LiftCoachPanel(this.hud);
+    this.medalBanner = new MedalBanner(this.hud);
     this.bindDriverControls();
     this.setupMobileMode();
     this.setupOrientation();
@@ -785,7 +800,7 @@ export class UI {
   }
 
   /** Paint swatches + body-style picker for the racer profile. */
-  private profileHtml(data: MenuData): string {
+  private profileHtml(data: MenuData, medals = ''): string {
     const swatches = CAR_COLORS.map((c, i) => `
       <button class="swatch ${i === data.colorIndex ? 'active' : ''}" data-color="${i}" style="background:${hex(c)}" title="Paint ${i + 1}" aria-label="Paint ${i + 1}"></button>`).join('');
     const locked = data.setupLocked ? 'disabled title="Set by the host"' : '';
@@ -806,6 +821,7 @@ export class UI {
           <span class="setup-end">loose</span>${setupSlider('magnet', 'menu-magnet', data.setup.magnet, locked)}<span class="setup-end">strong</span></div>
         <div class="profile-row setup-row"><span class="row-label">Gearing${infoTip(GEAR_TIP)}</span>
           <span class="setup-end">short</span>${setupSlider('gear', 'menu-gear', data.setup.gear, locked)}<span class="setup-end">long</span></div>
+        ${medals}
         <div class="profile-note">${data.setupLocked
           ? 'Magnet and gearing are set by the host — every car in the room runs the same setup.'
           : data.role === 'host' && data.sharedSetup
@@ -961,6 +977,7 @@ export class UI {
     const focusKey = focused ? focusSelector(focused) : null;
     this.menu?.remove();
     const maps = [...data.maps, ...data.customMaps];
+    const medalBook = loadMedalBook();
     // A guest may race on the host's own circuit: show it even if it is not in this library.
     if (data.role === 'guest' && !maps.some((m) => m.id === data.activeMap.id)) maps.unshift(data.activeMap);
     const cards = maps.map((map) => {
@@ -973,7 +990,7 @@ export class UI {
             <h3>${esc(map.name)}</h3>
             <div class="meta">${badges}</div>
           </div>
-          ${mapPreviewSvg(map)}
+          ${thumbWithMedal(mapPreviewSvg(map), bestMedal(map, medalBook))}
         </div>
         <div class="desc">${esc(map.description || `By ${map.author}`)}</div>
       </div>`;
@@ -1109,7 +1126,7 @@ export class UI {
           </section>
           <section class="menu-card car-card">
             <h2 class="card-title">Your car</h2>
-            ${this.profileHtml(data)}
+            ${this.profileHtml(data, medalCountHtml(medalCounts(maps, medalBook), maps.length))}
           </section>
           <section class="menu-card players-card">
             <div class="card-head">
@@ -1264,9 +1281,27 @@ export class UI {
     setStyle(delta, 'display', data.timeTrial ? '' : 'none');
     if (data.timeTrial) {
       const d = data.timeTrial.delta;
-      setText(delta, d === null ? `vs ${data.timeTrial.vs}` : `${d <= 0 ? '−' : '+'}${Math.abs(d).toFixed(2)} vs ${data.timeTrial.vs}`);
+      const sec = data.timeTrial.sector;
+      const text = d === null ? `vs ${data.timeTrial.vs}` : `${d <= 0 ? '−' : '+'}${Math.abs(d).toFixed(2)} vs ${data.timeTrial.vs}`;
+      const secText = sec ? `S${sec.sector} ${sec.delta <= 0 ? '−' : '+'}${Math.abs(sec.delta).toFixed(2)}` : '';
+      const key = `${text}|${secText}`;
+      if (delta.dataset.key !== key) {
+        delta.dataset.key = key;
+        delta.textContent = text;
+        if (sec) {
+          const span = document.createElement('span');
+          span.className = `sec-delta ${sec.delta <= 0 ? 'ahead' : 'behind'}`;
+          span.textContent = secText;
+          delta.appendChild(span);
+        }
+      }
       delta.classList.toggle('ahead', d !== null && d <= 0);
       delta.classList.toggle('behind', d !== null && d > 0);
+    }
+    const sectorsHtml = data.sectors && !data.spectating ? sectorChipsHtml(data.sectors) : '';
+    if (sectorsHtml !== this.sectorsHtml) {
+      this.sectorsHtml = sectorsHtml;
+      $('hud-sectors').innerHTML = sectorsHtml;
     }
 
     const banner = $('hud-safety-banner');
@@ -1768,7 +1803,7 @@ export class UI {
     bindStatsTabs(modal);
   }
 
-  showLapTimes(cars: import('../core/types').CarVisual[], localId: number): void {
+  showLapTimes(cars: import('../core/types').CarVisual[], localId: number, bestSectors?: number[]): void {
     const rows = [...cars].sort((a, b) => a.position - b.position).map((c) => {
       const laps = c.laps.length
         ? c.laps.map((t, i) => `<span class="lap-chip">L${i + 1} ${formatTime(t)}</span>`).join('')
@@ -1776,6 +1811,7 @@ export class UI {
       return `<div class="lap-row ${c.id === localId ? 'me' : ''}">
         <div><b>P${c.position} ${esc(c.name)}</b> <span class="hint">best ${formatTime(c.bestLap)} · last ${formatTime(c.lastLap)}</span></div>
         <div class="lap-chips">${laps}</div>
+        ${lapSectorsHtml(c, bestSectors)}
       </div>`;
     }).join('');
     const modal = this.openModal(`

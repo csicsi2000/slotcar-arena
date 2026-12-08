@@ -7,6 +7,7 @@ import type {
 } from '../core/types';
 import { sanitizeSetup } from '../core/types';
 import { validateMap } from '../track/MapFormat';
+import { SECTOR_COUNT, type SectorColor, type SectorTimes } from '../game/Sectors';
 import type { NetMessage } from './P2P';
 
 /**
@@ -93,6 +94,30 @@ function sanitizeResult(raw: unknown): ResultRow | null {
   };
 }
 
+/** Up to three finite, non-negative split times. */
+function splitList(value: unknown): number[] {
+  return Array.isArray(value) ? value.slice(0, SECTOR_COUNT).map((t) => Math.max(0, Math.min(3600, num(t)))) : [];
+}
+
+function splitColors(value: unknown): SectorColor[] {
+  return Array.isArray(value)
+    ? value.slice(0, SECTOR_COUNT).map((c) => (c === 2 ? 2 : c === 1 ? 1 : 0) as SectorColor)
+    : [];
+}
+
+function sanitizeSectors(raw: unknown): SectorTimes | undefined {
+  const r = obj(raw);
+  if (!r) return undefined;
+  return {
+    cur: splitList(r.cur),
+    curC: splitColors(r.curC),
+    last: splitList(r.last),
+    lastC: splitColors(r.lastC),
+    best: splitList(r.best),
+    n: Math.max(0, int(r.n)),
+  };
+}
+
 function sanitizeSession(raw: unknown): SessionState | null {
   const r = obj(raw);
   if (!r) return null;
@@ -121,6 +146,7 @@ function sanitizeSession(raw: unknown): SessionState | null {
     ...(r.joker === true ? { joker: true } : {}),
     ...(r.pushToPass === 'boost' || r.pushToPass === 'drs' ? { pushToPass: r.pushToPass } : {}),
     ...(Number.isFinite(Number(r.boostBudget)) ? { boostBudget: Math.max(0, Math.min(600, num(r.boostBudget))) } : {}),
+    ...(Array.isArray(r.bestSectors) ? { bestSectors: splitList(r.bestSectors) } : {}),
   };
 }
 
@@ -187,6 +213,7 @@ function sanitizeCar(raw: unknown): CarVisual | null {
     ...(Number.isFinite(Number(r.boostLeft)) ? { boostLeft: Math.max(0, Math.min(600, num(r.boostLeft))) } : {}),
     ...(typeof r.drsArmed === 'boolean' ? { drsArmed: r.drsArmed } : {}),
     ...(r.push === 'boost' || r.push === 'drs' ? { push: r.push } : {}),
+    ...(obj(r.sectors) ? { sectors: sanitizeSectors(r.sectors) } : {}),
   };
 }
 

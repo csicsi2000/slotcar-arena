@@ -5,6 +5,7 @@ import type {
 import { clamp, emptyInput, formatTime, wrapAngle } from '../core/types';
 import { safetyTrain, trainLeader } from './SafetyTrain';
 import { boostBudget, DrsDetector } from './PushToPass';
+import { SectorTimer } from './Sectors';
 
 /** Safety-car pace while leading the field, and its faster run in/out.
  * Exported so the guest's own-car prediction steps with the same cap. */
@@ -191,6 +192,8 @@ export class RaceManager {
   pushToPass: PushToPass = 'off';
   /** DRS detection lines: who crossed them when (DRS races). */
   private drs = new DrsDetector();
+  /** Sector splits of every car this session (purple / green / yellow). */
+  readonly sectors = new SectorTimer();
 
   constructor(track: TrackModel) {
     this.track = track;
@@ -294,6 +297,7 @@ export class RaceManager {
       if (v.boostLeft !== undefined) car.boostLeft = v.boostLeft;
       if (v.drsArmed) car.drsArmed = true;
       car.lapStartTime = this.time;
+      this.sectors.restore(id, v.sectors, snap.session.bestSectors);
       if (v.penalties > 0) car.penalties = [{ seconds: v.penalties, reason: 'carried over', lap: v.lap }];
       this.cars.push(car);
     }
@@ -329,6 +333,7 @@ export class RaceManager {
   startSession(type: SessionType, sitOut: number[] = []): void {
     const cfg = SESSION_CONFIG[type];
     this.stats.clear();
+    this.sectors.reset();
     // Everyone who sat out the previous session is back for this one, unless
     // they are being benched again right now.
     for (const car of this.benched) if (!this.getCar(car.id)) this.cars.push(car);
@@ -858,7 +863,9 @@ export class RaceManager {
       // classification are decided by this frame's positions, not the last.
       this.updatePositions();
       for (const car of this.cars) {
-        if (!car.finished) this.checkLap(car, dt);
+        if (car.finished) continue;
+        this.checkLap(car, dt);
+        this.sectors.update(car, this.time, dt, this.track.length);
       }
       this.checkRestart();
     }
@@ -997,8 +1004,10 @@ export class RaceManager {
     // The first crossing from the grid starts lap 1; it is not a lap time.
     if (car.lap === 1) {
       car.lapStartTime = crossingTime;
+      this.sectors.lineCrossed(car.id, crossingTime, false);
     } else {
       const lapTime = crossingTime - car.lapStartTime;
+      this.sectors.lineCrossed(car.id, crossingTime, lapTime > 3);
       car.lapStartTime = crossingTime;
       if (lapTime > 3) {
         car.lastLap = lapTime;
@@ -1114,6 +1123,7 @@ export class RaceManager {
   }
 
   toVisual(car: CarState): CarVisual {
+    const sectors = this.sectors.times(car.id);
     return {
       id: car.id,
       name: car.name,
@@ -1162,6 +1172,7 @@ export class RaceManager {
       ...(this.session.pushToPass === 'boost' ? { boostLeft: Math.round((car.boostLeft ?? 0) * 100) / 100 } : {}),
       ...(this.session.pushToPass === 'drs' ? { drsArmed: !!car.drsArmed } : {}),
       ...(car.push ? { push: car.push } : {}),
+      ...(sectors ? { sectors } : {}),
     };
   }
 
@@ -1170,6 +1181,7 @@ export class RaceManager {
       t: this.time,
       cars: this.cars.map((c) => this.toVisual(c)),
       session: { ...this.session, results: this.session.results.map((r) => ({ ...r })),
+        bestSectors: [...this.sectors.sessionBest],
         ...(this.session.reactions ? { reactions: this.session.reactions.map((r) => ({ ...r })) } : {}) },
       safety: { ...this.safety },
       events: this.events.map((e) => ({ ...e })),
