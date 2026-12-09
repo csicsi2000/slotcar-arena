@@ -41,6 +41,14 @@ export const PHYSICS = {
    * this simply couples the pair — the trailer settles in behind and
    * pushes the leader along. */
   pushBashSpeed: 12,
+  /** Relative impact speed (m/s) at which contact during a lane change
+   * becomes an incident (penalty, scrub). A switch that merely kisses the
+   * bumper of the car already in the lane is not one. */
+  incidentSpeed: 5,
+  /** Sideways kick (m/s) that throws a car with all its grip in hand out of
+   * the slot. A car already leaning on its tyres in a corner needs far less
+   * (see knockOffThreshold). */
+  knockOffSpeed: 15,
   /** Base grip in g before wear and bumps are applied. Magnet-downforce cars
    * hook up hard, so the ceiling is deliberately high — deslotting should be
    * the exception, not the routine. Raising this raises the deslot threshold,
@@ -686,6 +694,26 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   car.worldAngle = track.headingAt(car.s) + laneYaw(track, car);
 }
 
+/** Sideways speed (m/s, along +normal) of a car following a lane-change branch. */
+export function laneLateralSpeed(track: TrackModel, car: CarState): number {
+  if (car.laneT <= 0 || car.targetLane === car.lane) return 0;
+  const delta = track.laneOffset(car.targetLane) - track.laneOffset(car.lane);
+  return car.speed * delta * branchSlope(car.laneT) / track.branchLength(car.lane, car.targetLane);
+}
+
+/**
+ * Sideways kick a car can take before it leaves the slot. The magnet and
+ * guide hold a car on a straight against a hefty shove, but one already
+ * using most of its grip in a corner has little left: a tap on its tail is
+ * enough. Struck on the nose, the guide blade sits right behind the hit and
+ * soaks most of it up, so the car shrugs off more.
+ */
+export function knockOffThreshold(track: TrackModel, car: CarState, onNose: boolean): number {
+  const ratio = gripDemand(track, car) / gripAvailable(car);
+  const headroom = clamp(1 - ratio / PHYSICS.deslotRatio, 0.2, 1);
+  return PHYSICS.knockOffSpeed * headroom * (onNose ? 1.6 : 1);
+}
+
 /** Yaw of the car relative to the track while it follows a lane-change branch. */
 export function laneYaw(track: TrackModel, car: CarState): number {
   if (car.laneT <= 0 || car.targetLane === car.lane) return 0;
@@ -728,9 +756,20 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
       const trailer = bAhead ? a : b;
       const overlap = PHYSICS.carLength - gap;
       leader.pushedFor = 0.25;
-      // Judge the hit by the speeds the cars actually arrived with.
+      // Judge the hit by how fast the cars came together, never by how fast
+      // they were going: two cars touching at 60 m/s with nothing between
+      // them is a kiss, not a crash.
       const closing = trailer.speed - leader.speed;
-      const impactSpeed = Math.max(trailer.speed, leader.speed);
+      const relLat = Math.abs(laneLateralSpeed(track, trailer) - laneLateralSpeed(track, leader));
+      // Mostly alongside, the cars meet flank to flank and the sideways speed
+      // is the hit. Nose to tail the bumpers meet square: the closing speed
+      // is the hit and the sideways motion only scrubs along the bumper.
+      const alongside = gap < PHYSICS.carLength * 0.5;
+      const ram = Math.max(0, closing);
+      const impact = alongside ? Math.hypot(ram, relLat) : ram + 0.15 * relLat;
+      // How hard the struck car is shoved sideways: all of a flank hit, but
+      // only a slice of a square ram, which mostly pushes along the slot.
+      const kick = alongside ? impact : 0.35 * ram + 0.15 * relLat;
 
       if (leader.pitTimer > 0) {
         // A car in the mechanic's hands is pinned at its box: the marshal
@@ -771,33 +810,41 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
       // The event layer is for genuine hits only: a side-swipe during a lane
       // change, or ramming the car ahead at real closing speed. Rolling up
       // gently and settling into a push is racing, not an incident.
-      if (!unsafeChange && closing < PHYSICS.pushBashSpeed) continue;
-      trailer.speed *= 0.7;
-      leader.speed *= 0.85;
-      trailer.gripPenalty = 2.4;
-      leader.gripPenalty = 1.4;
-      trailer.slide = Math.max(trailer.slide, 0.3);
-      leader.slide = Math.max(leader.slide, 0.2);
+      const incident = unsafeChange ? impact >= PHYSICS.incidentSpeed : closing >= PHYSICS.pushBashSpeed;
+      if (!incident) continue;
+      // Scrub and grip loss grow with the hit; a firm one costs the full price.
+      const severity = clamp(impact / PHYSICS.knockOffSpeed, 0.35, 1);
+      trailer.speed *= 1 - 0.3 * severity;
+      leader.speed *= 1 - 0.15 * severity;
+      trailer.gripPenalty = Math.max(trailer.gripPenalty, 2.4 * severity);
+      leader.gripPenalty = Math.max(leader.gripPenalty, 1.4 * severity);
+      trailer.slide = Math.max(trailer.slide, 0.3 * severity);
+      leader.slide = Math.max(leader.slide, 0.2 * severity);
       trailer.contactCooldown = 1.2;
       leader.contactCooldown = 0.8;
 
-      ctx.onContact?.(trailer, leader, unsafeChange && impactSpeed > 5
-        ? (trailer.laneT > 0.02 && trailer.laneT < 0.98 ? trailer : leader) : null);
-      if (unsafeChange && impactSpeed > 5) {
-        // The driver who swerved is to blame: a car that changes lanes
-        // across the nose of the one behind it earns the penalty, not the
-        // innocent car that was simply following its own slot.
-        const trailerChanging = trailer.laneT > 0.02 && trailer.laneT < 0.98;
-        const culprit = trailerChanging ? trailer : leader;
-        const victim = culprit === trailer ? leader : trailer;
+      // The driver who swerved is to blame: a car that changes lanes across
+      // the nose of the one behind it earns the penalty, not the innocent car
+      // that was simply following its own slot. A plain ram is the rammer's.
+      const trailerChanging = trailer.laneT > 0.02 && trailer.laneT < 0.98;
+      const culprit = unsafeChange && !trailerChanging ? leader : trailer;
+      const victim = culprit === trailer ? leader : trailer;
+      ctx.onContact?.(trailer, leader, unsafeChange ? culprit : null);
+      if (unsafeChange) {
         ctx.addPenalty(culprit, 5, 'Unsafe lane change — contact');
         ctx.emit(`${culprit.name} hits ${victim.name} while changing lanes (+5s)`, 'penalty');
-        // Only a genuinely heavy high-speed hit knocks a car off; ordinary
-        // contact at racing speed should not end a lap.
-        if (impactSpeed > 44) deslot(victim, ctx, `Knocked off by ${culprit.name}`);
-      } else if (impactSpeed > 26 || closing >= PHYSICS.pushBashSpeed) {
+      } else {
         ctx.emit(`${trailer.name} bumps ${leader.name}`, 'warn');
       }
+      // Off the slot only when the kick beats what the car's grip can still
+      // hold: never from a touch, rarely on a straight, easily for a car
+      // already on the limit mid-corner. Nose to tail the trailer takes the
+      // hit on its nose, right where the guide blade holds it.
+      const trailerNose = !alongside;
+      const victimOff = kick > knockOffThreshold(track, victim, victim === trailer && trailerNose);
+      const culpritOff = kick > knockOffThreshold(track, culprit, culprit === trailer && trailerNose);
+      if (victimOff) deslot(victim, ctx, `Knocked off by ${culprit.name}`);
+      if (culpritOff) deslot(culprit, ctx, `Tangled with ${victim.name}`);
     }
   }
 }
@@ -1007,11 +1054,7 @@ export function deslot(car: CarState, ctx: PhysicsContext, reason: string): void
   const speed = car.speed;
 
   // Sideways velocity from a lane change in progress (along +normal).
-  let latVel = 0;
-  if (car.laneT > 0 && car.targetLane !== car.lane) {
-    const delta = track.laneOffset(car.targetLane) - track.laneOffset(car.lane);
-    latVel = speed * delta * branchSlope(car.laneT) / track.branchLength(car.lane, car.targetLane);
-  }
+  const latVel = laneLateralSpeed(track, car);
   // In a bend the slot was pulling the car toward the centre of curvature
   // (the -normal side when k > 0). Without it the car runs wide.
   const outward = Math.abs(k) > 2e-3 ? Math.sign(k) : Math.sign(latVel) || (ctx.random() < 0.5 ? -1 : 1);

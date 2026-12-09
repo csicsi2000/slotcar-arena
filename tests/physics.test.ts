@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { BASE_GRIP, emptyInput } from '../src/core/types';
-import { createCar, deslot, PHYSICS, resolveCarContacts, stepCar } from '../src/physics/CarPhysics';
+import { createCar, deslot, gripAvailable, gripDemand, PHYSICS, resolveCarContacts, stepCar } from '../src/physics/CarPhysics';
 import { branchProfile, LANE_CHANGE_LENGTH, TrackModel } from '../src/track/TrackModel';
 import { BUILTIN_MAPS } from '../src/track/builtinMaps';
 import { disableDeslots, makeCtx, makeTrack, testMap } from './helpers';
@@ -443,6 +443,79 @@ describe('car-to-car contact', () => {
     ctx.addPenalty = (car, seconds, reason) => penalties.push(reason);
     resolveCarContacts([changer, victim], ctx);
     expect(penalties.some((p) => p.includes('Unsafe lane change'))).toBe(true);
+  });
+
+  describe('switching in behind a car already in the lane', () => {
+    /** The gentlest stretch of the (spline-smoothed) oval. */
+    const straightS = (track: TrackModel) => {
+      let best = 0;
+      let bestK = Infinity;
+      for (let s = 0; s < track.length; s += 1) {
+        let k = 0;
+        for (let d = -10; d <= 40; d += 2) k = Math.max(k, Math.abs(track.curvatureAt(track.wrapS(s + d))));
+        if (k < bestK) { bestK = k; best = s; }
+      }
+      return best;
+    };
+    const bendS = (track: TrackModel) => track.samples.reduce(
+      (best, p) => (Math.abs(p.curvature) > Math.abs(track.curvatureAt(best)) ? p.s : best), 0);
+
+    /** Trailer two-thirds through a switch from lane 0 into lane 1, its nose
+     * on the leader's rear bumper. */
+    function pair(track: TrackModel, s: number, leaderSpeed: number, closing: number) {
+      const trailer = createCar(0, 'Switcher', 0, track, s, 0);
+      const leader = createCar(1, 'Leader', 1, track, track.wrapS(s + PHYSICS.carLength - 0.3), 1);
+      trailer.targetLane = 1;
+      trailer.laneT = 0.65;
+      trailer.lateral = track.laneOffset(0) + (track.laneOffset(1) - track.laneOffset(0)) * branchProfile(0.65);
+      leader.speed = leaderSpeed;
+      trailer.speed = leaderSpeed + closing;
+      const penalties: string[] = [];
+      const ctx = makeCtx(track, [trailer, leader]);
+      ctx.addPenalty = (car, _s, reason) => penalties.push(`${car.name}: ${reason}`);
+      return { trailer, leader, ctx, penalties };
+    }
+
+    it('only touches the leader at top speed, never knocks it off', () => {
+      PHYSICS.grip = BASE_GRIP;
+      const track = makeTrack();
+      // Flat out on the straight, barely faster than the car ahead: the old
+      // rule judged this by absolute speed and threw the leader out.
+      const { trailer, leader, ctx, penalties } = pair(track, straightS(track), 55, 0.5);
+      resolveCarContacts([trailer, leader], ctx);
+      expect(leader.deslotted).toBe(false);
+      expect(trailer.deslotted).toBe(false);
+      expect(penalties).toEqual([]);
+      expect(leader.speed).toBeGreaterThanOrEqual(55);
+      expect(track.forwardDistance(trailer.s, leader.s)).toBeGreaterThanOrEqual(PHYSICS.carLength - 1e-6);
+    });
+
+    it('penalises a real hit on the straight but the magnet holds the leader in', () => {
+      PHYSICS.grip = BASE_GRIP;
+      const track = makeTrack();
+      const { trailer, leader, ctx, penalties } = pair(track, straightS(track), 40, 10);
+      resolveCarContacts([trailer, leader], ctx);
+      expect(penalties).toEqual(['Switcher: Unsafe lane change — contact']);
+      expect(leader.deslotted).toBe(false);
+      expect(leader.slide).toBeGreaterThan(0);
+    });
+
+    it('knocks a leader already on the limit mid-corner out of the slot', () => {
+      PHYSICS.grip = BASE_GRIP;
+      const track = makeTrack();
+      const s = bendS(track);
+      // Find the speed at which the leader is using ~60 % of its deslot margin.
+      const probe = createCar(9, 'Probe', 1, track, track.wrapS(s + PHYSICS.carLength - 0.3), 1);
+      let v = 5;
+      while (v < PHYSICS.maxSpeed) {
+        probe.speed = v;
+        if (gripDemand(track, probe) / gripAvailable(probe) > 0.6 * PHYSICS.deslotRatio) break;
+        v += 0.5;
+      }
+      const { trailer, leader, ctx } = pair(track, s, v, 10);
+      resolveCarContacts([trailer, leader], ctx);
+      expect(leader.deslotted).toBe(true);
+    });
   });
 
   it('blames the car that swerves, not the one following its own slot', () => {

@@ -308,7 +308,12 @@ export class Game {
     else if (linkedInvite) this.setupNetwork('guest', { invite: linkedInvite });
     else if (linkedTrack) void this.openTrackLink(linkedTrack);
     else if (!this.settings.tutorialDone) showTutorial(this.ui.modalApi, this.settings.keys);
-    if (import.meta.env.DEV) (window as any).__game = this;
+    if (import.meta.env.DEV) {
+      (window as any).__game = this;
+      // Silent while developing: the dev server starts muted (the menu's
+      // sound toggle still works). Open with `?sound` to start with audio.
+      if (!new URLSearchParams(location.search).has('sound')) this.sound.setEnabled(false);
+    }
     requestAnimationFrame(this.frame);
   }
 
