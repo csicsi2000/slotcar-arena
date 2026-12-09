@@ -6,6 +6,10 @@ import {
 } from '../core/types';
 import { branchProfile, branchSlope, PIT_BRANCH_LENGTH, type TrackModel } from '../track/TrackModel';
 
+/** Range of the deslot time penalty a host may choose, in whole seconds. */
+export const DESLOT_PENALTY_MIN = 1;
+export const DESLOT_PENALTY_MAX = 10;
+
 export const PHYSICS = {
   maxSpeed: 66,
   acceleration: 32,
@@ -78,9 +82,9 @@ export const PHYSICS = {
   deckTipMargin: 0.35,
   /** A marshal puts a deslotted car back after this many seconds. */
   autoReslotDelay: 1.7,
-  /** Seconds added to race time when a car deslots. The marshal delay and the
-   * lost momentum already cost real time, so keep this modest. */
-  deslotPenalty: 1,
+  /** Default seconds added to race time when a car deslots (the host can
+   * set it between DESLOT_PENALTY_MIN and DESLOT_PENALTY_MAX). */
+  deslotPenalty: 2,
   /** Laps a full tank lasts at full throttle. */
   fuelLaps: 4.5,
   /** Tyre wear accumulated per lap of driving (0..1). */
@@ -202,6 +206,14 @@ export interface PhysicsContext {
   pitStopTime?: number;
   /** Push-to-pass in force (running race only; see game/PushToPass). */
   pushToPass?: 'boost' | 'drs';
+  /** A car may knock the one ahead of it out of the slot from behind (a
+   * ram, or switching lanes into its tail). Unset or false: the car ahead is
+   * protected — it is never thrown out, never left with the bump's grip
+   * loss, and a shove never lifts it past what its slot holds in a corner.
+   * The rammer still pays in full. */
+  rearKnockOff?: boolean;
+  /** Seconds added for a deslot this session (default PHYSICS.deslotPenalty). */
+  deslotPenalty?: number;
   addPenalty: (car: CarState, seconds: number, reason: string) => void;
   emit: (text: string, kind: GameEvent['kind']) => void;
   random: () => number;
@@ -714,6 +726,32 @@ export function knockOffThreshold(track: TrackModel, car: CarState, onNose: bool
   return PHYSICS.knockOffSpeed * headroom * (onNose ? 1.6 : 1);
 }
 
+/**
+ * Fastest a shove from behind may make a car go here: the speed at which it
+ * would just start to slide. Infinite on a straight.
+ */
+export function shoveLimit(track: TrackModel, car: CarState): number {
+  const own = car.speed;
+  const ratioAt = (v: number) => {
+    car.speed = v;
+    return gripDemand(track, car) / gripAvailable(car);
+  };
+  let hi = PHYSICS.maxSpeed * 1.5;
+  let limit: number;
+  if (ratioAt(hi) <= PHYSICS.slideRatio) limit = Infinity;
+  else {
+    let lo = 0;
+    for (let i = 0; i < 14; i++) {
+      const mid = (lo + hi) / 2;
+      if (ratioAt(mid) > PHYSICS.slideRatio) hi = mid;
+      else lo = mid;
+    }
+    limit = lo;
+  }
+  car.speed = own;
+  return limit;
+}
+
 /** Yaw of the car relative to the track while it follows a lane-change branch. */
 export function laneYaw(track: TrackModel, car: CarState): number {
   if (car.laneT <= 0 || car.targetLane === car.lane) return 0;
@@ -787,7 +825,11 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
         // so cap it here too: a shove never lifts a car past the top speed.
         const leaderTop = PHYSICS.maxSpeed * setupFactors(leader.setup).topSpeed * draftBoost(leader)
           * pushFactors(leader).topSpeed;
-        leader.speed = Math.min(leader.speed + share, Math.max(leader.speed, leaderTop));
+        // Without rear knock-offs a shove never lifts the car ahead past the
+        // speed its slot can hold here: the trailer's excess is simply lost,
+        // so ramming a rival into a corner cannot throw it out.
+        const leaderCap = ctx.rearKnockOff ? leaderTop : Math.min(leaderTop, shoveLimit(track, leader));
+        leader.speed = Math.min(leader.speed + share, Math.max(leader.speed, leaderCap));
         trailer.speed -= share;
       }
 
@@ -812,23 +854,28 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
       // gently and settling into a push is racing, not an incident.
       const incident = unsafeChange ? impact >= PHYSICS.incidentSpeed : closing >= PHYSICS.pushBashSpeed;
       if (!incident) continue;
-      // Scrub and grip loss grow with the hit; a firm one costs the full price.
-      const severity = clamp(impact / PHYSICS.knockOffSpeed, 0.35, 1);
-      trailer.speed *= 1 - 0.3 * severity;
-      leader.speed *= 1 - 0.15 * severity;
-      trailer.gripPenalty = Math.max(trailer.gripPenalty, 2.4 * severity);
-      leader.gripPenalty = Math.max(leader.gripPenalty, 1.4 * severity);
-      trailer.slide = Math.max(trailer.slide, 0.3 * severity);
-      leader.slide = Math.max(leader.slide, 0.2 * severity);
-      trailer.contactCooldown = 1.2;
-      leader.contactCooldown = 0.8;
-
       // The driver who swerved is to blame: a car that changes lanes across
       // the nose of the one behind it earns the penalty, not the innocent car
       // that was simply following its own slot. A plain ram is the rammer's.
       const trailerChanging = trailer.laneT > 0.02 && trailer.laneT < 0.98;
       const culprit = unsafeChange && !trailerChanging ? leader : trailer;
       const victim = culprit === trailer ? leader : trailer;
+      // Hit from behind with rear knock-offs off: the car ahead rides it out.
+      const spared = !ctx.rearKnockOff && victim === leader;
+
+      // Scrub and grip loss grow with the hit; a firm one costs the full price.
+      const severity = clamp(impact / PHYSICS.knockOffSpeed, 0.35, 1);
+      trailer.speed *= 1 - 0.3 * severity;
+      trailer.gripPenalty = Math.max(trailer.gripPenalty, 2.4 * severity);
+      trailer.slide = Math.max(trailer.slide, 0.3 * severity);
+      if (!spared) {
+        leader.speed *= 1 - 0.15 * severity;
+        leader.gripPenalty = Math.max(leader.gripPenalty, 1.4 * severity);
+        leader.slide = Math.max(leader.slide, 0.2 * severity);
+      }
+      trailer.contactCooldown = 1.2;
+      leader.contactCooldown = 0.8;
+
       ctx.onContact?.(trailer, leader, unsafeChange ? culprit : null);
       if (unsafeChange) {
         ctx.addPenalty(culprit, 5, 'Unsafe lane change — contact');
@@ -841,7 +888,7 @@ export function resolveCarContacts(cars: CarState[], ctx: PhysicsContext): void 
       // already on the limit mid-corner. Nose to tail the trailer takes the
       // hit on its nose, right where the guide blade holds it.
       const trailerNose = !alongside;
-      const victimOff = kick > knockOffThreshold(track, victim, victim === trailer && trailerNose);
+      const victimOff = !spared && kick > knockOffThreshold(track, victim, victim === trailer && trailerNose);
       const culpritOff = kick > knockOffThreshold(track, culprit, culprit === trailer && trailerNose);
       if (victimOff) deslot(victim, ctx, `Knocked off by ${culprit.name}`);
       if (culpritOff) deslot(culprit, ctx, `Tangled with ${victim.name}`);
@@ -1095,7 +1142,7 @@ export function deslot(car: CarState, ctx: PhysicsContext, reason: string): void
   car.targetLane = car.lane;
   car.contactCooldown = 0.5;
   car.pitRequest = false;
-  ctx.addPenalty(car, PHYSICS.deslotPenalty, reason);
+  ctx.addPenalty(car, ctx.deslotPenalty ?? PHYSICS.deslotPenalty, reason);
   ctx.emit(`${car.name} DESLOTTED — ${reason}!`, 'warn');
 }
 

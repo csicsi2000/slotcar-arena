@@ -2,6 +2,7 @@ import {
   clamp, PUSH_TO_PASS_OPTIONS, RACE_LENGTH_OPTIONS, RACE_MODE_OPTIONS, type PushToPass, type RaceMode,
 } from './types';
 import type { SoundLevels } from '../audio/SoundManager';
+import { DESLOT_PENALTY_MAX, DESLOT_PENALTY_MIN, PHYSICS } from '../physics/CarPhysics';
 
 /** Things a driver does with a key. Player 2 has their own set for the
  * shared-keyboard split screen. */
@@ -32,6 +33,11 @@ export interface GameSettings {
   raceMode: RaceMode;
   /** Push-to-pass race option (boost or DRS), independent of the race mode. */
   pushToPass: PushToPass;
+  /** Cars may knock the car ahead out of the slot from behind. Off by
+   * default: it is too easy to abuse. */
+  rearKnockOff: boolean;
+  /** Seconds added for each deslot (DESLOT_PENALTY_MIN..MAX). */
+  deslotPenalty: number;
   /** The first-launch tutorial has been seen (or skipped). */
   tutorialDone: boolean;
   /** Show the network-quality strip in multiplayer. */
@@ -80,6 +86,8 @@ export function defaultSettings(): GameSettings {
     raceLength: 'l8',
     raceMode: 'joker',
     pushToPass: 'off',
+    rearKnockOff: false,
+    deslotPenalty: PHYSICS.deslotPenalty,
     tutorialDone: false,
     reduceMotion: 'auto',
     uiScale: 1,
@@ -148,6 +156,8 @@ export function sanitizeSettings(raw: unknown): GameSettings {
     raceLength: RACE_LENGTH_OPTIONS.some((o) => o.id === r.raceLength) ? r.raceLength : base.raceLength,
     raceMode: RACE_MODE_OPTIONS.some((o) => o.id === r.raceMode) ? r.raceMode : base.raceMode,
     pushToPass: PUSH_TO_PASS_OPTIONS.some((o) => o.id === r.pushToPass) ? r.pushToPass : base.pushToPass,
+    rearKnockOff: r.rearKnockOff === true,
+    deslotPenalty: sanitizeDeslotPenalty(r.deslotPenalty),
     tutorialDone: r.tutorialDone === true,
     netOverlay: r.netOverlay !== false,
     reduceMotion: r.reduceMotion === 'on' || r.reduceMotion === 'off' ? r.reduceMotion : 'auto',
@@ -155,6 +165,13 @@ export function sanitizeSettings(raw: unknown): GameSettings {
     contrastMarkers: r.contrastMarkers === true,
     hideReactions: r.hideReactions === true,
   };
+}
+
+/** A whole number of seconds in the allowed range (the default otherwise). */
+export function sanitizeDeslotPenalty(v: unknown): number {
+  const n = Number(v);
+  if (v === null || v === undefined || v === '' || !Number.isFinite(n)) return PHYSICS.deslotPenalty;
+  return clamp(Math.round(n), DESLOT_PENALTY_MIN, DESLOT_PENALTY_MAX);
 }
 
 export function loadSettings(): GameSettings {

@@ -1,4 +1,4 @@
-import type { CarVisual, RaceSnapshot } from '../core/types';
+import type { CarVisual, RaceSnapshot, SessionState } from '../core/types';
 
 /**
  * Party-mode TV production: live timing (gaps measured at timing loops, the
@@ -56,7 +56,11 @@ export class RaceTiming {
     if (!b || !a || b.length === 0) return null;
     const loop = b.length - 1;
     if (loop >= a.length) return null;
-    return Math.max(0, b[loop] - a[loop]);
+    // A car that has stalled (or deslotted) between loops is at least as far
+    // behind as the time since the car ahead reached the next loop: the gap
+    // keeps growing instead of freezing at the last loop it crossed.
+    const waiting = loop + 1 < a.length ? this.lastClock - a[loop + 1] : 0;
+    return Math.max(0, b[loop] - a[loop], waiting);
   }
 
   /** Full classification rows for the timing tower of a race. */
@@ -80,6 +84,41 @@ export class RaceTiming {
       };
     });
   }
+}
+
+/** "+0.532", "+12.4", "+1 LAP". */
+export function gapText(gap: number | null, lapsDown: number): string {
+  if (lapsDown > 0) return `+${lapsDown} LAP${lapsDown > 1 ? 'S' : ''}`;
+  if (gap === null) return '';
+  return `+${gap < 10 ? gap.toFixed(3) : gap.toFixed(1)}`;
+}
+
+/**
+ * Gap labels for the live standings, by car id. A race shows each car's
+ * interval to the car in front (measured at the timing loops, so `timing`
+ * must be fed every frame); practice and qualifying show the best-lap gap
+ * to the fastest. A pursuit has its own chase gaps, so none here.
+ */
+export function standingsGaps(
+  session: Pick<SessionState, 'type' | 'phase' | 'pursuit'>,
+  cars: CarVisual[],
+  timing: RaceTiming,
+  trackLength: number,
+): Map<number, string> {
+  const out = new Map<number, string>();
+  if (session.pursuit) return out;
+  if (session.type === 'race') {
+    if (session.phase === 'countdown' || session.phase === 'idle') return out;
+    for (const r of timing.rows(cars, trackLength)) {
+      out.set(r.id, r.position === 1 ? 'Leader' : gapText(r.interval, r.lapsDown));
+    }
+    return out;
+  }
+  const timed = cars.filter((c) => !c.ghost && c.bestLap > 0);
+  if (!timed.length) return out;
+  const top = Math.min(...timed.map((c) => c.bestLap));
+  for (const c of timed) out.set(c.id, c.bestLap === top ? 'Fastest' : `+${(c.bestLap - top).toFixed(3)}`);
+  return out;
 }
 
 export interface TimingRow {

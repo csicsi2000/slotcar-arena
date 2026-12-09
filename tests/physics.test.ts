@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { BASE_GRIP, emptyInput } from '../src/core/types';
-import { createCar, deslot, gripAvailable, gripDemand, PHYSICS, resolveCarContacts, stepCar } from '../src/physics/CarPhysics';
+import {
+  createCar, deslot, gripAvailable, gripDemand, PHYSICS, resolveCarContacts, shoveLimit, stepCar,
+} from '../src/physics/CarPhysics';
 import { branchProfile, LANE_CHANGE_LENGTH, TrackModel } from '../src/track/TrackModel';
 import { BUILTIN_MAPS } from '../src/track/builtinMaps';
 import { disableDeslots, makeCtx, makeTrack, testMap } from './helpers';
@@ -494,17 +496,15 @@ describe('car-to-car contact', () => {
       PHYSICS.grip = BASE_GRIP;
       const track = makeTrack();
       const { trailer, leader, ctx, penalties } = pair(track, straightS(track), 40, 10);
+      ctx.rearKnockOff = true;
       resolveCarContacts([trailer, leader], ctx);
       expect(penalties).toEqual(['Switcher: Unsafe lane change — contact']);
       expect(leader.deslotted).toBe(false);
       expect(leader.slide).toBeGreaterThan(0);
     });
 
-    it('knocks a leader already on the limit mid-corner out of the slot', () => {
-      PHYSICS.grip = BASE_GRIP;
-      const track = makeTrack();
-      const s = bendS(track);
-      // Find the speed at which the leader is using ~60 % of its deslot margin.
+    /** Speed at which a car in the bend uses ~60 % of its deslot margin. */
+    function onTheLimit(track: TrackModel, s: number): number {
       const probe = createCar(9, 'Probe', 1, track, track.wrapS(s + PHYSICS.carLength - 0.3), 1);
       let v = 5;
       while (v < PHYSICS.maxSpeed) {
@@ -512,9 +512,64 @@ describe('car-to-car contact', () => {
         if (gripDemand(track, probe) / gripAvailable(probe) > 0.6 * PHYSICS.deslotRatio) break;
         v += 0.5;
       }
-      const { trailer, leader, ctx } = pair(track, s, v, 10);
+      return v;
+    }
+
+    it('knocks a leader already on the limit mid-corner out of the slot (knock-offs on)', () => {
+      PHYSICS.grip = BASE_GRIP;
+      const track = makeTrack();
+      const s = bendS(track);
+      const { trailer, leader, ctx } = pair(track, s, onTheLimit(track, s), 10);
+      ctx.rearKnockOff = true;
       resolveCarContacts([trailer, leader], ctx);
       expect(leader.deslotted).toBe(true);
+    });
+
+    it('leaves the leader in the slot when knock-offs from behind are off (the default)', () => {
+      PHYSICS.grip = BASE_GRIP;
+      const track = makeTrack();
+      const s = bendS(track);
+      const { trailer, leader, ctx, penalties } = pair(track, s, onTheLimit(track, s), 10);
+      resolveCarContacts([trailer, leader], ctx);
+      expect(leader.deslotted).toBe(false);
+      // The leader is spared the bump's grip loss; the switcher still pays.
+      expect(leader.gripPenalty).toBe(0);
+      expect(trailer.gripPenalty).toBeGreaterThan(0);
+      expect(penalties).toContain('Switcher: Unsafe lane change — contact');
+    });
+  });
+
+  describe('ramming the car ahead in a corner', () => {
+    function ram(rearKnockOff: boolean) {
+      PHYSICS.grip = BASE_GRIP;
+      const track = makeTrack();
+      const s = track.samples.reduce(
+        (best, p) => (Math.abs(p.curvature) > Math.abs(track.curvatureAt(best)) ? p.s : best), 0);
+      const front = createCar(1, 'Front', 0, track, s, 0);
+      const rear = createCar(0, 'Rear', 0, track, track.wrapS(s - PHYSICS.carLength + 0.3), 0);
+      const limit = shoveLimit(track, front);
+      front.speed = limit * 0.95;
+      rear.speed = PHYSICS.maxSpeed;
+      const ctx = makeCtx(track, [rear, front]);
+      ctx.rearKnockOff = rearKnockOff;
+      resolveCarContacts([rear, front], ctx);
+      return { front, limit, ctx };
+    }
+
+    it('never shoves the car ahead past what its slot holds when knock-offs are off', () => {
+      const { front, limit, ctx } = ram(false);
+      expect(Number.isFinite(limit)).toBe(true);
+      expect(front.speed).toBeLessThanOrEqual(limit + 1e-6);
+      expect(front.gripPenalty).toBe(0);
+      expect(front.deslotted).toBe(false);
+      // Driving on at that pace, it stays in the slot.
+      for (let i = 0; i < 20; i++) stepCar(front, input({ throttle: 0 }), 1 / 60, ctx);
+      expect(front.deslotted).toBe(false);
+    });
+
+    it('can throw the car ahead past its limit when knock-offs are on', () => {
+      const { front, limit } = ram(true);
+      expect(front.deslotted || front.speed > limit).toBe(true);
     });
   });
 
@@ -533,6 +588,20 @@ describe('car-to-car contact', () => {
     ctx.addPenalty = (car) => blamed.push(car.name);
     resolveCarContacts([trailer, swerver], ctx);
     expect(blamed).toEqual(['Swerver']);
+  });
+});
+
+describe('deslot penalty', () => {
+  it('adds 2 s by default, or the session value when one is set', () => {
+    const track = makeTrack();
+    const a = createCar(0, 'A', 0, track, 50, 0);
+    const b = createCar(1, 'B', 1, track, 80, 0);
+    const ctx = makeCtx(track, [a, b]);
+    deslot(a, ctx, 'test');
+    expect(a.penalties.map((p) => p.seconds)).toEqual([2]);
+    ctx.deslotPenalty = 7;
+    deslot(b, ctx, 'test');
+    expect(b.penalties.map((p) => p.seconds)).toEqual([7]);
   });
 });
 

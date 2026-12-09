@@ -25,6 +25,7 @@ import { LiftCoachPanel } from './LiftCoach';
 import { lapSectorsHtml, MedalBanner, medalCountHtml, sectorChipsHtml, thumbWithMedal } from './ProgressUi';
 import { bestMedal, loadMedalBook, medalCounts } from '../game/Medals';
 import type { SectorTimes } from '../game/Sectors';
+import { DESLOT_PENALTY_MAX, DESLOT_PENALTY_MIN, PHYSICS } from '../physics/CarPhysics';
 
 /** Who this browser is in the session: alone, running the room, or a guest in it. */
 export type NetRole = 'solo' | 'host' | 'guest';
@@ -149,6 +150,10 @@ export interface MenuData {
   raceMode: RaceMode;
   /** Push-to-pass race option (PUSH_TO_PASS_OPTIONS). Older callers omit it. */
   pushToPass?: PushToPass;
+  /** Cars may knock the car ahead out of the slot from behind. */
+  rearKnockOff?: boolean;
+  /** Seconds added for each deslot. */
+  deslotPenalty?: number;
   splitScreen: boolean;
   /** The browser offers to install the game as an app. */
   canInstall: boolean;
@@ -246,6 +251,9 @@ export interface HUDData {
   standings: {
     id: number; name: string; colorIndex: number; position: number; lap: number;
     bestLap: number; lastLap: number; prefix: string; ping?: number;
+    /** Race: interval to the car ahead ("+0.532", "+1 LAP", "Leader");
+     * practice/qualifying: best-lap gap to the fastest. */
+    gap?: string;
     /** Joker race only: the car has served its joker. */
     jokerDone?: boolean;
     /** Pursuit only: the car has been caught. */
@@ -970,6 +978,7 @@ export class UI {
                 <span class="option-label">Safety car</span>
                 <button class="btn small toggle ${data.safetyCarEnabled ? 'on' : ''}" data-menu="toggle-safety">${data.safetyCarEnabled ? 'On' : 'Off'}</button>
               </div>
+              ${this.raceRulesHtml(data)}
               <div class="option">
                 <span class="option-label">Car setup</span>
                 <button class="btn small toggle ${data.sharedSetup ? 'on' : ''}" data-menu="toggle-shared-setup" title="Same for all: every car runs a balanced setup. Own setups: each driver tunes magnet and gearing on their phone.">${data.sharedSetup ? 'Same for all' : 'Own setups'}</button>
@@ -1103,6 +1112,7 @@ export class UI {
             <span class="option-label">Safety car</span>
             <button class="btn small toggle ${data.safetyCarEnabled ? 'on' : ''}" data-menu="toggle-safety" title="With the safety car off, a deslotted car is simply reslotted by the marshal">${data.safetyCarEnabled ? 'On' : 'Off'}</button>
           </div>
+          ${this.raceRulesHtml(data)}
           ${data.role === 'host' ? `
           <div class="option">
             <span class="option-label">Car setup</span>
@@ -1208,6 +1218,8 @@ export class UI {
     if (raceMode) raceMode.onchange = () => this.emit('set-race-mode', raceMode.value);
     const push = menu.querySelector<HTMLSelectElement>('#menu-push');
     if (push) push.onchange = () => this.emit('set-push-to-pass', push.value);
+    const deslotPenalty = menu.querySelector<HTMLSelectElement>('#menu-deslot-penalty');
+    if (deslotPenalty) deslotPenalty.onchange = () => this.emit('set-deslot-penalty', Number(deslotPenalty.value));
     const magnet = menu.querySelector<HTMLInputElement>('#menu-magnet');
     if (magnet) magnet.onchange = () => this.emit('set-setup', { magnet: Number(magnet.value) / 100 });
     const gear = menu.querySelector<HTMLInputElement>('#menu-gear');
@@ -1219,6 +1231,23 @@ export class UI {
     if (difficulty) {
       difficulty.onchange = () => this.emit('set-difficulty', difficulty.value);
     }
+  }
+
+  /** Contact and deslot rules (the host's call in a room). */
+  private raceRulesHtml(data: MenuData): string {
+    const knock = !!data.rearKnockOff;
+    const penalty = data.deslotPenalty ?? PHYSICS.deslotPenalty;
+    const seconds: number[] = [];
+    for (let n = DESLOT_PENALTY_MIN; n <= DESLOT_PENALTY_MAX; n++) seconds.push(n);
+    return `
+          <div class="option">
+            <span class="option-label">Knock-offs from behind</span>
+            <button class="btn small toggle ${knock ? 'on' : ''}" data-menu="toggle-rear-knock" title="On: ramming the car ahead (or switching into its tail) can throw it out of the slot. Off: the car ahead always rides the hit out — only the rammer pays.">${knock ? 'On' : 'Off'}</button>
+          </div>
+          <label class="option" title="Seconds added to a driver's race time for every deslot">
+            <span class="option-label">Deslot penalty</span>
+            <select id="menu-deslot-penalty">${seconds.map((n) => `<option value="${n}" ${n === penalty ? 'selected' : ''}>${n} s</option>`).join('')}</select>
+          </label>`;
   }
 
   hideMenu(): void {
@@ -1518,6 +1547,7 @@ export class UI {
         ${s.out ? '<span class="out-tag" title="Caught — out of the pursuit">OUT</span>' : ''}
         ${data.session.type === 'race' && !s.out ? pushTowerTag(s, data.session.pushToPass) : ''}
         ${s.jokerDone !== undefined ? `<span class="jk ${s.jokerDone ? 'done' : ''}" title="${s.jokerDone ? 'Joker lap: pit done' : 'Joker lap: 1 pit to go'}">J</span>` : ''}
+        ${s.gap ? `<span class="gap ${s.gap === 'Leader' || s.gap === 'Fastest' ? 'lead' : ''}">${esc(s.gap)}</span>` : ''}
         <span class="lap">L${data.totalLaps > 0 ? Math.min(Math.max(1, s.lap), data.totalLaps) : Math.max(1, s.lap)}${data.totalLaps > 0 && data.session.type === 'race' ? `/${data.totalLaps}` : ''} · ${formatTime(s.bestLap)}${s.ping !== undefined ? ` · <span class="ping ${s.ping > 150 ? 'bad' : ''}">${Math.round(s.ping)}ms</span>` : ''}</span>
       </div>`).join('');
     if (html === this.standingsHtml) return;

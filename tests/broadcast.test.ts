@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CarVisual, RaceSnapshot, SessionState } from '../src/core/types';
-import { BroadcastDirector, BroadcastFeed, RaceTiming, TIMING_LOOPS } from '../src/game/Broadcast';
+import { BroadcastDirector, BroadcastFeed, RaceTiming, standingsGaps, TIMING_LOOPS } from '../src/game/Broadcast';
 
 const LENGTH = 480;
 
@@ -139,5 +139,52 @@ describe('BroadcastDirector', () => {
     d.pinned = 9;
     d.update(0.016, s, timing);
     expect(d.pinned).toBeNull();
+  });
+});
+
+describe('standings gaps', () => {
+  it('shows the interval to the car ahead in a race', () => {
+    const timing = new RaceTiming();
+    // One timing loop a second; car 2 runs 0.5 s behind car 1, car 3 1.25 s behind car 2.
+    const step = LENGTH / TIMING_LOOPS;
+    const at = (t: number, lag: number) => Math.max(0, t - lag) * step;
+    let cars: CarVisual[] = [];
+    for (let i = 0; i <= 240; i++) {
+      const t = i * 0.05;
+      cars = [car(1, 1, 1, at(t, 0)), car(2, 2, 1, at(t, 0.5)), car(3, 3, 1, at(t, 1.75))];
+      timing.update(t, cars, LENGTH);
+    }
+    const gaps = standingsGaps({ type: 'race', phase: 'running' }, cars, timing, LENGTH);
+    expect(gaps.get(1)).toBe('Leader');
+    expect(gaps.get(2)).toBe('+0.500');
+    expect(gaps.get(3)).toBe('+1.250');
+  });
+
+  it('keeps growing the gap of a car that has stopped', () => {
+    const timing = new RaceTiming();
+    const step = LENGTH / TIMING_LOOPS;
+    let cars: CarVisual[] = [];
+    // Both run together for 3 s, then car 2 stops dead while car 1 drives on.
+    for (let i = 0; i <= 160; i++) {
+      const t = i * 0.05;
+      cars = [car(1, 1, 1, t * step), car(2, 2, 1, Math.min(t, 3) * step - 0.01)];
+      timing.update(t, cars, LENGTH);
+    }
+    const gap = Number(standingsGaps({ type: 'race', phase: 'running' }, cars, timing, LENGTH).get(2));
+    // 8 s on the clock; car 1 reached the loop past car 2's at 3 s.
+    expect(gap).toBeGreaterThan(4.9);
+  });
+
+  it('shows no race gaps on the grid', () => {
+    const gaps = standingsGaps({ type: 'race', phase: 'countdown' }, [car(1, 1, 0, 0)], new RaceTiming(), LENGTH);
+    expect(gaps.size).toBe(0);
+  });
+
+  it('shows the best-lap gap to the fastest in practice and qualifying', () => {
+    const cars = [car(1, 1, 3, 0, { bestLap: 20.1 }), car(2, 2, 3, 0, { bestLap: 20.6 }), car(3, 3, 1, 0)];
+    const gaps = standingsGaps({ type: 'qualifying', phase: 'running' }, cars, new RaceTiming(), LENGTH);
+    expect(gaps.get(1)).toBe('Fastest');
+    expect(gaps.get(2)).toBe('+0.500');
+    expect(gaps.has(3)).toBe(false);
   });
 });

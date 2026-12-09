@@ -213,6 +213,10 @@ export class RaceManager {
   /** Push-to-pass option of every race session started from now on (never
    * in a time trial). */
   pushToPass: PushToPass = 'off';
+  /** Whether a car may knock the one ahead out of the slot from behind. */
+  rearKnockOff = false;
+  /** Seconds added for each deslot. */
+  deslotPenalty = PHYSICS.deslotPenalty;
   /** DRS detection lines: who crossed them when (DRS races). */
   private drs = new DrsDetector();
   /** Sector splits of every car this session (purple / green / yellow). */
@@ -978,6 +982,8 @@ export class RaceManager {
       consumption: this.session.consumption ?? 1,
       ...(this.session.joker ? { pitStopTime: JOKER_STOP_TIME } : {}),
       ...(running && this.session.pushToPass ? { pushToPass: this.session.pushToPass } : {}),
+      rearKnockOff: this.rearKnockOff,
+      deslotPenalty: this.deslotPenalty,
       addPenalty: (car, seconds, reason) => this.addPenalty(car, seconds, reason),
       emit: (text, kind) => this.emit(text, kind),
       random: Math.random,

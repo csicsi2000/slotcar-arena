@@ -34,7 +34,7 @@ import { BackgroundTicker } from './BackgroundTicker';
 import { hornLevel, SoundManager } from '../audio/SoundManager';
 import { cleanName, loadProfile, sanitizeProfile, saveProfile, type PlayerProfile } from './Profile';
 import { InputController } from './Input';
-import { keysLabel, loadSettings, sanitizeSettings, saveSettings, type GameSettings } from './Settings';
+import { keysLabel, loadSettings, sanitizeDeslotPenalty, sanitizeSettings, saveSettings, type GameSettings } from './Settings';
 import {
   createChampionship, currentRoundMap, driverKey, isFinished, loadChampionship, recordRound,
   saveChampionship, type ChampionshipState,
@@ -44,7 +44,7 @@ import { TimeTrial } from '../game/TimeTrial';
 import { formatPhotoGap, photoFinish, ReplayPlayer, ReplayRecorder } from '../game/Replay';
 import { applyUpdate, canInstall, INSTALLABLE_EVENT, promptInstall, UPDATE_EVENT, updateReady } from '../pwa';
 import {
-  BroadcastDirector, BroadcastFeed, RaceTiming, type BroadcastMoment, type BroadcastShot,
+  BroadcastDirector, BroadcastFeed, RaceTiming, standingsGaps, type BroadcastMoment, type BroadcastShot,
 } from '../game/Broadcast';
 import { SocialController, type SocialEnv } from '../game/Social';
 import { SocialHud } from '../ui/SocialHud';
@@ -194,6 +194,8 @@ export class Game {
   private hostParty = false;
   /** Party broadcast: live gaps, the moments feed and the auto-director. */
   private timing = new RaceTiming();
+  /** Live timing behind the gaps in the HUD standings. */
+  private standingsTiming = new RaceTiming();
   private feed = new BroadcastFeed();
   private director = new BroadcastDirector();
   /** Pursuit hooks for integrators (achievements, awards): set
@@ -366,6 +368,8 @@ export class Game {
         : this.settings.raceMode === 'pursuit';
       this.race.jokerMode = this.settings.raceMode === 'joker' && !this.race.pursuitMode;
       this.race.pushToPass = this.settings.pushToPass;
+      this.race.rearKnockOff = this.settings.rearKnockOff;
+      this.race.deslotPenalty = this.settings.deslotPenalty;
     }
   }
 
@@ -461,6 +465,8 @@ export class Game {
       raceLength: this.settings.raceLength,
       raceMode: this.settings.raceMode,
       pushToPass: this.settings.pushToPass,
+      rearKnockOff: this.settings.rearKnockOff,
+      deslotPenalty: this.settings.deslotPenalty,
       splitScreen: this.split,
       canInstall: canInstall(),
       updateReady: updateReady(),
@@ -1083,11 +1089,15 @@ export class Game {
       if (nextLaneChange && nextLaneChange.distance > 140) nextLaneChange = null;
     }
     const mine = this.localIds();
+    if (snap.session.type === 'race') this.standingsTiming.update(snap.session.clock, snap.cars, this.track.length);
+    else this.standingsTiming.reset();
+    const gaps = standingsGaps(snap.session, snap.cars, this.standingsTiming, this.track.length);
     const standings = [...snap.cars].sort((a, b) => a.position - b.position).map((c) => ({
       id: c.id, name: c.name, colorIndex: c.colorIndex,
       position: c.position, lap: c.lap, bestLap: c.bestLap, lastLap: c.lastLap,
       prefix: mine.includes(c.id) ? 'me' : 'other',
       ping: c.ping,
+      gap: gaps.get(c.id) ?? '',
       ...(snap.session.joker && snap.session.type === 'race' ? { jokerDone: !!c.jokerDone } : {}),
       ...(snap.session.pursuit && snap.session.type === 'race' ? { out: !!c.pursuit?.out } : {}),
       ...(snap.session.pushToPass && snap.session.type === 'race' ? { push: c.push, drsArmed: !!c.drsArmed } : {}),
@@ -2111,6 +2121,16 @@ export class Game {
           ...this.settings,
           pushToPass: PUSH_TO_PASS_OPTIONS.find((o) => o.id === payload)?.id ?? 'off',
         });
+        return;
+      case 'toggle-rear-knock':
+        if (this.role === 'guest') { this.ui.toast('The host decides on knock-offs', 'warn'); return; }
+        this.updateSettings({ ...this.settings, rearKnockOff: !this.settings.rearKnockOff });
+        this.refreshMenu();
+        return;
+      case 'set-deslot-penalty':
+        if (this.role === 'guest') { this.ui.toast('The host decides on the deslot penalty', 'warn'); return; }
+        this.updateSettings({ ...this.settings, deslotPenalty: sanitizeDeslotPenalty(payload) });
+        this.refreshMenu();
         return;
       case 'toggle-shared-setup':
         if (this.role === 'guest') return;

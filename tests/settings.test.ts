@@ -20,6 +20,24 @@ describe('settings', () => {
     expect(bad.contrastMarkers).toBe(false);
   });
 
+  it('keeps knock-offs from behind off and the deslot penalty at 2 s by default', () => {
+    const s = defaultSettings();
+    expect(s.rearKnockOff).toBe(false);
+    expect(s.deslotPenalty).toBe(2);
+    expect(sanitizeSettings({}).rearKnockOff).toBe(false);
+    expect(sanitizeSettings({ rearKnockOff: true }).rearKnockOff).toBe(true);
+    expect(sanitizeSettings({ rearKnockOff: 'yes' }).rearKnockOff).toBe(false);
+  });
+
+  it('holds the deslot penalty to whole seconds from 1 to 10', () => {
+    expect(sanitizeSettings({ deslotPenalty: 5 }).deslotPenalty).toBe(5);
+    expect(sanitizeSettings({ deslotPenalty: 0 }).deslotPenalty).toBe(1);
+    expect(sanitizeSettings({ deslotPenalty: 42 }).deslotPenalty).toBe(10);
+    expect(sanitizeSettings({ deslotPenalty: 3.6 }).deslotPenalty).toBe(4);
+    expect(sanitizeSettings({ deslotPenalty: 'lots' }).deslotPenalty).toBe(2);
+    expect(sanitizeSettings({}).deslotPenalty).toBe(2);
+  });
+
   it('shows reactions unless they were hidden on purpose', () => {
     expect(defaultSettings().hideReactions).toBe(false);
     expect(sanitizeSettings({ hideReactions: true }).hideReactions).toBe(true);

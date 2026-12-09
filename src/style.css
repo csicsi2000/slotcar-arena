@@ -398,8 +398,10 @@ html.mobile-ui .lap-big.final, html.mobile-ui .lap-big.finished { font-size: 22p
 .stand-row:first-of-type { border-top: 0; }
 .stand-row .pos { width: 20px; color: var(--muted); font-family: 'Rajdhani'; font-weight: 700; }
 .stand-row .dot { width: 9px; height: 9px; border-radius: 3px; flex: none; }
-.stand-row .nm { flex: 1; white-space: nowrap; overflow: hidden; text-transform: none; }
+.stand-row .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-transform: none; }
 .stand-row .lap { color: var(--muted); font-size: 11px; }
+.stand-row .gap { flex: none; min-width: 46px; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; color: #cbd5e5; }
+.stand-row .gap.lead { color: var(--muted); font-size: 10px; letter-spacing: .06em; text-transform: uppercase; }
 .stand-row .jk { flex: none; width: 16px; height: 16px; border-radius: 4px; display: inline-grid; place-items: center; font-family: 'Rajdhani'; font-weight: 700; font-size: 11px; border: 1px solid var(--amber); color: var(--amber); }
 .stand-row .jk.done { border-color: var(--green); background: var(--green); color: #0b0f14; }
 .stand-row.me { color: var(--accent); font-weight: 700; }

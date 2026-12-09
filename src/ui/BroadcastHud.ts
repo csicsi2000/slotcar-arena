@@ -1,5 +1,5 @@
 import { CAR_COLORS, CAR_DESIGNS, formatTime, type CarVisual, type RaceSnapshot, type ResultRow } from '../core/types';
-import type { BroadcastMoment, DirectorCall, TimingRow } from '../game/Broadcast';
+import { gapText, type BroadcastMoment, type DirectorCall, type TimingRow } from '../game/Broadcast';
 import { pursuitResultText } from '../game/Pursuit';
 import type { TrackModel } from '../track/TrackModel';
 import { pushCardStat, pushTowerTag } from './PushToPassHud';
@@ -19,12 +19,6 @@ function colorOf(index: number): string {
   return hex(CAR_COLORS[((index % CAR_COLORS.length) + CAR_COLORS.length) % CAR_COLORS.length]);
 }
 
-/** "+0.532", "+12.4", "+1 LAP". */
-function gapText(gap: number | null, lapsDown: number): string {
-  if (lapsDown > 0) return `+${lapsDown} LAP${lapsDown > 1 ? 'S' : ''}`;
-  if (gap === null) return '';
-  return `+${gap < 10 ? gap.toFixed(3) : gap.toFixed(1)}`;
-}
 
 /** Short clock for the top bar: 4:07 or 1:02:09. */
 /** DOM writes only when the value changed (the TV HUD updates every frame). */
