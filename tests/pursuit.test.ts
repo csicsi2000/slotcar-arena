@@ -381,15 +381,20 @@ describe('pursuit AI', () => {
     toLightsOut(race);
     const prey = race.getCar(100)!;
     const chaser = race.getCar(0)!;
-    // Put the chaser 30 m behind the AI in the same lane, both rolling.
+    // Put the chaser 22 m behind the AI in the same lane, already inside an
+    // easy driver's defend window (25 m + aggression * 25 m). Starting it
+    // farther back made the test depend on the AI's random launch: a quick
+    // start held the gap open at top speed and the AI never had to defend.
     const lane = prey.lane;
     chaser.lane = lane; chaser.targetLane = lane; chaser.lateral = race.track.laneOffset(lane);
-    chaser.s = race.track.wrapS(prey.s - 30);
+    chaser.s = race.track.wrapS(prey.s - 22);
     race.update(0, new Map());
     let moved = false;
     for (let t = 0; t < 30 && !moved && race.session.phase !== 'finished'; t += DT) {
       const out = ai.update(prey, race.track, race.cars, DT, race.session);
-      race.update(DT, new Map([[100, out], [0, input(0.8)]]));
+      // Enough throttle to keep closing, not so much it catches the AI
+      // before the next lane-change marker.
+      race.update(DT, new Map([[100, out], [0, input(0.85)]]));
       if (prey.lane !== lane || prey.laneT > 0) moved = true;
     }
     expect(moved).toBe(true);
