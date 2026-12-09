@@ -161,6 +161,10 @@ export interface MenuData {
   updateReady?: boolean;
   /** Guest: the host's circuit is custom and not in our library yet. */
   canSaveTrack: boolean;
+  /** The selected circuit is one of this player's saved tracks: offer to edit it. */
+  canEditTrack?: boolean;
+  /** The selected circuit is built in: offer to edit a copy of it. */
+  canCopyTrack?: boolean;
   /** A running championship: its name and progress. */
   championship: { name: string; round: number; rounds: number } | null;
   /** A session the player started is paused behind the menu and can carry on. */
@@ -1128,6 +1132,8 @@ export class UI {
     const trackButtons = `
           ${data.canSaveTrack ? '<button class="btn small" data-menu="save-host-track">Save this circuit</button>' : ''}
           ${data.testingCustom ? '<button class="btn small" data-menu="edit-track">Back to Track Editor</button>' : ''}
+          ${data.canEditTrack ? '<button class="btn small" data-menu="edit-active-track" title="Open the selected circuit in the Track Editor">Edit this circuit</button>' : ''}
+          ${data.canCopyTrack ? '<button class="btn small" data-menu="copy-active-track" title="Open a copy of the selected circuit in the Track Editor — the original stays as it is">Edit a copy</button>' : ''}
           ${guest ? '' : '<button class="btn small" data-menu="editor">Track Editor</button>'}
           <button class="btn small ghost" data-menu="library">Track Library</button>`;
 
@@ -1942,7 +1948,7 @@ export class UI {
         <button class="btn small" data-share="${esc(m.id)}" title="Copy a link that opens this circuit">Share link</button>
         ${isCustom ? `<button class="btn small" data-edit="${esc(m.id)}">Edit</button>
         <button class="btn small" data-export="${esc(m.id)}">Export</button>
-        <button class="btn small danger" data-delete="${esc(m.id)}">Delete</button>` : ''}
+        <button class="btn small danger" data-delete="${esc(m.id)}">Delete</button>` : `<button class="btn small" data-copy="${esc(m.id)}" title="Open a copy in the Track Editor — the original stays as it is">Edit a copy</button>`}
       </div>`;
     const modal = this.openModal(`
       <div class="modal-head"><h2>Track Library</h2><button class="btn ghost small" data-modal="close">Close</button></div>
@@ -1955,6 +1961,7 @@ export class UI {
       </div>`);
     modal.querySelectorAll<HTMLButtonElement>('[data-load]').forEach((b) => { b.onclick = () => this.emit('select-map', b.dataset.load); });
     modal.querySelectorAll<HTMLButtonElement>('[data-edit]').forEach((b) => { b.onclick = () => this.emit('edit-map', b.dataset.edit); });
+    modal.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((b) => { b.onclick = () => this.emit('copy-map', b.dataset.copy); });
     modal.querySelectorAll<HTMLButtonElement>('[data-share]').forEach((b) => { b.onclick = () => this.emit('share-map', b.dataset.share); });
     modal.querySelectorAll<HTMLButtonElement>('[data-export]').forEach((b) => { b.onclick = () => this.emit('export-map', b.dataset.export); });
     modal.querySelectorAll<HTMLButtonElement>('[data-delete]').forEach((b) => { b.onclick = () => this.emit('delete-map', b.dataset.delete); });
@@ -2201,7 +2208,9 @@ export class UI {
     if (el) el.innerHTML = peers.map((p) => `<span class="peer-chip">${esc(p)}</span>`).join('') || '<span class="hint">No players connected yet</span>';
   }
 
-  showEditor(map: MapDefinition | undefined): void {
+  /** Open the Track Editor. `saved`: the map is already in the library, so
+   * saving overwrites it and "Save as copy" keeps the original. */
+  showEditor(map: MapDefinition | undefined, saved = false): void {
     this.closeModal();
     this.destroyEditor();
     this.menu?.remove();
@@ -2212,7 +2221,7 @@ export class UI {
       onTest: (m) => { this.emit('test-map', m); this.destroyEditor(); this.hud.style.display = ''; },
       onExport: (m) => this.emit('export-map-object', m),
       onClose: () => this.closeEditorToMenu(),
-    });
+    }, { saved });
   }
 
   private closeEditorToMenu(): void {

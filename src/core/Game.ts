@@ -21,6 +21,7 @@ import { SnapshotBuffer } from '../net/SnapshotBuffer';
 import { OwnCarPredictor } from '../net/OwnCarPredictor';
 import { PerfOverlay } from '../ui/PerfOverlay';
 import { UI, type HUDData, type MenuData, type ResultsExtra } from '../ui/UI';
+import { copyOfMap } from '../ui/MapEditor';
 import {
   championshipTableHtml, refreshTimeTrialMedals, showChampionship, showSettings, showTimeTrial, showTutorial,
 } from '../ui/Panels';
@@ -471,6 +472,8 @@ export class Game {
       canInstall: canInstall(),
       updateReady: updateReady(),
       canSaveTrack: this.role === 'guest' && !this.map.id.startsWith('builtin_') && !this.store.get(this.map.id),
+      canEditTrack: this.role !== 'guest' && !this.testMap && !!this.store.get(this.map.id),
+      canCopyTrack: this.role !== 'guest' && !this.testMap && this.map.id.startsWith('builtin_'),
       championship: this.championship
         ? { name: this.championship.name, round: this.championship.round, rounds: this.championship.rounds.length }
         : null,
@@ -2388,23 +2391,43 @@ export class Game {
         this.testMap = null;
         this.ui.showEditor(undefined);
         return;
-      case 'edit-map': {
-        const map = this.store.get(String(payload));
+      case 'edit-map':
+      case 'edit-active-track': {
+        const map = this.store.get(action === 'edit-map' ? String(payload) : this.map.id);
+        if (!map) return;
         this.testMap = null;
-        if (map) this.ui.showEditor(map);
+        this.ui.showEditor(map, true);
+        return;
+      }
+      case 'copy-map':
+      case 'copy-active-track': {
+        // A built-in circuit is never changed: the editor gets a copy under a
+        // new id, saved beside it as one of the player's own tracks.
+        const map = this.findMap(action === 'copy-map' ? String(payload) : this.map.id);
+        if (!map) return;
+        this.testMap = null;
+        this.ui.showEditor({ ...copyOfMap(map, map.name), author: this.profile.name || 'You' });
         return;
       }
       case 'edit-track':
         // Back into the editor from a test drive — the draft comes back
         // exactly as it was raced, points and all.
-        if (this.testMap) this.ui.showEditor(this.testMap);
+        if (this.testMap) this.ui.showEditor(this.testMap, !!this.store.get(this.testMap.id));
         return;
-      case 'save-map':
+      case 'save-map': {
+        const saved = payload as MapDefinition;
         try {
-          this.store.save(payload as MapDefinition);
-          this.ui.toast(`Saved "${(payload as MapDefinition).name}"`, 'good');
-        } catch (err) { this.ui.toast((err as Error).message, 'warn'); }
+          this.store.save(saved);
+          this.ui.toast(`Saved "${saved.name}"`, 'good');
+        } catch (err) { this.ui.toast((err as Error).message, 'warn'); return; }
+        // The circuit on the grid was just edited: race the new layout, not
+        // the one it had when it was selected.
+        if (this.role !== 'guest' && this.map.id === saved.id) {
+          const stored = this.store.get(saved.id);
+          if (stored) this.loadMap(stored);
+        }
         return;
+      }
       case 'test-map': {
         const map = payload as MapDefinition;
         if (this.role === 'guest') { this.ui.toast('The host chooses the circuit', 'warn'); return; }

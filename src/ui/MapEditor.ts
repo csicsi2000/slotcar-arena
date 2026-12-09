@@ -31,6 +31,21 @@ interface EditorCallbacks {
   onClose(): void;
 }
 
+interface EditorOptions {
+  /** The map is already in the library: Save overwrites it, Save as copy keeps it. */
+  saved?: boolean;
+}
+
+/** A copy of a saved track under a fresh id, so it is stored beside the
+ * original instead of over it. An unchanged name gets a "(copy)" suffix. */
+export function copyOfMap(map: MapDefinition, originalName: string, id = uid('custom_')): MapDefinition {
+  const copy = JSON.parse(JSON.stringify(map)) as MapDefinition;
+  copy.id = id;
+  const name = map.name.trim();
+  if (!name || name === originalName.trim()) copy.name = `${(name || originalName).slice(0, 53)} (copy)`;
+  return copy;
+}
+
 /** A small 2D node editor for custom track control points. */
 export class MapEditor {
   private root: HTMLElement;
@@ -73,9 +88,14 @@ export class MapEditor {
   /** How far the current right-button gesture moved: a click deletes, a drag pans. */
   private panStart: Vec2 | null = null;
   private panDistance = 0;
+  /** Editing a track already in the library (offers Save as copy). */
+  private saved: boolean;
+  /** The name the track was opened with, for naming a copy. */
+  private originalName: string;
 
-  constructor(root: HTMLElement, source: MapDefinition | undefined, callbacks: EditorCallbacks) {
+  constructor(root: HTMLElement, source: MapDefinition | undefined, callbacks: EditorCallbacks, options: EditorOptions = {}) {
     this.callbacks = callbacks;
+    this.saved = !!source && !!options.saved;
     this.map = source
       ? JSON.parse(JSON.stringify(source)) as MapDefinition
       : {
@@ -88,6 +108,7 @@ export class MapEditor {
         pit: { start: 0.01, end: 0.15 },
       };
     this.map.id = source?.id ?? uid('custom_');
+    this.originalName = this.map.name;
     const storedPieces = sanitizePieces(this.map.pieces);
     if (storedPieces) this.mode = 'pieces';
     else delete this.map.pieces;
@@ -98,6 +119,7 @@ export class MapEditor {
       <div class="editor-head">
         <div>
           <h2>Track Editor</h2>
+          ${this.saved ? `<p class="ed-editing" id="ed-editing">Editing your saved track <b>${escapeHtml(this.map.name)}</b> — Save updates it, Save as copy keeps the original</p>` : ''}
           <p class="muted" id="ed-head-hint"></p>
         </div>
         <button class="btn ghost" data-act="close">Close</button>
@@ -135,7 +157,8 @@ export class MapEditor {
           <p class="hint"><span class="freehand-only">Lane-change points alternate between two-way and one-way. </span><span class="pieces-only">Lane changes come from the lane-change pieces. </span>The pit lane runs along the outside of the track between the pit start and end points of the lap. Wherever the track crosses itself, choose a bridge (one pass is lifted over the other) or a flat crossing.</p>
           <div class="editor-issues" id="ed-issues"></div>
           <div class="editor-actions">
-            <button class="btn primary" data-act="save">Save to library</button>
+            <button class="btn primary" data-act="save">${this.saved ? 'Save changes' : 'Save to library'}</button>
+            ${this.saved ? '<button class="btn" data-act="save-copy" title="Save this version as a new track and leave the original as it was">Save as copy</button>' : ''}
             <button class="btn" data-act="test">Race this track</button>
             <button class="btn" data-act="export">Export JSON</button>
             <button class="btn danger" data-act="clear" id="ed-clear">Clear points</button>
@@ -536,6 +559,7 @@ export class MapEditor {
             break;
           case 'share': void this.share(); break;
           case 'save': this.submit('save'); break;
+          case 'save-copy': this.submit('copy'); break;
           case 'test': this.submit('test'); break;
           case 'export': this.submit('export'); break;
         }
@@ -572,11 +596,14 @@ export class MapEditor {
     return this.map;
   }
 
-  private submit(mode: 'save' | 'test' | 'export'): void {
+  private submit(mode: 'save' | 'copy' | 'test' | 'export'): void {
     if (!this.prepare()) return;
     if (mode === 'save') {
       this.cleanKey = this.mapKey();
       this.callbacks.onSave(this.map);
+    } else if (mode === 'copy') {
+      this.cleanKey = this.mapKey();
+      this.callbacks.onSave(copyOfMap(this.map, this.originalName));
     }
     else if (mode === 'test') this.callbacks.onTest(this.map);
     else this.callbacks.onExport(this.map);
