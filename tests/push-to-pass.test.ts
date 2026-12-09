@@ -13,7 +13,7 @@ import { defaultProfile } from '../src/core/Profile';
 import { createCar, PHYSICS, stepCar } from '../src/physics/CarPhysics';
 import { TrackModel } from '../src/track/TrackModel';
 import { BUILTIN_MAPS } from '../src/track/builtinMaps';
-import { pushHudInfo, pushMeterText, pushTowerTag } from '../src/ui/PushToPassHud';
+import { drsFlagState, pushHudInfo, pushMeterText, pushTowerTag } from '../src/ui/PushToPassHud';
 import { makeCtx, makeTrack } from './helpers';
 
 const DT = 1 / 60;
@@ -477,6 +477,19 @@ describe('push-to-pass: HUD and settings', () => {
     expect(pushMeterText(drs)[1]).toBe('HOLD BOOST');
     expect(pushTowerTag({ push: 'boost' }, 'boost')).toContain('BOOST');
     expect(pushTowerTag({}, undefined)).toBe('');
+  });
+
+  it('raises the DRS flag while the flap is open or the car may open it', () => {
+    const session = { type: 'race' as const, phase: 'running' as const, pushToPass: 'drs' as const };
+    const at = (car: { drsArmed?: boolean; push?: 'drs' }, inZone: boolean, enabled = true) =>
+      drsFlagState(pushHudInfo(session, { lap: 3, ...car }, { inZone, enabled }));
+    expect(at({ drsArmed: true, push: 'drs' }, true)).toBe('open');
+    expect(at({ drsArmed: true }, true)).toBe('zone');
+    expect(at({ drsArmed: true }, false)).toBeNull();
+    expect(at({}, true)).toBeNull();
+    expect(at({ drsArmed: true }, true, false)).toBeNull();
+    // Boost races never show the DRS flag.
+    expect(drsFlagState(pushHudInfo({ ...session, pushToPass: 'boost' }, { push: 'boost', lap: 3 }, { inZone: true, enabled: true }))).toBeNull();
   });
 
   it('defaults push-to-pass off and keeps only known values', () => {

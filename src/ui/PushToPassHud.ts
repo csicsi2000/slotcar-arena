@@ -1,4 +1,5 @@
 import type { CarVisual, SessionState } from '../core/types';
+import { keyIcons, padIcons } from './ControlGlyphs';
 import './push.css';
 
 /** What the driving HUD shows about push-to-pass for the local car. */
@@ -46,6 +47,18 @@ export function pushMeterText(info: PushHudInfo): [string, string, string] {
   return ['DRS', 'WITHIN 1 s', 'idle'];
 }
 
+/** The DRS flag's lasting state: the flap open, or the car in a zone it may
+ * open it in. Null when the flag has nothing lasting to say. */
+export function drsFlagState(info: PushHudInfo | null): 'open' | 'zone' | null {
+  if (!info || info.mode !== 'drs') return null;
+  if (info.active) return 'open';
+  if (info.armed && info.inZone && info.enabled) return 'zone';
+  return null;
+}
+
+/** Seconds the brief DRS ENABLED / DRS AVAILABLE flashes stay up. */
+const DRS_FLASH = 2.2;
+
 /**
  * Push-to-pass on the driving HUD: a meter in the speed card (boost budget,
  * or the DRS state) and a hold-to-boost button next to the lane-change
@@ -61,8 +74,23 @@ export class PushToPassHud {
   private value: HTMLElement | null = null;
   private buttons: HTMLElement[] = [];
   private shown = false;
+  /** The centre DRS flag: OPEN while the flap is open, HOLD in a zone the
+   * car may open it in, and a brief flash when DRS is enabled for the race
+   * or the car gets within a second at a detection line. */
+  readonly drsFlag: HTMLElement;
+  private flagKey = '';
+  private flash: { text: string; until: number } | null = null;
+  private wasEnabled = false;
+  private wasArmed = false;
 
   constructor(private hud: HTMLElement) {
+    this.drsFlag = document.createElement('div');
+    this.drsFlag.className = 'drs-flag';
+    this.drsFlag.id = 'hud-drs-flag';
+    this.drsFlag.setAttribute('role', 'status');
+    this.drsFlag.setAttribute('aria-live', 'polite');
+    this.drsFlag.style.display = 'none';
+    hud.appendChild(this.drsFlag);
     const card = hud.querySelector('.speed-card');
     if (card) {
       const meter = document.createElement('div');
@@ -80,7 +108,7 @@ export class PushToPassHud {
     if (desktop) {
       const btn = document.createElement('button');
       btn.className = 'boost-button boost-hold';
-      btn.innerHTML = 'BOOST<small>hold · Shift/LT</small>';
+      btn.innerHTML = `BOOST<small>hold<span class="glyphs">${keyIcons(['Shift'])}${padIcons(['LT'])}</span></small>`;
       desktop.appendChild(btn);
       this.buttons.push(btn);
     }
@@ -124,6 +152,7 @@ export class PushToPassHud {
   /** Drop a half-finished hold (menu opened). */
   reset(): void {
     this.held = false;
+    this.flash = null;
     for (const btn of this.buttons) btn.classList.remove('active');
   }
 
@@ -141,6 +170,7 @@ export class PushToPassHud {
       this.hud.classList.toggle('push-race', show);
       if (!show) this.reset();
     }
+    this.updateFlag(info);
     if (!info || !this.meter) return;
     const [label, value, state] = pushMeterText(info);
     const cls = `push-meter ${info.mode} ${state}`;
@@ -157,7 +187,37 @@ export class PushToPassHud {
       const first = btn.firstChild;
       if (first && first.nodeType === 3 && first.textContent !== caption) first.textContent = caption;
       btn.classList.toggle('armed', info.mode === 'drs' ? info.armed : info.left > 0.05);
+      // Lit only while the boost / flap is actually working, not just held.
+      btn.classList.toggle('working', info.active);
+      btn.classList.toggle('drs', info.mode === 'drs');
     }
+  }
+
+  private updateFlag(info: PushHudInfo | null): void {
+    const now = performance.now() / 1000;
+    const drs = info?.mode === 'drs' ? info : null;
+    // Flashes on the moment DRS switches on for the race, and each time the
+    // car earns it at a detection line.
+    if (drs && drs.enabled && !this.wasEnabled) this.flash = { text: 'ENABLED', until: now + DRS_FLASH };
+    else if (drs && drs.armed && !this.wasArmed && !drs.inZone && !drs.active) this.flash = { text: 'AVAILABLE', until: now + DRS_FLASH };
+    this.wasEnabled = !!drs?.enabled;
+    this.wasArmed = !!drs?.armed;
+    if (!drs || (this.flash && now >= this.flash.until)) this.flash = null;
+
+    const state = drsFlagState(drs);
+    const key = state ?? (this.flash ? `flash:${this.flash.text}` : '');
+    if (key === this.flagKey) return;
+    this.flagKey = key;
+    if (!key) {
+      this.drsFlag.style.display = 'none';
+      return;
+    }
+    const text = state === 'open' ? 'OPEN'
+      : state === 'zone' ? `HOLD<span class="glyphs">${keyIcons(['Shift'])}${padIcons(['LT'])}</span>`
+        : this.flash!.text;
+    this.drsFlag.className = `drs-flag ${state ?? 'flash'}`;
+    this.drsFlag.innerHTML = `<span class="drs-wing" aria-hidden="true"><i></i></span><b>DRS</b><span class="drs-state">${text}</span>`;
+    this.drsFlag.style.display = '';
   }
 }
 

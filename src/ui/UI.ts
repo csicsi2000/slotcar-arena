@@ -5,11 +5,12 @@ import {
 } from '../core/types';
 import { MapEditor } from './MapEditor';
 import { CONTROLS } from './controls';
+import { controllerCell, controlsCardRows, keyIcons, padIcons } from './ControlGlyphs';
 import {
   DEFAULT_SETUP, PUSH_TO_PASS_OPTIONS, RACE_LENGTH_OPTIONS, RACE_MODE_OPTIONS, setupFactors,
   type CarSetup, type PushToPass, type RaceMode,
 } from '../core/types';
-import { PushToPassHud, type PushHudInfo } from './PushToPassHud';
+import { PushToPassHud, pushTowerTag, type PushHudInfo } from './PushToPassHud';
 import { PlayerTwoHud, ReplayBar, type ModalApi } from './Panels';
 import { PitQteDial } from './PitQteDial';
 import { CarPreview } from '../render/CarPreview';
@@ -249,6 +250,9 @@ export interface HUDData {
     jokerDone?: boolean;
     /** Pursuit only: the car has been caught. */
     out?: boolean;
+    /** Push-to-pass race: boost / DRS working now, DRS earned for the zone ahead. */
+    push?: 'boost' | 'drs';
+    drsArmed?: boolean;
   }[];
   /** Time trial: lap time against the ghost (negative = ahead), and the
    * latest sector against the ghost's same sector. */
@@ -415,7 +419,7 @@ export class UI {
       <div class="driver-controls">
         <div class="controls-card" id="hud-controls-card">
           <button class="btn small ghost" data-hud="controls">Controls ?</button>
-          ${CONTROLS.filter((c) => c.card).map((c) => `<div class="ctrl-line"><span>${esc(c.action.replace(/ \(.*\)$/, ''))}</span><b>${esc(c.card!)}</b></div>`).join('')}
+          ${controlsCardRows(CONTROLS)}
           <div class="ctrl-pad" id="ctrl-pad">⌨ Keyboard + mouse</div>
         </div>
         <div class="throttle" id="throttle">
@@ -423,11 +427,11 @@ export class UI {
             <div class="throttle-fill" id="throttle-fill"></div>
             <div class="throttle-knob" id="throttle-knob"></div>
           </div>
-          <div class="throttle-caption">THROTTLE · drag / RT</div>
+          <div class="throttle-caption">THROTTLE · drag<span class="glyphs">${padIcons(['RT'])}</span></div>
         </div>
         <div class="hold-buttons">
-          <button class="lane-button lane-hold" id="hud-lane-button" data-hud="lanechange">LANE<br />CHANGE<small>hold · Space/F/A</small></button>
-          <button class="horn-button horn-hold" data-hud="horn">HORN<small>hold · E</small></button>
+          <button class="lane-button lane-hold" id="hud-lane-button" data-hud="lanechange">LANE<br />CHANGE<small>hold<span class="glyphs">${keyIcons(['Space'])}${padIcons(['A'])}</span></small></button>
+          <button class="horn-button horn-hold" data-hud="horn">HORN<small><span class="glyphs">${keyIcons(['E'])}${padIcons(['X'])}</span></small></button>
         </div>
       </div>
       <div class="mobile-controls" id="mobile-controls">
@@ -710,7 +714,7 @@ export class UI {
     const pedal = this.hud.querySelector<HTMLElement>('#mobile-pedal');
     pedal?.setAttribute('aria-label', mode === 'press' ? 'Throttle — hold for full power' : 'Throttle — press and slide up');
     const caption = this.hud.querySelector<HTMLElement>('.throttle-caption');
-    if (caption) caption.textContent = mode === 'press' ? 'THROTTLE · hold / RT' : 'THROTTLE · drag / RT';
+    if (caption) caption.innerHTML = `THROTTLE · ${mode === 'press' ? 'hold' : 'drag'}<span class="glyphs">${padIcons(['RT'])}</span>`;
   }
 
   /** Drop any half-finished pointer gesture (e.g. when a menu hides the HUD). */
@@ -1478,6 +1482,7 @@ export class UI {
     });
     const pad = this.hudById('ctrl-pad');
     if (pad) setText(pad, data.gamepadConnected ? '🎮 Controller connected' : '⌨ Keyboard + mouse');
+    this.hudById('hud-controls-card')?.classList.toggle('pad-on', !!data.gamepadConnected);
     const soundBtn = this.hudAll<HTMLButtonElement>('[data-hud="sound"]')[0];
     if (soundBtn) setText(soundBtn, data.soundEnabled ? 'Sound: On' : 'Sound: Off');
 
@@ -1511,6 +1516,7 @@ export class UI {
         <span class="dot" style="background:${hex(CAR_COLORS[s.colorIndex % CAR_COLORS.length])}"></span>
         <span class="nm">${esc(s.name)}${s.prefix === 'me' ? ' (you)' : ''}</span>
         ${s.out ? '<span class="out-tag" title="Caught — out of the pursuit">OUT</span>' : ''}
+        ${data.session.type === 'race' && !s.out ? pushTowerTag(s, data.session.pushToPass) : ''}
         ${s.jokerDone !== undefined ? `<span class="jk ${s.jokerDone ? 'done' : ''}" title="${s.jokerDone ? 'Joker lap: pit done' : 'Joker lap: 1 pit to go'}">J</span>` : ''}
         <span class="lap">L${data.totalLaps > 0 ? Math.min(Math.max(1, s.lap), data.totalLaps) : Math.max(1, s.lap)}${data.totalLaps > 0 && data.session.type === 'race' ? `/${data.totalLaps}` : ''} · ${formatTime(s.bestLap)}${s.ping !== undefined ? ` · <span class="ping ${s.ping > 150 ? 'bad' : ''}">${Math.round(s.ping)}ms</span>` : ''}</span>
       </div>`).join('');
@@ -1661,7 +1667,7 @@ export class UI {
     const now = performance.now();
     if (now - this.lastStack < 150) return;
     this.lastStack = now;
-    const ids = ['hud-start-lights', 'hud-reactions', 'hud-jump-alert', 'hud-ready', 'hud-safety-banner', 'hud-pursuit-banner', 'hud-pit-alert'];
+    const ids = ['hud-start-lights', 'hud-reactions', 'hud-jump-alert', 'hud-ready', 'hud-safety-banner', 'hud-pursuit-banner', 'hud-drs-flag', 'hud-pit-alert'];
     if (document.documentElement.classList.contains('mobile-ui')) {
       this.stackCenterBannersUp(ids);
       return;
@@ -1887,7 +1893,7 @@ export class UI {
         <thead><tr><th>Action</th><th>Keyboard / mouse</th><th>Controller</th></tr></thead>
         <tbody>
           ${touchRow && touchFirst ? touchRow : ''}
-          ${CONTROLS.map((c) => `<tr><td>${esc(c.action)}</td><td>${esc(c.keyboard)}</td><td>${esc(c.controller)}</td></tr>`).join('')}
+          ${CONTROLS.map((c) => `<tr><td>${esc(c.action)}</td><td>${esc(c.keyboard)}</td><td>${controllerCell(c)}</td></tr>`).join('')}
           ${touchFirst ? '' : touchRow}
         </tbody>
       </table>

@@ -1085,6 +1085,7 @@ export class Game {
       ping: c.ping,
       ...(snap.session.joker && snap.session.type === 'race' ? { jokerDone: !!c.jokerDone } : {}),
       ...(snap.session.pursuit && snap.session.type === 'race' ? { out: !!c.pursuit?.out } : {}),
+      ...(snap.session.pushToPass && snap.session.type === 'race' ? { push: c.push, drsArmed: !!c.drsArmed } : {}),
     }));
     // Time trial: the live gap to the ghost, and a fresh ghost when a lap beats it.
     let timeTrial: HUDData['timeTrial'] = null;

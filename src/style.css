@@ -772,6 +772,8 @@ html.mobile-ui .hud .reaction-board,
 html.mobile-ui .hud .jump-alert,
 html.mobile-ui .hud .ready-bar,
 html.mobile-ui .hud .safety-banner,
+html.mobile-ui .hud .pursuit-banner,
+html.mobile-ui .hud .drs-flag,
 html.mobile-ui .hud .pit-alert {
   top: auto; bottom: calc(64px + env(safe-area-inset-bottom));
   max-width: calc(100vw - 2 * (178px + env(safe-area-inset-right)));
@@ -846,6 +848,19 @@ html.mobile-ui .controls-table th { padding: 6px; }
   html.mobile-ui .speed-card .deslot-warn { margin-top: 3px; }
 }
 
+/* Narrower desktops: the fuel / tyre cards would sit over the hold
+   buttons (BOOST / DRS is the lowest), so they slim down, then stack. */
+@media (max-width: 1280px) {
+  html:not(.mobile-ui) .consumable { min-width: 0; width: 128px; padding: 10px 14px; }
+  html:not(.mobile-ui) .consumable-icon { display: none; }
+  html:not(.mobile-ui) .consumable-value { font-size: 28px; }
+}
+@media (max-width: 1000px) {
+  html:not(.mobile-ui) .consumables { flex-direction: column; gap: 8px; }
+  html:not(.mobile-ui) .consumable { padding: 7px 12px; }
+  html:not(.mobile-ui) .consumable-value { font-size: 22px; }
+  html:not(.mobile-ui) .standings { bottom: 150px; width: 200px; }
+}
 @media (max-width: 1000px) {
   .menu-body { grid-template-columns: minmax(0, 1fr) minmax(260px, 300px); }
   .option-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

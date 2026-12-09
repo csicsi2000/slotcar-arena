@@ -1,0 +1,84 @@
+/* ---------- Control glyphs: keycaps, mouse and gamepad buttons ---------- */
+.key-cap, .pad-btn, .mouse-btn {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; vertical-align: middle;
+  box-sizing: border-box; font-family: 'Inter', system-ui, sans-serif; font-style: normal; line-height: 1;
+}
+.key-cap + .key-cap, .key-cap + .mouse-btn, .mouse-btn + .key-cap, .pad-btn + .pad-btn { margin-left: 3px; }
+
+/* Keyboard: a square cap with a raised bottom edge. */
+.key-cap {
+  min-width: 16px; height: 16px; padding: 0 3px; border-radius: 3px;
+  background: linear-gradient(180deg, #2a3446, #1b2230); color: #dfe7f3;
+  border: 1px solid rgba(255,255,255,.18); border-bottom-width: 2px; border-bottom-color: rgba(0,0,0,.55);
+  font-size: 9px; font-weight: 700; letter-spacing: .02em; text-transform: none;
+}
+.key-cap.wide { padding: 0 4px; font-size: 8px; }
+
+/* Mouse: a rounded body with the pressed button lit. */
+.mouse-btn {
+  position: relative; width: 11px; height: 16px; border-radius: 6px 6px 5px 5px;
+  border: 1.5px solid #b7c3d6; background: rgba(255,255,255,.04); overflow: hidden;
+}
+.mouse-btn i { position: absolute; top: 0; width: 50%; height: 45%; background: var(--accent, #2ee6ff); }
+.mouse-btn.left i { left: 0; }
+.mouse-btn.right i { right: 0; }
+.mouse-btn.middle i { left: 35%; width: 30%; }
+.mouse-btn::after { content: ''; position: absolute; top: 0; left: 50%; width: 1px; height: 45%; background: #b7c3d6; }
+
+/* Gamepad: round face buttons in their pad colours, shaped shoulders. */
+.pad-btn { color: #0b0f17; font-weight: 800; font-size: 9px; letter-spacing: 0; }
+.pad-btn.face {
+  width: 16px; height: 16px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #3a4352, #141a24 70%); border: 1.5px solid currentColor;
+  box-shadow: 0 1px 2px rgba(0,0,0,.5);
+}
+.pad-btn.face-a { color: #4ee36a; }
+.pad-btn.face-b { color: #ff5470; }
+.pad-btn.face-x { color: #4aa8ff; }
+.pad-btn.face-y { color: #ffcc3d; }
+.pad-btn.trigger {
+  width: 18px; height: 16px; border-radius: 8px 8px 3px 3px;
+  background: linear-gradient(180deg, #e9eef6, #9aa7ba); font-size: 8px;
+  box-shadow: inset 0 -2px 0 rgba(0,0,0,.25);
+}
+.pad-btn.bumper {
+  width: 20px; height: 11px; border-radius: 6px 6px 2px 2px;
+  background: linear-gradient(180deg, #e9eef6, #9aa7ba); font-size: 7.5px;
+  box-shadow: inset 0 -2px 0 rgba(0,0,0,.25);
+}
+.pad-btn.start {
+  width: 18px; height: 12px; border-radius: 6px; background: #c9d3e2;
+}
+.pad-btn.start i { display: block; width: 8px; height: 6px; background: linear-gradient(#0b0f17 0 1px, transparent 1px 2.5px, #0b0f17 2.5px 3.5px, transparent 3.5px 5px, #0b0f17 5px 6px); }
+
+/* ---------- HUD controls card ---------- */
+.controls-card .ctrl-line {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto 42px; align-items: center; column-gap: 6px;
+  font-size: 11px; line-height: 1; min-height: 20px;
+}
+.controls-card .ctrl-line > span { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.controls-card .ctrl-keys, .controls-card .ctrl-pads { display: flex; align-items: center; font-weight: 600; transition: opacity .2s; }
+.controls-card .ctrl-keys { justify-content: flex-end; }
+.controls-card .ctrl-pads { justify-content: flex-start; padding-left: 6px; border-left: 1px solid var(--line); align-self: stretch; }
+.controls-card .ctrl-head { min-height: 14px; font-size: 10px; color: var(--muted); }
+.controls-card .ctrl-head b { font-weight: 400; opacity: .8; }
+/* With a controller connected its column leads and the keys fade back. */
+.controls-card.pad-on .ctrl-keys { opacity: .4; }
+
+/* Hold-button captions: hold + the icons. */
+.horn-button { width: auto; min-width: 92px; padding: 0 6px; white-space: nowrap; }
+.horn-button small { margin-left: 4px; }
+.glyphs { display: inline-flex; align-items: center; gap: 2px; margin-left: 3px; vertical-align: middle; }
+.glyphs .key-cap { min-width: 13px; height: 13px; font-size: 7.5px; padding: 0 2px; }
+.glyphs .pad-btn.face { width: 13px; height: 13px; font-size: 7.5px; }
+.glyphs .pad-btn.trigger { width: 15px; height: 13px; font-size: 7px; }
+.glyphs .key-cap + .pad-btn, .glyphs .pad-btn + .pad-btn, .glyphs .key-cap + .key-cap { margin-left: 0; }
+
+/* ---------- Controls dialog ---------- */
+.controls-table td:last-child { min-width: 170px; }
+.controls-table .ctrl-pad-cell { display: flex; align-items: center; gap: 8px; }
+.controls-table .ctrl-pad-icons { display: inline-flex; align-items: center; flex: none; }
+.controls-table .ctrl-pad-icons .pad-btn.face { width: 19px; height: 19px; font-size: 10px; }
+.controls-table .ctrl-pad-icons .pad-btn.trigger { width: 22px; height: 19px; font-size: 9px; }
+.controls-table .ctrl-pad-icons .pad-btn.bumper { width: 24px; height: 13px; font-size: 8.5px; }
+.controls-table .ctrl-pad-names { color: var(--muted); font-size: 12px; }

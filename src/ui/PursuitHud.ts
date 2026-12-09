@@ -1,5 +1,5 @@
 import { CAR_COLORS, type CarVisual, type RaceSnapshot } from '../core/types';
-import { alive, pursuitGapText } from '../game/Pursuit';
+import { alive } from '../game/Pursuit';
 import './pursuit.css';
 
 /** One rival in the pursuit readout. */
@@ -121,16 +121,20 @@ export class PursuitHud {
       return;
     }
     if (this.card.style.display !== '') this.card.style.display = '';
+    // Two lines per rival so the name always has room in the narrow race
+    // panel: role and time gap on top, the car and the distance below.
     const row = (label: string, r: PursuitRival | null, cls: string) => r
-      ? `<div class="pc-row ${cls}"><span class="pc-label">${label}</span><span class="pc-dot" style="background:${hex(CAR_COLORS[r.colorIndex % CAR_COLORS.length])}"></span><span class="pc-name">${esc(r.name)}</span><b>${pursuitGapText(r.gap, r.time)}</b></div>`
+      ? `<div class="pc-row ${cls}"><span class="pc-label">${label}</span><b class="pc-time">${r.time.toFixed(2)} s</b>`
+        + `<span class="pc-car"><span class="pc-dot" style="background:${hex(CAR_COLORS[r.colorIndex % CAR_COLORS.length])}"></span><span class="pc-name">${esc(r.name)}</span></span>`
+        + `<span class="pc-dist">${r.gap < 100 ? r.gap.toFixed(1) : Math.round(r.gap)} m</span></div>`
       : '';
-    const head = `<div class="pc-head"><span>PURSUIT</span><b>Lap ${Math.min(data.lap, data.lapLimit)}/${data.lapLimit}</b><span>${data.running}/${data.total} running</span></div>`;
     const body = data.out
       ? `<div class="pc-out">OUT${data.out.by ? ` — caught by ${esc(data.out.by)}` : ''}</div>`
       : data.winner
         ? `<div class="pc-win">${data.winner.you ? 'You win the pursuit!' : `${esc(data.winner.name)} wins`}</div>`
         : `${row('Chasing', data.target, 'target')}${row('Chased by', data.chaser, 'chaser')}`;
-    const html = head + body;
+    // No head: the race panel above already shows the lap and the cars left.
+    const html = body;
     if (html !== this.html) {
       this.html = html;
       this.card.innerHTML = html;

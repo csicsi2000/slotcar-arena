@@ -1,15 +1,19 @@
 /* ---------- Pursuit race readout (race panel) ---------- */
-.pursuit-card { margin-top: 6px; padding: 6px 8px; border-radius: 8px; background: rgba(46,230,255,.07); border: 1px solid rgba(46,230,255,.25); }
-.pursuit-card .pc-head { display: flex; gap: 8px; align-items: baseline; font-size: 11px; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; }
-.pursuit-card .pc-head span:first-child { color: var(--accent); font-weight: 700; }
-.pursuit-card .pc-head b { color: #e8eef8; font-family: 'Rajdhani'; font-size: 14px; }
-.pursuit-card .pc-row { display: flex; align-items: center; gap: 6px; font-size: 12px; margin-top: 3px; }
-.pursuit-card .pc-label { width: 64px; flex: none; color: var(--muted); }
+.pursuit-card { margin-top: 6px; padding: 6px 9px 7px; border-radius: 8px; background: rgba(46,230,255,.07); border: 1px solid rgba(46,230,255,.25); }
+/* One rival on two lines: role · time gap, then car · distance. */
+.pursuit-card .pc-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: 8px;
+  margin-top: 5px; padding-top: 5px; border-top: 1px solid rgba(46,230,255,.14); text-align: left;
+}
+.pursuit-card .pc-row:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.pursuit-card .pc-label { font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+.pursuit-card .pc-time { font-family: 'Rajdhani'; font-size: 16px; line-height: 1.05; white-space: nowrap; font-variant-numeric: tabular-nums; text-align: right; }
+.pursuit-card .pc-car { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; }
 .pursuit-card .pc-dot { width: 9px; height: 9px; border-radius: 3px; flex: none; }
-.pursuit-card .pc-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pursuit-card .pc-row b { font-family: 'Rajdhani'; font-size: 15px; white-space: nowrap; }
-.pursuit-card .pc-row.target b { color: var(--green); }
-.pursuit-card .pc-row.chaser b { color: var(--amber); }
+.pursuit-card .pc-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.pursuit-card .pc-dist { font-size: 11px; color: var(--muted); white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+.pursuit-card .pc-row.target .pc-time { color: var(--green); }
+.pursuit-card .pc-row.chaser .pc-time { color: var(--amber); }
 .pursuit-card .pc-out { margin-top: 4px; font-family: 'Rajdhani'; font-weight: 700; font-size: 17px; color: var(--red); letter-spacing: .06em; }
 .pursuit-card .pc-win { margin-top: 4px; font-family: 'Rajdhani'; font-weight: 700; font-size: 17px; color: var(--green); }
 
