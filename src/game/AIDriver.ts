@@ -9,8 +9,9 @@ import { drsZoneAt, PUSH } from './PushToPass';
  * physics, so a change in CarPhysics moves all three levels together. */
 export interface AIProfile {
   /** Fraction of the car's available grip the driver plans corners at.
-   * Above 1 the tail hangs out (PHYSICS.slideRatio is 1.08); the deslot
-   * threshold only comes near ~1.9, so a brave driver lives past 1. */
+   * The car slides from PHYSICS.slideRatio (1.08); about 1.35 is the fastest
+   * way round and 1.5 ends off the slot (scripts/grip-sweep.ts), so a brave
+   * driver lives a little past 1. */
   gripUse: number;
   /** Top speed on the straights as a fraction of PHYSICS.maxSpeed. */
   topSpeed: number;
@@ -41,7 +42,7 @@ export const AI_PROFILES: Record<Difficulty, AIProfile> = {
     mistakeRate: 0.018, aggression: 0.5, launch: [0.2, 0.5], talentSpread: 0.07, formSwing: 0.05,
   },
   hard: {
-    gripUse: 1.32, topSpeed: 1, reaction: 0.08,
+    gripUse: 1.2, topSpeed: 1, reaction: 0.08,
     mistakeRate: 0.003, aggression: 0.9, launch: [0.12, 0.26], talentSpread: 0.06, formSwing: 0.035,
   },
 };
@@ -326,7 +327,7 @@ export class AIDriver {
   /** Grip (g) this driver plans with right now. */
   private planGrip(car: CarState): number {
     let use = this.profile.gripUse * this.talent * this.form;
-    if (this.mistakeTimer > 0 && this.mistakeKind === 'overcook') use *= 1.45;
+    if (this.mistakeTimer > 0 && this.mistakeKind === 'overcook') use *= 1.3;
     return gripAvailable(car) * use;
   }
 

@@ -39,6 +39,8 @@ html:not(.mobile-ui) .draft-badge { top: auto; bottom: calc(100% + 8px); right: 
 .grip-gauge.sweet { --zone: var(--green); }
 .grip-gauge.slide { --zone: var(--amber); }
 .grip-gauge.danger { --zone: var(--red); }
+.grip-gauge.exit { --zone: var(--accent); }
+.grip-gauge.exit .gg-track { box-shadow: 0 0 0 1px var(--accent), 0 0 14px rgba(46,230,255,.7); }
 html.mobile-ui .grip-gauge { width: min(150px, 20vw); bottom: 100px; }
 html.mobile-ui .grip-gauge span { font-size: 10px; }
 /* First lap: the controls card is still there, so the gauge sits above it. */

@@ -3,7 +3,7 @@ import { jointsCrossed } from '../track/joints';
 import type { RivalSound, SoundManager } from '../audio/SoundManager';
 import { gripRumble } from './Feel';
 import type { InputController } from './Input';
-import { PHYSICS } from '../physics/CarPhysics';
+import { PHYSICS, stepCleanExit, type CleanExit } from '../physics/CarPhysics';
 import type { CarVisual } from './types';
 
 /** How long the picture holds its breath when your car leaves the slot (s). */
@@ -24,6 +24,12 @@ export class RaceSense {
   private lastPosition = 0;
   private stop = 0;
   private secondOff = false;
+  private exit: CleanExit = {};
+
+  /** Our car has just left a bend at the limit and pulls harder for it. */
+  get cleanExit(): boolean {
+    return (this.exit.exitBoost ?? 0) > 0;
+  }
 
   constructor(private sound: SoundManager, private input: InputController) {}
 
@@ -34,6 +40,7 @@ export class RaceSense {
     this.wasOff = this.wasFalling = false;
     this.lastPosition = 0;
     this.stop = 0;
+    this.exit = {};
   }
 
   /** Freeze the moment of a crash for a few frames. */
@@ -62,6 +69,7 @@ export class RaceSense {
     this.sound.setRivals([]);
     this.sound.crowd(0, dt);
     this.lastS = null;
+    this.exit = {};
   }
 
   /** `haptics` is false when nobody is holding the controls (a broadcast). */
@@ -95,6 +103,9 @@ export class RaceSense {
     this.sound.crowd(Math.max(0, 1 - toLine / 110), dt);
     if (this.lastPosition > 0 && own.position < this.lastPosition && !own.deslotted) this.sound.cheer(0.45);
     this.lastPosition = own.position;
+
+    if (own.deslotted) this.exit = {};
+    else if (stepCleanExit(this.exit, own.inPit || own.scLimit !== undefined ? 0 : own.gripLoad, own.slide, dt)) this.sound.play('boost', 0.45);
 
     if (own.deslotted) {
       this.lastS = null;

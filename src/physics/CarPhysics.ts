@@ -63,9 +63,34 @@ export const PHYSICS = {
   slideRatio: 1.08,
   /** Ratio that throws the car out of the slot immediately. Brief spikes
    * below this are forgiven — deslotting needs sustained abuse, not jitter. */
-  deslotRatio: 2.6,
-  /** Ratio that deslots a car that is already sliding hard. */
-  slideDeslotRatio: 1.95,
+  deslotRatio: 2.1,
+  /** Ratio that deslots a car whose slide has built right up: past the slide
+   * threshold, how long you overdo it decides, not how much. */
+  slideDeslotRatio: 1.1,
+  /** Slide (0..1) at which that happens. */
+  slideDeslotAt: 0.85,
+  /** Speed a sliding car loses (m/s²): per unit of ratio past slideRatio,
+   * plus a part for a slide that has built up. Kept moderate on purpose: a
+   * strong scrub works as free braking and rescues an overdriven car.
+   * The values from here to slideRecover were tuned with
+   * scripts/grip-sweep.ts so that the fastest way round is just past the
+   * slide threshold, and only a little further ends in a deslot. */
+  slideScrub: 25,
+  slideScrubHeld: 4,
+  /** Share of the motor's pull lost at a full slide: the wheels spin. */
+  slideDriveLoss: 0.8,
+  /** How fast a slide builds (per second, per unit of ratio past slideRatio)
+   * and how fast it is shed again once the tyres grip (per second). */
+  slideBuild: 6,
+  slideRecover: 1.5,
+  /** Clean exit: a corner held this long (s) with this much of the grip in
+   * use, never sliding, gives the motor `exitBoost` more pull for
+   * `exitBoostTime` seconds on the way out. */
+  cleanExitHold: 0.35,
+  cleanExitFrom: 0.85,
+  cleanExitRelease: 0.6,
+  exitBoost: 0.12,
+  exitBoostTime: 0.9,
   /** Sliding friction of a car skating across the table off the slot: a
    * constant part (m/s²) plus a part growing with speed (1/s). A plastic body
    * on its side scrubs speed hard, so even a flat-out deslot stops within a
@@ -292,6 +317,34 @@ export function createCar(
   };
 }
 
+/** Bookkeeping of one car's clean corner exit (see PHYSICS.cleanExitHold). */
+export interface CleanExit {
+  /** Seconds held at the limit in the bend under way. */
+  cleanHold?: number;
+  /** Seconds of extra pull left. */
+  exitBoost?: number;
+}
+
+/** Advance a car's clean-exit state; true on the frame the boost starts. The
+ * HUD runs the same rule on a car it only sees, so no extra data is sent. */
+export function stepCleanExit(car: CleanExit, ratio: number, slide: number, dt: number): boolean {
+  car.exitBoost = Math.max(0, (car.exitBoost ?? 0) - dt);
+  if (ratio > PHYSICS.slideRatio || slide > 0.05) {
+    car.cleanHold = 0;
+    return false;
+  }
+  const hold = car.cleanHold ?? 0;
+  if (ratio >= PHYSICS.cleanExitFrom) car.cleanHold = hold + dt;
+  else if (ratio < PHYSICS.cleanExitRelease) {
+    car.cleanHold = 0;
+    if (hold >= PHYSICS.cleanExitHold) {
+      car.exitBoost = PHYSICS.exitBoostTime;
+      return true;
+    }
+  }
+  return false;
+}
+
 export function penaltyTime(car: CarState): number {
   return car.penalties.reduce((sum: number, p: Penalty) => sum + p.seconds, 0);
 }
@@ -507,7 +560,8 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   // hard from low speed, while a partly open throttle holds a lower speed.
   const voltageSpeed = throttle * topSpeed;
   if (throttle > 0) {
-    car.speed += PHYSICS.acceleration * tune.accel * push.accel * throttle * (1 - 0.45 * car.speed / topSpeed) * dt;
+    const exit = (car.exitBoost ?? 0) > 0 && throttle > 0.5 ? 1 + PHYSICS.exitBoost : 1 - PHYSICS.slideDriveLoss * car.slide;
+    car.speed += PHYSICS.acceleration * tune.accel * push.accel * exit * throttle * (1 - 0.45 * car.speed / topSpeed) * dt;
     if (car.speed > voltageSpeed) car.speed -= (car.speed - voltageSpeed) * PHYSICS.backEmf * dt;
   }
 
@@ -679,12 +733,15 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   const available = gripAvailable(car);
   const ratio = demand / available;
   if (ratio > PHYSICS.slideRatio && !car.inPit) {
-    // Slower to build, quicker to shed: a momentary spike (a spline wiggle,
-    // a brush with a rival) should fade before it can throw the car out.
-    car.slide = clamp(car.slide + (ratio - PHYSICS.slideRatio) * dt * 2.0, 0, 1);
+    // Builds with time spent over the limit, so a momentary spike (a spline
+    // wiggle, a brush with a rival) fades before it can throw the car out.
+    car.slide = clamp(car.slide + (ratio - PHYSICS.slideRatio) * dt * PHYSICS.slideBuild, 0, 1);
+    car.speed = Math.max(0, car.speed
+      - (PHYSICS.slideScrub * (ratio - PHYSICS.slideRatio) + PHYSICS.slideScrubHeld * car.slide) * dt);
   } else {
-    car.slide = Math.max(0, car.slide - dt * 3.2);
+    car.slide = Math.max(0, car.slide - dt * PHYSICS.slideRecover);
   }
+  stepCleanExit(car, car.inPit || ctx.safetyActive ? 0 : ratio, car.slide, dt);
   if (ctx.canDrive && !car.finished) {
     car.tyreTemp = stepTyreTemp(car.tyreTemp ?? 1, car.scLimit !== undefined, car.speed / PHYSICS.maxSpeed, car.slide, dt);
     car.wear = clamp(
@@ -697,7 +754,7 @@ export function stepCar(car: CarState, input: CarInput, dt: number, ctx: Physics
   // rest of the race and caused "random" deslots laps later.
   car.gripPenalty = clamp(car.gripPenalty + (car.slide > 0.05 ? car.slide * 0.15 : -0.5) * dt, 0, 3);
 
-  if ((ratio > PHYSICS.deslotRatio || (car.slide > 0.85 && ratio > PHYSICS.slideDeslotRatio)) && !car.inPit) {
+  if ((ratio > PHYSICS.deslotRatio || (car.slide > PHYSICS.slideDeslotAt && ratio > PHYSICS.slideDeslotRatio)) && !car.inPit) {
     deslot(car, ctx, ratio > PHYSICS.deslotRatio ? 'Too fast for the corner' : 'Lost grip mid-corner');
     return;
   }
@@ -1138,6 +1195,7 @@ export function deslot(car: CarState, ctx: PhysicsContext, reason: string): void
   car.offCount++;
   car.speed = 0;
   car.slide = 1;
+  car.cleanHold = car.exitBoost = 0;
   car.laneT = 0;
   car.targetLane = car.lane;
   car.contactCooldown = 0.5;

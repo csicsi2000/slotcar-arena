@@ -41,7 +41,7 @@ import {
   createChampionship, currentRoundMap, driverKey, isFinished, loadChampionship, recordRound,
   saveChampionship, type ChampionshipState,
 } from '../game/Championship';
-import { downloadGhost, readGhostFile, saveRivalGhost } from '../game/Ghost';
+import { downloadGhost, ghostIsCurrent, readGhostFile, saveRivalGhost } from '../game/Ghost';
 import { TimeTrial } from '../game/TimeTrial';
 import { formatPhotoGap, photoFinish, ReplayPlayer, ReplayRecorder } from '../game/Replay';
 import { applyUpdate, canInstall, INSTALLABLE_EVENT, promptInstall, UPDATE_EVENT, updateReady } from '../pwa';
@@ -1170,6 +1170,7 @@ export class Game {
       speed: local?.speed ?? 0,
       maxSpeed: PHYSICS.maxSpeed,
       gripLoad: driven?.gripLoad ?? 0,
+      cleanExit: this.sense.cleanExit,
       split: mine.length > 1,
       draft: local?.draft ?? 0,
       tandem: local?.tandem ?? 0,
@@ -2345,6 +2346,7 @@ export class Game {
         }
         saveRivalGhost(ghost);
         this.ui.toast(`Rival ghost: ${ghost.driver}, ${ghost.lapTime.toFixed(3)} s`, 'good');
+        if (!ghostIsCurrent(ghost)) this.ui.toast('It was set before the handling changed, so its time may be out of reach', 'info');
         return this.handleAction('timetrial');
       }
       case 'tt-clear-rival':

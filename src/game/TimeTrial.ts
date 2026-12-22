@@ -2,7 +2,7 @@ import type { CarSetup, CarVisual } from '../core/types';
 import type { TrackModel } from '../track/TrackModel';
 import { LapTraceRecorder, type LapTrace } from './Coach';
 import {
-  GhostRecorder, ghostFitsTrack, ghostTimeAtDistance, ghostVisual, loadBestGhost, loadRivalGhost, saveBestGhost,
+  GhostRecorder, HANDLING_VERSION, ghostFitsTrack, ghostTimeAtDistance, ghostVisual, loadBestGhost, loadRivalGhost, saveBestGhost,
   type GhostLap,
 } from './Ghost';
 import {
@@ -134,7 +134,7 @@ export class TimeTrial {
     const ghost: GhostLap = {
       format: 'slotcar-ghost', version: 1, mapId: this.mapId, mapName: this.mapName,
       driver: driver.name, colorIndex: driver.colorIndex, design: driver.design, setup: driver.setup,
-      lapTime: done.lapTime, date: Date.now(), frames: done.frames,
+      handling: HANDLING_VERSION, lapTime: done.lapTime, date: Date.now(), frames: done.frames,
     };
     this.best = ghost;
     saveBestGhost(ghost);

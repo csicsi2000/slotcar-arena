@@ -266,6 +266,9 @@ export interface CarState {
   position: number;
   /** Prevents the same contact from firing penalties every frame. */
   contactCooldown: number;
+  /** Clean-exit bookkeeping (see stepCleanExit in CarPhysics). */
+  cleanHold?: number;
+  exitBoost?: number;
   /** 0..1 accumulated tyre/mechanical wear; reduces grip. */
   wear: number;
   /** Seconds of reduced grip after a bump; also decays. */

@@ -122,6 +122,9 @@ export class OwnCarPredictor {
     }
     const car = this.car;
     if (target) {
+      // The clean-exit boost is not sent: the prediction keeps its own count.
+      target.cleanHold = car.cleanHold;
+      target.exitBoost = car.exitBoost;
       // Same physics, same inputs: the replayed state is the best estimate
       // there is, discrete lane state included. Adopt it, and keep the drawn
       // car where it was by parking the difference in the visual offsets.
@@ -369,6 +372,8 @@ export class OwnCarPredictor {
     car.prevS = car.s;
     car.speed = v.speed;
     car.lateral = v.lateral;
+    // A slide costs speed and drive, so the replay has to start from it.
+    car.slide = v.slide;
     car.inPit = v.inPit;
     car.deslotted = false;
     car.world = { ...v.world };

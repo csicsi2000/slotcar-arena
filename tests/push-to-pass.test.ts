@@ -287,7 +287,10 @@ describe('push-to-pass: DRS eligibility', () => {
     for (const c of [a, b]) { c.lap = 2; c.speed = 40; c.prevS = c.s; }
     let opened = false;
     for (let i = 0; i < 180; i++) {
-      race.update(DT, new Map([[1, held()], [0, held()]]));
+      // Flat out where the road allows it: held down through a bend, a car
+      // slides off long before the zone.
+      const drive = (c: CarState) => held(c.speed > track.cornerSpeedLimit(track.wrapS(c.s + 8)) ? 0 : 1);
+      race.update(DT, new Map([[1, drive(b)], [0, drive(a)]]));
       if (b.push === 'drs') opened = true;
     }
     expect(opened).toBe(true);

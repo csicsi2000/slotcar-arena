@@ -1,6 +1,12 @@
 import { sanitizeDesign, sanitizeSetup, type CarSetup, type CarVisual } from '../core/types';
 import type { TrackModel } from '../track/TrackModel';
 
+/**
+ * Bumped when the handling changes enough to move lap times. A best lap set
+ * on older handling may be out of reach, so it stops being the one to beat.
+ */
+export const HANDLING_VERSION = 2;
+
 /** Ghost frames are recorded this often (seconds). */
 export const GHOST_STEP = 1 / 30;
 
@@ -19,6 +25,8 @@ export interface GhostLap {
   design: number;
   setup: CarSetup;
   lapTime: number;
+  /** HANDLING_VERSION the lap was driven on; absent = before versions. */
+  handling?: number;
   /** When the lap was set (ms since epoch). */
   date: number;
   /** Packed frames: s0, lateral0, s1, lateral1, … every GHOST_STEP. s is
@@ -147,6 +155,7 @@ export function sanitizeGhost(raw: unknown): GhostLap | null {
     design: sanitizeDesign(r.design),
     setup: sanitizeSetup(r.setup),
     lapTime: r.lapTime,
+    ...(Number.isInteger(r.handling) ? { handling: r.handling } : {}),
     date: typeof r.date === 'number' ? r.date : 0,
     frames: r.frames,
   };
@@ -163,6 +172,7 @@ export function ghostFitsTrack(ghost: GhostLap, trackLength: number): boolean {
 }
 
 const OWN_KEY = (mapId: string) => `slotcar.ghost.${mapId}`;
+const OLD_KEY = (mapId: string) => `slotcar.ghost-old.${mapId}`;
 const RIVAL_KEY = (mapId: string) => `slotcar.ghost-rival.${mapId}`;
 
 function read(key: string): GhostLap | null {
@@ -181,9 +191,20 @@ function write(key: string, ghost: GhostLap | null): void {
   } catch { /* storage full or blocked */ }
 }
 
-/** Your personal best ghost on a circuit. */
-export const loadBestGhost = (mapId: string) => read(OWN_KEY(mapId));
-export const saveBestGhost = (ghost: GhostLap) => write(OWN_KEY(ghost.mapId), ghost);
+/** True when a lap was driven on the handling the game has now. */
+export const ghostIsCurrent = (ghost: GhostLap): boolean => ghost.handling === HANDLING_VERSION;
+
+/** Your personal best ghost on a circuit, set on today's handling. */
+export const loadBestGhost = (mapId: string): GhostLap | null => {
+  const ghost = read(OWN_KEY(mapId));
+  return ghost && ghostIsCurrent(ghost) ? ghost : null;
+};
+/** Save a new best. A best from older handling is moved aside, not lost. */
+export const saveBestGhost = (ghost: GhostLap): void => {
+  const old = read(OWN_KEY(ghost.mapId));
+  if (old && !ghostIsCurrent(old)) write(OLD_KEY(ghost.mapId), old);
+  write(OWN_KEY(ghost.mapId), ghost);
+};
 /** A ghost imported from a friend's file. */
 export const loadRivalGhost = (mapId: string) => read(RIVAL_KEY(mapId));
 export const saveRivalGhost = (ghost: GhostLap | null, mapId?: string) => write(RIVAL_KEY(ghost?.mapId ?? mapId ?? ''), ghost);

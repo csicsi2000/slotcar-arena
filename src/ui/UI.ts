@@ -196,6 +196,8 @@ export interface HUDData {
   maxSpeed: number;
   /** Share of the grip in use: 1 = the slide threshold. */
   gripLoad: number;
+  /** The boost for a clean corner exit is pulling. */
+  cleanExit: boolean;
   /** Two players share this screen: player 1 has the top half. */
   split?: boolean;
   /** Local car's slipstream (0..1) and bump-draft tandem (0..1). */
@@ -653,9 +655,10 @@ export class UI {
     const fill = data.gripLoad <= slideRatio ? (data.gripLoad / slideRatio) * 70
       : 70 + Math.min(1, (data.gripLoad - slideRatio) / (deslotRatio - slideRatio)) * 30;
     const zone = gripZone(data.gripLoad, slideRatio, deslotRatio);
-    setClass(gauge, `grip-gauge ${zone}`);
+    const exit = data.cleanExit && (zone === 'easy' || zone === 'sweet');
+    setClass(gauge, `grip-gauge ${exit ? 'exit' : zone}`);
     setStyle(this.hudById('hud-grip-fill')!, 'width', `${fill.toFixed(1)}%`);
-    setText(this.hudById('hud-grip-label')!, zone === 'danger' ? 'LIFT!' : zone === 'slide' ? 'SLIDING' : 'GRIP');
+    setText(this.hudById('hud-grip-label')!, zone === 'danger' ? 'LIFT!' : zone === 'slide' ? 'SLIDING' : exit ? 'CLEAN EXIT' : 'GRIP');
     gauge.setAttribute('aria-valuenow', String(Math.round(fill)));
   }
 

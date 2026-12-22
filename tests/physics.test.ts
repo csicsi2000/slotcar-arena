@@ -883,10 +883,10 @@ describe('deslot and recovery', () => {
       if (Math.abs(sample.curvature) > Math.abs(track.sampleAt(bendS).curvature)) bendS = sample.s;
     }
     const car = createCar(0, 'P1', 0, track, bendS, 0);
-    // A quarter of a second at 1.55x the corner target is under the
+    // A quarter of a second at 1.3x the corner target is under the
     // instant-deslot threshold and builds less slide than the mid-slide
     // deslot needs — spikes that short are forgiven.
-    car.speed = track.cornerSpeedLimit(bendS) * 1.55;
+    car.speed = track.cornerSpeedLimit(bendS) * 1.3;
     const ctx = makeCtx(track, [car]);
     for (let i = 0; i < 15; i++) stepCar(car, input(), 1 / 60, ctx);
     expect(car.deslotted).toBe(false);
