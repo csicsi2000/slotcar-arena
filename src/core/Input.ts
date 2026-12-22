@@ -130,7 +130,8 @@ export class InputController {
       void motor.playEffect('dual-rumble', {
         duration: ms, strongMagnitude: clamp(level > 0.6 ? level : level * 0.35, 0, 1), weakMagnitude: clamp(level, 0, 1),
       })?.catch(() => { /* pad unplugged, or no motors */ });
-    } else if (!pad && player === 0 && document.documentElement.classList.contains('mobile-ui')) {
+    } else if (!pad && player === 0 && navigator.userActivation?.hasBeenActive !== false
+      && document.documentElement.classList.contains('mobile-ui')) {
       // A phone has one speed: longer pulses feel stronger.
       navigator.vibrate?.(Math.round(ms * (0.15 + 0.5 * level)));
     }

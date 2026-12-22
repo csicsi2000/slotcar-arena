@@ -404,7 +404,7 @@ export class Environment {
     // Brighter than white: these bloom.
     lampMat.color.multiplyScalar(2.4);
     const haloMat = new THREE.SpriteMaterial({
-      map: glowTexture(), color: 0xffd89a, transparent: true,
+      map: glowTexture(), color: 0xffd89a, transparent: true, opacity: 0.5, // bloom adds the rest
       blending: THREE.AdditiveBlending, depthWrite: false,
     });
     this.disposables.push(poleGeo, baseGeo, armGeo, poleMat, lampGeo, lampMat, haloMat, haloMat.map!);

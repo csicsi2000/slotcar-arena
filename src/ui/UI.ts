@@ -196,6 +196,8 @@ export interface HUDData {
   maxSpeed: number;
   /** Share of the grip in use: 1 = the slide threshold. */
   gripLoad: number;
+  /** Two players share this screen: player 1 has the top half. */
+  split?: boolean;
   /** Local car's slipstream (0..1) and bump-draft tandem (0..1). */
   draft: number;
   tandem: number;
@@ -634,6 +636,7 @@ export class UI {
     if (data.speed > 2 || data.deslotted) this.lastMoved = now;
     const driving = live && !data.spectating && (type !== 'practice' || now - this.lastMoved < 4000);
     this.hud.classList.toggle('driving', driving);
+    this.hud.classList.toggle('split', !!data.split);
     if (!driving) this.setSessionOpen(false);
     if (data.lap >= 2) this.hud.classList.add('knows-controls');
   }

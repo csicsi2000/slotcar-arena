@@ -23,6 +23,7 @@ export class RaceSense {
   private wasFalling = false;
   private lastPosition = 0;
   private stop = 0;
+  private secondOff = false;
 
   constructor(private sound: SoundManager, private input: InputController) {}
 
@@ -46,6 +47,14 @@ export class RaceSense {
     const held = Math.min(dt, this.stop);
     this.stop -= held;
     return held * HIT_STOP_SCALE + (dt - held);
+  }
+
+  /** Split screen: player 2 shares the speakers but has a pad of their own. */
+  secondDriver(car: CarVisual | undefined): void {
+    if (!car) return;
+    if (car.deslotted && !this.secondOff) this.input.rumble(1, 1, 260);
+    else if (!car.deslotted) this.input.rumble(1, gripRumble(car.gripLoad, car.slide, car.speed), 90);
+    this.secondOff = car.deslotted;
   }
 
   /** Nothing to hear: a menu, a replay, no car. */

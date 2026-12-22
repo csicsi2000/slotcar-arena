@@ -726,6 +726,9 @@ export class Game {
     this.updateHorns(active, driven);
     if (active && driven && this.snapshot) this.sense.update(real, driven, view?.cars ?? this.snapshot.cars, this.track);
     else this.sense.silence(real);
+    if (active && this.snapshot && this.localIds().length > 1) {
+      this.sense.secondDriver(this.snapshot.cars.find((c) => c.id === P2_ID));
+    }
 
     if (this.snapshot) {
       if (this.role === 'guest') this.playSessionSounds(this.snapshot);
@@ -1167,6 +1170,7 @@ export class Game {
       speed: local?.speed ?? 0,
       maxSpeed: PHYSICS.maxSpeed,
       gripLoad: driven?.gripLoad ?? 0,
+      split: mine.length > 1,
       draft: local?.draft ?? 0,
       tandem: local?.tandem ?? 0,
       ...this.safetyHud(snap),

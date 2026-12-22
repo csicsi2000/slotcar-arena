@@ -43,3 +43,5 @@ html.mobile-ui .grip-gauge { width: min(150px, 20vw); bottom: 100px; }
 html.mobile-ui .grip-gauge span { font-size: 10px; }
 /* First lap: the controls card is still there, so the gauge sits above it. */
 html:not(.mobile-ui) .hud:not(.knows-controls) .grip-gauge { bottom: 226px; }
+/* Split screen: player 1's gauge belongs in the top half. */
+html:not(.mobile-ui) .hud.split .grip-gauge { bottom: calc(50% + 14px); }
