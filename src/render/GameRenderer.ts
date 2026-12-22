@@ -283,8 +283,10 @@ export class GameRenderer {
     // The 3D gantry mirrors the F1 start procedure light for light.
     this.trackRenderer?.setStartLights(startLights);
     const views = this.split ? 2 : 1;
+    const phone = document.documentElement.classList.contains('mobile-ui');
     for (let i = 0; i < views; i++) {
       const camera = this.cameras[i];
+      camera.raised = phone;
       camera.setMode(camModes[i] ?? camModes[0]);
       // Once our own car has finished and been lifted off, the camera follows
       // the best-placed car still racing instead.

@@ -29,6 +29,20 @@ describe('CameraController', () => {
     expect(cam.toggle()).toBe('follow');
   });
 
+  it('frames the car higher on a phone, clear of the lap panel', () => {
+    const track = makeTrack();
+    const screenY = (raised: boolean) => {
+      const cam = new CameraController(2.1);
+      cam.setTrack(track);
+      cam.raised = raised;
+      for (let i = 0; i < 240; i++) cam.update(1 / 60, car(5, 0, 0, 0, track));
+      cam.camera.updateMatrixWorld();
+      const at = track.pointAt(5, 0);
+      return new THREE.Vector3(at.x, track.surfaceY(5, 0), at.z).project(cam.camera).y;
+    };
+    expect(screenY(true)).toBeGreaterThan(screenY(false) + 0.2);
+  });
+
   it('zooms the overview and the follow camera independently', () => {
     const cam = new CameraController(1.6);
     cam.setMode('overview');

@@ -30,6 +30,8 @@ export class CameraController {
   private heliAngle = 0;
   /** Dynamic camera (speed lens, corner swing, shake). Off = reduced motion. */
   motion = true;
+  /** Phone layout: the lap panel sits bottom centre, so frame the car higher. */
+  raised = false;
   /** Eased 0..1 pace that opens the lens and drops the camera back. */
   private pace = 0;
   /** 0..1 shake energy; the picture moves with its square and it dies out fast. */
@@ -313,7 +315,7 @@ export class CameraController {
         // Scale the look-ahead too, so the car keeps the same place on screen
         // while zooming instead of sliding off the bottom when close in.
         const lead = 7 * this.followZoom;
-        lookAt = new THREE.Vector3(pos.x + fx * lead, ground + 1.1, pos.z + fz * lead);
+        lookAt = new THREE.Vector3(pos.x + fx * lead, ground + 1.1 - (this.raised ? 1.9 * this.followZoom : 0), pos.z + fz * lead);
         if (this.crash) {
           const out = this.crash.side * 3.2 * this.followZoom;
           desired.x += -fz * out;
