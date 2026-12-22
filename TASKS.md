@@ -240,6 +240,7 @@ Each new layout should feel unlike the existing GP polygons, figure-eights, tref
 - [ ] Assist modes (steering assist, throttle limiter) for younger/new players.
 - [ ] Localization/i18n.
 - [ ] Music and positional audio.
-- [ ] Mobile haptics on lights-out, deslot and pit entry.
+- [x] Haptics: gamepads and phones shake as grip runs out and on a deslot (Settings → Vibration).
+- [ ] Haptics on lights-out and pit entry.
 - [ ] Low-rate spectator/TV stream with camera control, reusing party mode.
 - [ ] Steward/incident report: turn contact events into an investigation/penalty queue and a post-race report instead of instant +5 s.

@@ -41,6 +41,33 @@ export function hornLevel(own: boolean, distance: number): number {
   return clamp(1 / (1 + distance / 22), 0.08, 0.8);
 }
 
+/** Another car as this listener hears it. */
+export interface RivalSound {
+  id: number;
+  /** Metres away, and how fast that is shrinking (m/s, + = coming closer). */
+  distance: number;
+  approach: number;
+  speed: number;
+  /** -1 hard left … 1 hard right. */
+  pan: number;
+}
+
+/** Motor loudness of a rival at a distance: beside you, clearly there; gone by 90 m. */
+export function rivalLevel(distance: number): number {
+  if (!Number.isFinite(distance) || distance > 90) return 0;
+  const near = 1 / (1 + (distance / 9) ** 2);
+  return near * (1 - distance / 90);
+}
+
+/** Pitch of a passing motor. Stretched beyond real physics (a slower speed of
+ * sound), because the drop as a car goes by is the whole thrill of it. */
+export function dopplerFactor(approach: number): number {
+  return clamp(1 / (1 - clamp(approach, -60, 60) / 210), 0.72, 1.4);
+}
+
+interface RivalVoice { osc: OscillatorNode; filter: BiquadFilterNode; gain: GainNode; pan: StereoPannerNode; id: number | null }
+const RIVAL_VOICES = 4;
+
 /** Mixer levels, each 0..1 (1 = the designed level). */
 export interface SoundLevels {
   master: number;
@@ -72,6 +99,11 @@ export class SoundManager {
   private noiseBuffer?: AudioBuffer;
   /** One voice per horn sound in use, built the first time it sounds. */
   private hornVoices = new Map<HornId, GainNode>();
+  /** Motors of the nearest rivals. */
+  private rivals: RivalVoice[] = [];
+  private crowdGain?: GainNode;
+  /** 0..1 excitement of the crowd, dying down over a couple of seconds. */
+  private excitement = 0;
   /** Push-to-pass layer: a bright motor overtone while boosting and an air
    * rush while the DRS flap is open. */
   private boostOsc?: OscillatorNode;
@@ -211,6 +243,37 @@ export class SoundManager {
       air.connect(airFilter).connect(airGain).connect(this.engineBus);
       air.start();
       this.airGain = airGain;
+
+      for (let i = 0; i < RIVAL_VOICES; i++) {
+        const osc = ctx.createOscillator();
+        osc.type = 'sawtooth';
+        // Slightly apart, so a pack never sums into one big buzz.
+        osc.detune.value = (i - 1.5) * 9;
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.Q.value = 2;
+        const gain = ctx.createGain();
+        gain.gain.value = 0;
+        const pan = ctx.createStereoPanner();
+        osc.connect(filter).connect(gain).connect(pan).connect(this.engineBus);
+        osc.start();
+        this.rivals.push({ osc, filter, gain, pan, id: null });
+      }
+
+      // The crowd: a band of noise about where a few hundred voices sit.
+      const crowd = ctx.createBufferSource();
+      crowd.buffer = buffer;
+      crowd.loop = true;
+      crowd.playbackRate.value = 0.6;
+      const crowdFilter = ctx.createBiquadFilter();
+      crowdFilter.type = 'bandpass';
+      crowdFilter.frequency.value = 760;
+      crowdFilter.Q.value = 0.9;
+      const crowdGain = ctx.createGain();
+      crowdGain.gain.value = 0;
+      crowd.connect(crowdFilter).connect(crowdGain).connect(this.fxBus);
+      crowd.start();
+      this.crowdGain = crowdGain;
     } catch (err) {
       console.warn('Audio unavailable', err);
     }
@@ -292,6 +355,72 @@ export class SoundManager {
     if (kind) this.pushAt = ctx.currentTime;
   }
 
+  /** The rivals' motors this frame; an empty list silences them. */
+  setRivals(list: RivalSound[]): void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') return;
+    const t = ctx.currentTime;
+    const heard = list.filter((r) => rivalLevel(r.distance) > 0)
+      .sort((a, b) => a.distance - b.distance).slice(0, RIVAL_VOICES);
+    // A car keeps its voice while it is heard, so no motor jumps in pitch.
+    for (const voice of this.rivals) if (!heard.some((r) => r.id === voice.id)) voice.id = null;
+    for (const r of heard) {
+      if (this.rivals.some((v) => v.id === r.id)) continue;
+      const free = this.rivals.find((v) => v.id === null);
+      if (free) free.id = r.id;
+    }
+    for (const voice of this.rivals) {
+      const r = heard.find((h) => h.id === voice.id);
+      if (!r) {
+        voice.gain.gain.setTargetAtTime(0, t, 0.08);
+        continue;
+      }
+      const revs = (56 + r.speed * 5.7) * dopplerFactor(r.approach);
+      voice.osc.frequency.setTargetAtTime(revs, t, 0.04);
+      voice.filter.frequency.setTargetAtTime(420 + r.speed * 26, t, 0.06);
+      voice.gain.gain.setTargetAtTime(0.13 * rivalLevel(r.distance), t, 0.05);
+      voice.pan.pan.setTargetAtTime(clamp(r.pan, -1, 1) * 0.85, t, 0.05);
+    }
+  }
+
+  /** The crowd this frame: `near` 0..1 is how close the stands are. */
+  crowd(near: number, dt: number): void {
+    this.excitement = Math.max(0, this.excitement - dt * 0.45);
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const level = clamp(near, 0, 1) * 0.045 + this.excitement * (0.05 + 0.1 * clamp(near, 0, 1));
+    this.crowdGain?.gain.setTargetAtTime(level, this.ctx.currentTime, 0.18);
+  }
+
+  /** Something worth shouting about: a pass, a crash, the flag. */
+  cheer(amount: number): void {
+    this.excitement = clamp(this.excitement + amount, 0, 1);
+  }
+
+  /** Tyres over a joint between track pieces: a quick double tick. */
+  joint(speedFrac: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.enabled || ctx.state !== 'running' || !this.noiseBuffer) return;
+    const gap = clamp(0.09 - speedFrac * 0.05, 0.03, 0.09);
+    for (const [i, level] of [1, 0.7].entries()) this.tick(ctx.currentTime + i * gap, 2100 + speedFrac * 900, 0.05 * level * (0.4 + speedFrac * 0.6), 0.018);
+  }
+
+  /** One short click of filtered noise. */
+  private tick(at: number, freq: number, level: number, length: number): void {
+    const ctx = this.ctx!;
+    const source = ctx.createBufferSource();
+    source.buffer = this.noiseBuffer!;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = freq;
+    filter.Q.value = 1.6;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(level, at);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + length);
+    source.connect(filter).connect(gain).connect(this.fxBus!);
+    source.start(at, Math.random() * 0.8);
+    source.stop(at + length + 0.01);
+  }
+
   /** Horn loudness this frame, 0 (silent) … 1 (your own horn). */
   horn(level: number): void {
     this.hornMix({ classic: level });
@@ -358,7 +487,7 @@ export class SoundManager {
     return gain;
   }
 
-  play(name: 'click' | 'countdown' | 'light' | 'go' | 'crash' | 'penalty' | 'lane' | 'finish'): void {
+  play(name: 'click' | 'countdown' | 'light' | 'go' | 'crash' | 'penalty' | 'lane' | 'finish' | 'boost', volume = 1): void {
     const ctx = this.ctx;
     if (!ctx || !this.enabled || ctx.state !== 'running') return;
     const now = ctx.currentTime;
@@ -371,7 +500,7 @@ export class SoundManager {
       filter.frequency.setValueAtTime(2600, now);
       filter.frequency.exponentialRampToValueAtTime(180, now + 0.35);
       const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.5, now);
+      gain.gain.setValueAtTime(0.5 * volume, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
       source.connect(filter).connect(gain).connect(this.fxBus!);
       source.start(now);
@@ -382,17 +511,19 @@ export class SoundManager {
       thud.frequency.setValueAtTime(150, now);
       thud.frequency.exponentialRampToValueAtTime(48, now + 0.22);
       const thudGain = ctx.createGain();
-      thudGain.gain.setValueAtTime(0.32, now);
+      thudGain.gain.setValueAtTime(0.42 * volume, now);
       thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
       thud.connect(thudGain).connect(this.fxBus!);
       thud.start(now);
       thud.stop(now + 0.28);
+      // Shards of bodywork skittering off.
+      for (let i = 0; i < 6; i++) this.tick(now + 0.08 + Math.random() * 0.45, 2400 + Math.random() * 2600, 0.12 * volume, 0.03);
       return;
     }
 
     const notes: Record<typeof name, number[]> = {
       click: [680], countdown: [880], light: [540], go: [1180], penalty: [230, 180],
-      lane: [520, 760], finish: [660, 880, 1180],
+      lane: [520, 760], boost: [620, 930], finish: [660, 880, 1180],
     };
     notes[name].forEach((freq, i) => {
       const osc = ctx.createOscillator();
@@ -402,7 +533,7 @@ export class SoundManager {
       const start = now + i * 0.09;
       const duration = name === 'go' ? 0.32 : name === 'finish' ? 0.22 : 0.09;
       gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.exponentialRampToValueAtTime(0.3, start + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.3 * volume, start + 0.012);
       gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
       osc.connect(gain).connect(this.fxBus!);
       osc.start(start);

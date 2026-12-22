@@ -56,6 +56,8 @@ The **box lane** is modelled as a real extra lane: hold lane change at the paint
 
 The camera starts in **follow view** behind your car; press **C** / **Y** or the view button to switch to the tabletop overview, and again for the **cockpit view** — the camera sits inside your driver's helmet and is bolted to the car: the car stays perfectly still in the picture however fast you go, and the world pitches with the bridge gradients, banks with the car's weight transfer and swings with the drift around it. Press **C** once more to return to the follow view.
 
+The follow camera reacts to the driving: the lens opens and the camera drops back as you gain speed, tightens when you lift, and looks into the bend ahead. When you deslot, the moment holds for a blink (solo only), parts fly off, and the camera watches the tumble until a giant marshal's hand puts the car back in its slot. *Settings → Motion: Reduced* turns all of this movement off.
+
 ### Physics
 
 Corners have a radius-based grip limit. Grip demand combines corner curvature, the abruptness of corner entry, and the extra lateral load of a lane change; available grip falls with tyre wear and briefly after a bump (it cools off over a few clean seconds). Track curvature is smoothed in metres so spline wiggle cannot become fake grip demand — deslotting is caused by real corners, not jitter. Like a real **Carrera Digital 124**, the car pivots on its guide pin long before it lets go: as soon as a corner eats into the grip budget the tail starts stepping out and the car visibly drifts through the bend, more and more the faster you take it — the same curve drives the body yaw, the roll, the tyre smoke and the cockpit camera, so what you see, hear and feel always agree. Exceed the limit and the car deslots; brief spikes are forgiven, sustained abuse is not. The tyre screech starts at about half the grip budget and rises to a scream as the limit nears, so you always hear it coming — and the rear wheels shed tyre smoke over the same curve, from a faint haze when the car is merely flirting with its limit to a proper plume when it is sliding. A deslot means waiting for the marshal: the car drops back on (or onto the table if it fell off a bridge) and is put back into its slot automatically after a moment — there is no manual recovery, so coming off always costs the same fixed time. Collisions (especially during a lane change) cost 5 seconds, and a heavy hit can knock the other car off, adding another penalty. A deslot during a race automatically deploys the safety car from its bay.
@@ -122,6 +124,14 @@ Behind both, the host records what happens in a race as **structured events**: l
 ### Car setup
 
 In the menu profile: **magnet** (strong = more corner grip, faster tyre wear, slightly lower top speed) and **gearing** (short = quicker acceleration, long = higher top speed). Sent to the host in multiplayer.
+
+### Driving HUD
+
+While you drive, the Practice / Qualify / Race / Skip buttons fold into one **Session** button, and the controls card goes away after your first lap (the **Controls** button still opens the full list). The **grip gauge** under the car shows how much of its grip you are using: green is the fast zone, the white mark is where the car starts to slide, red means lift now. The same signal shakes a gamepad (or a phone) as grip runs out. *Settings* has switches for vibration and for the on-screen throttle lever on desktop.
+
+### Look of the set
+
+The track is built from plastic pieces, with visible joints you can hear the car click over, metal rails, a rubbered-in line that is darker in the bends, and skid marks that stay until the next grid. *Settings → Setting* moves the whole circuit from the countryside to the floor of a **living room**; both are identical to drive. On High graphics, dusk and night circuits glow (bloom), and the sky lights and reflects in the cars.
 
 ### Settings and tutorial
 
@@ -236,7 +246,7 @@ Tracks are saved to `localStorage` and appear in **Track Library** and on the ma
 
 ## Sounds
 
-All audio is synthesised with the Web Audio API — engine note that follows speed and throttle, tyre squeal while sliding, a two-tone horn, lane-change clicks, collision bangs, countdown beeps, safety-car siren and a finish jingle. No sound files are downloaded. Use the **Sound** button to mute/unmute.
+All audio is synthesised with the Web Audio API — engine note that follows speed and throttle, tyre squeal while sliding, a two-tone horn, rival cars passing with a pitch drop, clicks over the track joints, a crowd by the start line, lane-change clicks, collision bangs, countdown beeps, safety-car siren and a finish jingle. No sound files are downloaded. Use the **Sound** button to mute/unmute.
 
 ---
 

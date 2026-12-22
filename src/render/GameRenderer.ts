@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { CameraMode, CarVisual, SafetyCarState } from '../core/types';
-import { skidIntensity } from '../core/types';
+import { CAR_COLORS, driftAngle, skidIntensity } from '../core/types';
 import { TrackModel } from '../track/TrackModel';
 import { CameraController } from './CameraController';
 import { CarRenderer } from './CarRenderer';
@@ -8,6 +8,11 @@ import { Environment } from './Environment';
 import { SmokeSystem } from './SmokeSystem';
 import { AdaptiveQuality } from './AdaptiveQuality';
 import { TrackRenderer } from './TrackRenderer';
+import { SkidMarks } from './SkidMarks';
+import { Debris } from './Debris';
+import { PostFx } from './PostFx';
+import type { Setting } from './Environment';
+import { PHYSICS } from '../physics/CarPhysics';
 import type { DirectorCall } from '../game/Broadcast';
 
 /** Owns the WebGL scene and produces smooth visuals from authoritative state. */
@@ -35,6 +40,16 @@ export class GameRenderer {
   private environment: Environment;
   private carRenderer = new CarRenderer();
   private smoke = new SmokeSystem();
+  private skids = new SkidMarks();
+  private debris = new Debris();
+  /** Bloom, made the first time a dusk or night circuit needs it. */
+  private post: PostFx | null = null;
+  /** The sky (or room) baked into a reflection map for paint and chrome. */
+  private skyLight: THREE.WebGLRenderTarget | null = null;
+  /** Per car, last frame's state: what just happened to it? */
+  private moments = new Map<number, { off: boolean; falling: boolean; x: number; z: number }>();
+  /** Per view: what the sun's shadow map is centred on. */
+  private shadowAim: ({ x: number; z: number; heading: number } | null)[] = [null, null];
   /** Per-car emission budget so smoke rate is frame-rate independent. */
   private smokeCarry = new Map<number, number>();
   private safetyCar = CarRenderer.createSafetyCar();
@@ -68,6 +83,9 @@ export class GameRenderer {
     this.scene.add(this.environment.group);
     this.scene.add(this.carRenderer.group);
     this.scene.add(this.smoke.group);
+    this.scene.add(this.skids.mesh);
+    this.scene.add(this.debris.mesh);
+    this.renderer.info.autoReset = false;
     this.scene.add(this.safetyCar.group);
     this.resize();
   }
@@ -91,7 +109,7 @@ export class GameRenderer {
       this.trackRenderer.group.removeFromParent();
       this.trackRenderer.dispose();
     }
-    this.trackRenderer = new TrackRenderer(track, track.map.theme);
+    this.trackRenderer = new TrackRenderer(track, track.map.theme, this.environment.setting === 'room');
     this.trackRenderer.setDrsVisible(this.drsMarkers);
     this.scene.add(this.trackRenderer.group);
     this.carRenderer.setNight(track.map.theme === 'night');
@@ -101,6 +119,48 @@ export class GameRenderer {
     track.obstacles = [...this.trackRenderer.props.solids];
     for (const camera of this.cameras) camera.setTrack(track);
     this.smokeCarry.clear();
+    this.clearMarks();
+    this.bakeSkyLight();
+  }
+
+  /** Wipe skid marks, debris and half-finished marshals (a new session). */
+  clearMarks(): void {
+    this.skids.clear();
+    this.debris.clear();
+    this.moments.clear();
+    this.carRenderer.resetHands();
+  }
+
+  /** Lay the set out in the countryside or on a living-room floor. */
+  setSetting(setting: Setting): void {
+    if (this.environment.setting === setting) return;
+    this.environment.setting = setting;
+    if (this.track) this.loadTrack(this.track);
+  }
+
+  /** Speed lens, corner swing and shake; off for reduced motion. */
+  setMotion(on: boolean): void {
+    for (const camera of this.cameras) camera.motion = on;
+  }
+
+  /**
+   * Render the surroundings once into a blurred cube map that lights every
+   * material. Without it metallic paint has nothing to reflect and goes
+   * nearly black away from the sun.
+   */
+  private bakeSkyLight(): void {
+    const shown = this.scene.children.filter((o) => o.visible && o !== this.environment.group);
+    for (const o of shown) o.visible = false;
+    this.scene.environment = null;
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const baked = pmrem.fromScene(this.scene, 0.02, 0.1, 3000);
+    pmrem.dispose();
+    for (const o of shown) o.visible = true;
+    this.skyLight?.dispose();
+    this.skyLight = baked;
+    this.scene.environment = baked.texture;
+    const theme = this.track?.map.theme ?? 'day';
+    this.scene.environmentIntensity = theme === 'night' ? 1.15 : theme === 'dusk' ? 1.15 : 0.6;
   }
 
   /** Player 1's camera (the only one outside split screen). */
@@ -217,6 +277,8 @@ export class GameRenderer {
     this.carRenderer.sync(visuals, ids, this.track!, this.time);
     this.emitTyreSmoke(visuals, dt);
     this.smoke.update(dt);
+    this.trackMoments(visuals, ids, dt);
+    this.debris.update(dt);
     if (safety) this.updateSafetyCar(safety);
     // The 3D gantry mirrors the F1 start procedure light for light.
     this.trackRenderer?.setStartLights(startLights);
@@ -234,11 +296,53 @@ export class GameRenderer {
         : undefined;
       camera.update(dt, focus, other);
       this.cockpitIds[i] = camera.mode === 'driver' && focus ? focus.id : null;
+      if (focus && camera.mode !== 'overview') {
+        const at = focus.deslotted ? focus.world : this.track!.pointAt(focus.s, focus.lateral);
+        this.shadowAim[i] = { x: at.x, z: at.z, heading: this.track!.headingAt(focus.s) };
+      } else this.shadowAim[i] = null;
       if (i === 0 && focus) {
         const pos = focus.deslotted ? focus.world : this.track!.pointAt(focus.s, focus.lateral);
         this.environment.update(pos);
       }
     }
+  }
+
+  /** Spot the frame a car leaves its slot or lands, and make it felt. */
+  private trackMoments(visuals: CarVisual[], ids: number[], dt: number): void {
+    const track = this.track;
+    if (!track) return;
+    for (const v of visuals) {
+      if (v.ghost) continue;
+      const at = v.deslotted ? v.world : track.pointAt(v.s, v.lateral);
+      const was = this.moments.get(v.id);
+      const vx = was && dt > 0 ? (at.x - was.x) / dt : 0;
+      const vz = was && dt > 0 ? (at.z - was.z) / dt : 0;
+      if (was && v.deslotted) {
+        const views = ids.map((id, i) => (id === v.id ? i : -1)).filter((i) => i >= 0);
+        const paint = CAR_COLORS[v.colorIndex % CAR_COLORS.length];
+        const y = v.worldY ?? 0;
+        if (!was.off) {
+          this.debris.burst(at.x, y, at.z, vx * 0.6, vz * 0.6, paint, 16);
+          for (const i of views) this.cameras[i]?.shake(0.75);
+        } else if (was.falling && !v.falling) {
+          this.debris.burst(at.x, y, at.z, 0, 0, paint, 8);
+          for (const i of views) this.cameras[i]?.shake(0.5);
+        }
+      }
+      this.moments.set(v.id, { off: v.deslotted, falling: v.falling, x: at.x, z: at.z });
+      const intensity = v.deslotted || v.parked ? 0 : skidIntensity(v.slide, v.gripLoad, v.speed);
+      // Rubber only goes down once the tyres are really scrubbing.
+      if (intensity < 0.55 || v.speed < 8) this.skids.lift(v.id);
+      else {
+        const yaw = driftAngle(track.curvatureAt(v.s), v.slide, v.gripLoad, v.speed, PHYSICS.maxSpeed);
+        this.skids.mark(v.id, track, v.s, v.lateral, yaw, (intensity - 0.55) / 0.45);
+      }
+    }
+  }
+
+  /** Jolt player `i`'s picture: a bump from another car. */
+  shake(i: number, amount: number): void {
+    this.cameras[i]?.shake(amount);
   }
 
   /**
@@ -314,10 +418,33 @@ export class GameRenderer {
     const now = performance.now();
     if (this.lastRenderAt) this.sampleFrame(now - this.lastRenderAt);
     this.lastRenderAt = now;
+    this.renderer.info.reset();
+    this.drawViews();
+    this.skids.flushed();
+  }
+
+  /** Bloom only where there is light to bloom, and only with power to spare. */
+  private get bloomStrength(): number {
+    if (this.quality !== 'high' || this.adaptive.level > 0) return 0;
+    const theme = this.track?.map.theme;
+    return theme === 'night' ? 0.6 : theme === 'dusk' ? 0.35 : 0;
+  }
+
+  private drawViews(): void {
+    this.environment.aimShadow(this.shadowAim[0], this.shadowAim[0]?.heading);
     if (!this.split) {
       this.carRenderer.setCockpit(this.cockpitIds[0]);
       this.renderer.setScissorTest(false);
       this.renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+      const bloom = this.bloomStrength;
+      if (bloom > 0) {
+        if (!this.post) {
+          this.post = new PostFx(this.renderer, this.scene, this.cameras[0].camera, this.antialias);
+          this.post.setSize(Math.max(1, window.innerWidth), Math.max(1, window.innerHeight));
+        }
+        this.post.render(this.cameras[0].camera, bloom);
+        return;
+      }
       this.renderer.render(this.scene, this.cameras[0].camera);
       return;
     }
@@ -332,6 +459,7 @@ export class GameRenderer {
       this.renderer.setViewport(0, y, w, height);
       this.renderer.setScissor(0, y, w, height);
       this.carRenderer.setCockpit(this.cockpitIds[i]);
+      this.environment.aimShadow(this.shadowAim[i], this.shadowAim[i]?.heading);
       this.renderer.render(this.scene, this.cameras[i].camera);
     }
     this.renderer.setScissorTest(false);
@@ -341,6 +469,7 @@ export class GameRenderer {
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
     this.renderer.setSize(w, h, false);
+    this.post?.setSize(w, h);
     const viewH = this.split ? h / 2 : h;
     for (const camera of this.cameras) camera.resize(w / viewH);
   }
@@ -353,6 +482,10 @@ export class GameRenderer {
   dispose(): void {
     this.carRenderer.dispose();
     this.smoke.dispose();
+    this.skids.dispose();
+    this.debris.dispose();
+    this.post?.dispose();
+    this.skyLight?.dispose();
     this.safetyCar.dispose();
     this.trackRenderer?.dispose();
     this.environment.dispose();

@@ -48,6 +48,12 @@ export interface GameSettings {
   uiScale: number;
   /** Bold, numbered car markers that never rely on colour alone. */
   contrastMarkers: boolean;
+  /** Controller and phone vibration. */
+  vibration: boolean;
+  /** Show the on-screen throttle and horn on desktop too. */
+  screenControls: boolean;
+  /** Where the track is laid out: open country, or a living-room floor. */
+  scenery: 'landscape' | 'room';
   /** Hide emoji reactions (and the bar that sends them) on this screen. */
   hideReactions: boolean;
 }
@@ -92,6 +98,9 @@ export function defaultSettings(): GameSettings {
     reduceMotion: 'auto',
     uiScale: 1,
     contrastMarkers: false,
+    vibration: true,
+    screenControls: false,
+    scenery: 'landscape',
     hideReactions: false,
   };
 }
@@ -163,6 +172,9 @@ export function sanitizeSettings(raw: unknown): GameSettings {
     reduceMotion: r.reduceMotion === 'on' || r.reduceMotion === 'off' ? r.reduceMotion : 'auto',
     uiScale: UI_SCALES.includes(r.uiScale) ? r.uiScale : 1,
     contrastMarkers: r.contrastMarkers === true,
+    vibration: r.vibration !== false,
+    screenControls: r.screenControls === true,
+    scenery: r.scenery === 'room' ? 'room' : 'landscape',
     hideReactions: r.hideReactions === true,
   };
 }

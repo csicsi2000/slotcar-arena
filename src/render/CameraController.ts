@@ -3,6 +3,7 @@ import type { CameraMode, CarVisual } from '../core/types';
 import { clamp, driftAngle, lerp } from '../core/types';
 import type { TrackModel } from '../track/TrackModel';
 import { PHYSICS } from '../physics/CarPhysics';
+import { paceOf } from '../core/Feel';
 import { cockpitEye, styleOf } from './CarRenderer';
 import type { BroadcastShot } from '../game/Broadcast';
 
@@ -27,6 +28,16 @@ export class CameraController {
   /** Trackside camera: where it stands, the arc length it covers, whose car it waits for. */
   private tv: { pos: THREE.Vector3; s: number; carId: number } | null = null;
   private heliAngle = 0;
+  /** Dynamic camera (speed lens, corner swing, shake). Off = reduced motion. */
+  motion = true;
+  /** Eased 0..1 pace that opens the lens and drops the camera back. */
+  private pace = 0;
+  /** 0..1 shake energy; the picture moves with its square and it dies out fast. */
+  private trauma = 0;
+  private shakeTime = 0;
+  private shakeOffset = new THREE.Vector3();
+  /** Direction the followed car was heading when it left the slot. */
+  private crash: { id: number; angle: number; side: number } | null = null;
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(48, aspect, 0.1, 1200);
@@ -53,6 +64,26 @@ export class CameraController {
       // Start each follow session at the default, readable zoom.
       if (mode === 'follow') this.followZoom = 1;
     }
+  }
+
+  /** Knock the camera (0..1). Ignored with reduced motion. */
+  shake(amount: number): void {
+    if (this.motion) this.trauma = Math.min(1, this.trauma + amount);
+  }
+
+  private applyShake(dt: number): void {
+    if (this.trauma <= 0) return;
+    this.trauma = this.motion ? Math.max(0, this.trauma - dt * 1.9) : 0;
+    this.shakeTime += dt;
+    const t = this.shakeTime;
+    const power = this.trauma * this.trauma * (this.mode === 'driver' ? 0.09 : 0.5);
+    // Two incommensurate sines per axis: jittery, but smooth at any frame rate.
+    this.shakeOffset.set(
+      (Math.sin(t * 61) + Math.sin(t * 97 + 1)) * 0.5 * power,
+      (Math.sin(t * 71 + 2) + Math.sin(t * 113 + 4)) * 0.5 * power,
+      (Math.sin(t * 67 + 3) + Math.sin(t * 103 + 5)) * 0.5 * power,
+    );
+    this.camera.position.add(this.shakeOffset);
   }
 
   /** Cycle through the three views: follow → cockpit → overview. */
@@ -206,6 +237,20 @@ export class CameraController {
 
   update(dt: number, focus?: CarVisual, other?: CarVisual): void {
     if (!this.track) return;
+    // The shake is laid over the camera's own path, so take last frame's off
+    // before easing from it.
+    this.camera.position.sub(this.shakeOffset);
+    this.shakeOffset.set(0, 0, 0);
+    this.frameShot(dt, focus, other);
+    this.applyShake(dt);
+  }
+
+  private frameShot(dt: number, focus?: CarVisual, other?: CarVisual): void {
+    if (!this.track) return;
+    const pace = this.motion && focus && !focus.deslotted ? paceOf(focus.speed, PHYSICS.maxSpeed) : 0;
+    // Opens gently on the way up, tightens quickly on lift-off.
+    this.pace += (pace - this.pace) * (1 - Math.exp(-(pace > this.pace ? 2.2 : 4.5) * dt));
+    if (!focus?.deslotted || this.crash?.id !== focus.id) this.crash = null;
     if ((this.shot === 'tv' || this.shot === 'heli') && focus) {
       this.updateBroadcast(dt, focus, other);
       return;
@@ -249,22 +294,41 @@ export class CameraController {
       let lookAt: THREE.Vector3;
 
       if (this.mode === 'follow' && focus) {
-        const sample = focus.deslotted ? null : this.track.sampleAt(focus.s);
         const pos = focus.deslotted
           ? focus.world
           : this.track.pointAt(focus.s, focus.lateral);
-        const angle = focus.deslotted ? focus.worldAngle : this.track.headingAt(focus.s);
+        if (focus.deslotted && !this.crash) {
+          // Watch the tumble from behind and a little to the outside. The
+          // direction is held: the car itself is spinning.
+          const k = this.track.sampleAt(focus.s).curvature;
+          this.crash = { id: focus.id, angle: this.track.headingAt(focus.s), side: k >= 0 ? -1 : 1 };
+        }
+        const angle = this.crash ? this.crash.angle : this.track.headingAt(focus.s);
         const fx = Math.cos(angle);
         const fz = Math.sin(angle);
         const ground = focus.deslotted ? (focus.worldY ?? 0) : this.track.surfaceY(focus.s, focus.lateral);
-        void sample;
-        const behind = 9.5 * this.followZoom;
-        const height = 4.8 * this.followZoom;
+        const behind = 9.5 * this.followZoom * (1 + 0.16 * this.pace);
+        const height = 4.8 * this.followZoom * (1 + 0.05 * this.pace);
         desired = new THREE.Vector3(pos.x - fx * behind, ground + height, pos.z - fz * behind);
         // Scale the look-ahead too, so the car keeps the same place on screen
         // while zooming instead of sliding off the bottom when close in.
         const lead = 7 * this.followZoom;
         lookAt = new THREE.Vector3(pos.x + fx * lead, ground + 1.1, pos.z + fz * lead);
+        if (this.crash) {
+          const out = this.crash.side * 3.2 * this.followZoom;
+          desired.x += -fz * out;
+          desired.z += fx * out;
+          desired.y += 0.9 * this.followZoom;
+          lookAt.set(pos.x + fx * 1.2, ground + 0.7, pos.z + fz * 1.2);
+        } else if (this.motion) {
+          // Glance into the bend: aim part of the way toward where the road
+          // will be, more the faster the car is going.
+          const ahead = this.track.pointAt(this.track.wrapS(focus.s + lead + 6 + 10 * this.pace), focus.lateral);
+          const swing = 0.32 + 0.18 * this.pace;
+          const reach = lead / (lead + 6 + 10 * this.pace);
+          lookAt.x += (pos.x + (ahead.x - pos.x) * reach - lookAt.x) * swing;
+          lookAt.z += (pos.z + (ahead.z - pos.z) * reach - lookAt.z) * swing;
+        }
       } else {
         const dist = this.radius * 2.05 * this.zoom;
         desired = new THREE.Vector3(
@@ -279,9 +343,8 @@ export class CameraController {
       const t = this.snap ? 1 : 1 - Math.exp(-7 * dt);
       this.snap = false;
       this.camera.position.lerp(desired, t);
-      this.look.x = lerp(this.look.x, lookAt.x, t);
-      this.look.y = lerp(this.look.y, lookAt.y, t);
-      this.look.z = lerp(this.look.z, lookAt.z, t);
+      // Eyes on the car at once when it goes flying; the camera body follows.
+      this.look.lerp(lookAt, this.crash && this.mode === 'follow' ? 1 - Math.exp(-14 * dt) : t);
       this.camera.up.copy(UP);
       this.camera.lookAt(this.look);
     }
@@ -290,7 +353,9 @@ export class CameraController {
     // much easier to read, especially on a phone in landscape. The cockpit
     // needs the wide, immersive end instead.
     const following = this.mode !== 'overview' && !!focus;
-    const targetFov = this.mode === 'driver' ? 62 : following ? 44 : 48;
+    const pushing = this.motion && focus?.push ? 3 : 0;
+    const targetFov = this.mode === 'driver' ? 62 + 10 * this.pace + pushing
+      : following ? 44 + 12 * this.pace + pushing : 48;
     if (this.mode === 'driver') this.snap = false;
     if (Math.abs(this.camera.fov - targetFov) > 0.02 && this.shot) {
       // Broadcast cuts change lens at once.

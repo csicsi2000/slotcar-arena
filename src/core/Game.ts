@@ -35,6 +35,7 @@ import { BackgroundTicker } from './BackgroundTicker';
 import { hornLevel, SoundManager } from '../audio/SoundManager';
 import { cleanName, loadProfile, sanitizeProfile, saveProfile, type PlayerProfile } from './Profile';
 import { InputController } from './Input';
+import { RaceSense } from './RaceSense';
 import { keysLabel, loadSettings, sanitizeDeslotPenalty, sanitizeSettings, saveSettings, type GameSettings } from './Settings';
 import {
   createChampionship, currentRoundMap, driverKey, isFinished, loadChampionship, recordRound,
@@ -158,6 +159,9 @@ export class Game {
   private safetyCarEnabled = localStorage.getItem('slotcar.safetycar') === 'on';
   private difficulty: Difficulty = 'medium';
   private sound = new SoundManager();
+  /** Passing cars, track joints, crowd and vibration. */
+  private sense: RaceSense;
+  private markedPhase = '';
   private lastCountdownBeep = -1;
   /** Last F1 start light that has beeped, so each pod chimes once. */
   private lastLightsBeep = 0;
@@ -255,7 +259,10 @@ export class Game {
         else this.renderer.camera.zoomByScale(0.8);
       },
     }, () => this.settings);
+    this.sense = new RaceSense(this.sound, this.input);
     this.track = new TrackModel(this.map);
+    // Before the first build, so the scene is not built twice.
+    this.renderer.setSetting(this.settings.scenery);
     this.renderer.loadTrack(this.track);
     this.ui.broadcast.setTrack(this.track);
     this.applySettings();
@@ -325,6 +332,8 @@ export class Game {
   private applySettings(): void {
     this.sound.setLevels(this.settings.sound);
     this.renderer.setQuality(this.settings.graphics);
+    this.renderer.setSetting(this.settings.scenery);
+    this.ui.setScreenControls(this.settings.screenControls);
     this.applyAccessibility();
     this.ui.setThrottleMode(this.settings.throttleMode);
     this.applyRaceLength();
@@ -333,6 +342,9 @@ export class Game {
   private reducedMotionQuery = typeof window !== 'undefined' && window.matchMedia
     ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
   private motionListening = false;
+  private reducedMotion = false;
+  /** Set when our own car has just left its slot (solo play only). */
+  private ownWasOff = false;
 
   /** Motion, interface size and car markers (see Settings). */
   private applyAccessibility(): void {
@@ -340,6 +352,8 @@ export class Game {
     const { reduceMotion, uiScale, contrastMarkers } = this.settings;
     const reduce = reduceMotion === 'on' || (reduceMotion === 'auto' && !!this.reducedMotionQuery?.matches);
     root.classList.toggle('reduce-motion', reduce);
+    this.reducedMotion = reduce;
+    this.renderer.setMotion(!reduce);
     // A bigger interface only as far as the screen still fits the HUD
     // laid out side by side (desktop ~1024 x 680 logical px, phones ~340
     // wide); smaller sizes always apply.
@@ -607,8 +621,11 @@ export class Game {
 
   /** One frame: simulation, networking and (when `draw`) rendering. */
   private tick(now: number, draw: boolean): void {
-    const dt = Math.min(0.05, Math.max(0, (now - this.lastFrame) / 1000));
+    const real = Math.min(0.05, Math.max(0, (now - this.lastFrame) / 1000));
     this.lastFrame = now;
+    // Only a solo game ever holds a crash for a moment: anywhere else other
+    // people's races run on the same clock.
+    const dt = this.role === 'solo' ? this.sense.scale(real) : real;
     // The track editor covers the screen: a test drive parked behind it must
     // freeze, exactly like the menu does.
     const active = !this.menuOpen && !this.ui.hasOverlay && !this.ui.editorOpen
@@ -632,6 +649,7 @@ export class Game {
         input.pitQte = QTE_NONE;
       }
       this.snapshot = this.race.snapshot();
+      this.holdCrash(this.snapshot);
       this.net.publishSnapshot(this.snapshot, now);
       this.playSessionSounds(this.snapshot);
     }
@@ -706,11 +724,13 @@ export class Game {
     );
     this.sound.push(active && driven ? driven.push ?? null : null);
     this.updateHorns(active, driven);
+    if (active && driven && this.snapshot) this.sense.update(real, driven, view?.cars ?? this.snapshot.cars, this.track);
+    else this.sense.silence(real);
 
     if (this.snapshot) {
       if (this.role === 'guest') this.playSessionSounds(this.snapshot);
       this.checkResults(this.snapshot);
-      this.updateHUD(this.snapshot);
+      this.updateHUD(this.snapshot, driven);
       // The F1 start lights are slow-changing, so they always come from the
       // newest snapshot rather than the delayed view.
       const startLights = this.snapshot.session.phase === 'countdown'
@@ -734,6 +754,14 @@ export class Game {
       this.updatePerfOverlay(now);
     }
     this.returnToMenuWhenIdle();
+  }
+
+  /** Hold the picture for a blink when the solo driver's car flies off. */
+  private holdCrash(snap: RaceSnapshot): void {
+    const off = !!this.localCar(snap)?.deslotted;
+    if (off && !this.ownWasOff && this.role === 'solo' && !this.reducedMotion && !this.party
+      && this.localIds().length === 1) this.sense.hitStop();
+    this.ownWasOff = off;
   }
 
   /** Feed the push-to-pass hooks from the newest snapshot. */
@@ -946,6 +974,9 @@ export class Game {
 
   private playSessionSounds(snap: RaceSnapshot): void {
     const session = snap.session;
+    // A new grid starts on a clean track (a weekend moves on by itself).
+    if (session.phase === 'countdown' && this.markedPhase !== 'countdown') this.renderer.clearMarks();
+    this.markedPhase = session.phase;
     this.pursuitEvents.update(snap);
     if (session.phase === 'countdown') {
       if (session.type === 'race') {
@@ -979,7 +1010,9 @@ export class Game {
       for (const ev of snap.events) {
         if (ev.id <= this.lastEventId) continue;
         this.lastEventId = ev.id;
-        if (ev.kind === 'penalty' || ev.kind === 'warn') this.sound.play('crash');
+        // Our own crash is felt at once by RaceSense; others are a distant thud.
+        if (ev.text.includes('DESLOTTED')) this.sound.play('crash', 0.3);
+        else if (ev.kind === 'penalty' || ev.kind === 'warn') this.sound.play('crash');
         else if (ev.text.includes('switches to lane') || ev.text.includes('turns into the box lane')) {
           this.sound.play('lane');
         } else if (ev.text.includes('finishes P') || ev.text === 'Race complete!' || ev.text === 'Session complete') {
@@ -1076,7 +1109,7 @@ export class Game {
     return extra;
   }
 
-  private updateHUD(snap: RaceSnapshot): void {
+  private updateHUD(snap: RaceSnapshot, driven = this.localCar(snap)): void {
     const local = this.localCar(snap);
     const cornerLimit = local && !local.deslotted && !local.inPit
       ? this.track.cornerSpeedLimit(this.track.wrapS(local.s + local.speed * 0.16))
@@ -1133,6 +1166,7 @@ export class Game {
       safety: snap.safety,
       speed: local?.speed ?? 0,
       maxSpeed: PHYSICS.maxSpeed,
+      gripLoad: driven?.gripLoad ?? 0,
       draft: local?.draft ?? 0,
       tandem: local?.tandem ?? 0,
       ...this.safetyHud(snap),
@@ -1288,6 +1322,8 @@ export class Game {
     }
     this.sound.push(hearing && focusCar ? focusCar.push ?? null : null);
     this.updateHorns(hearing, focusCar);
+    if (hearing && focusCar) this.sense.update(dt, focusCar, cars, this.track, false);
+    else this.sense.silence(dt);
 
     const humans = new Set(snap.weekend.humanCarIds);
     this.ui.broadcast.update({
@@ -1413,6 +1449,7 @@ export class Game {
     player.advance(dt);
     const view = player.sample(this.track);
     this.sound.update(0, 0, 0, false, 0);
+    this.sense.silence(dt);
     this.sound.horn(0);
     this.renderer.update(dt, view.cars, this.replayFocus, this.cameraModes[0], view.safety);
     this.renderer.render();
@@ -1967,6 +2004,8 @@ export class Game {
 
   /** Shared post-begin bookkeeping for every session start. */
   private afterSessionBegin(): void {
+    this.renderer.clearMarks();
+    this.sense.reset();
     // A fresh session restarts event ids at 1; reset the sound cursor so its
     // first countdown and events are not swallowed by the previous session.
     this.lastEventId = 0;

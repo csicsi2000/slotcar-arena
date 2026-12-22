@@ -1,3 +1,5 @@
+import './drive-hud.css';
+import { gripZone } from '../core/Feel';
 import {
   CAR_COLORS, CAR_DESIGNS, formatTime,
   type CameraMode, type GameEvent, type MapDefinition, type ResultRow,
@@ -192,6 +194,8 @@ export interface HUDData {
   safety: SafetyCarState;
   speed: number;
   maxSpeed: number;
+  /** Share of the grip in use: 1 = the slide threshold. */
+  gripLoad: number;
   /** Local car's slipstream (0..1) and bump-draft tandem (0..1). */
   draft: number;
   tandem: number;
@@ -417,6 +421,7 @@ export class UI {
           <button class="btn small host-only" data-hud="invite" title="Invite another driver — they can join while the race is running">Invite</button>
           <button class="btn small" data-hud="camera">View: Follow</button>
           <button class="btn small" data-hud="edit-track" style="display:none">Back to editor</button>
+          <button class="btn small session-toggle" data-hud="session-toggle" aria-expanded="false" title="Practice, qualifying, race and skip">Session</button>
           <button class="btn small session-control" data-hud="safety">Safety Car</button>
           <button class="btn small session-control" data-hud="practice">Practice</button>
           <button class="btn small session-control" data-hud="qualifying">Qualify</button>
@@ -427,6 +432,10 @@ export class UI {
           <button class="btn small" data-hud="sound">Sound</button>
           <button class="btn small ghost" data-hud="menu">Menu</button>
         </div>
+      </div>
+      <div class="grip-gauge" id="hud-grip" style="display:none" role="meter" aria-label="Grip in use" aria-valuemin="0" aria-valuemax="100">
+        <div class="gg-track"><i class="gg-fill" id="hud-grip-fill"></i><i class="gg-mark"></i></div>
+        <span id="hud-grip-label">GRIP</span>
       </div>
       <div class="driver-controls">
         <div class="controls-card" id="hud-controls-card">
@@ -542,7 +551,11 @@ export class UI {
         if (action === 'camera') this.emit('camera');
         else if (action === 'menu') this.emit('open-menu');
         else if (action === 'lanechange' || action === 'horn') return; // handled by hold pointers
-        else this.emit(action);
+        else if (action === 'session-toggle') this.setSessionOpen(!this.hud.classList.contains('session-open'));
+        else {
+          if (btn.classList.contains('session-control')) this.setSessionOpen(false);
+          this.emit(action);
+        }
       };
     });
     const rotate = document.createElement('div');
@@ -598,6 +611,49 @@ export class UI {
     apply();
     if (query.addEventListener) query.addEventListener('change', apply);
     else query.addListener?.(apply);
+  }
+
+  private setSessionOpen(open: boolean): void {
+    this.hud.classList.toggle('session-open', open);
+    this.hudAll<HTMLElement>('[data-hud="session-toggle"]')[0]?.setAttribute('aria-expanded', String(open));
+  }
+
+  /** Desktop: show the on-screen throttle lever and horn (off by default). */
+  setScreenControls(on: boolean): void {
+    this.hud.classList.toggle('screen-controls', on);
+  }
+
+  private lastMoved = -Infinity;
+
+  /** Clear the view while the car is being driven: the session buttons fold
+   * into one, and the controls card goes once a lap has been driven. */
+  private updateDriving(data: HUDData): void {
+    const { phase, type } = data.session;
+    const live = phase === 'running' || phase === 'countdown';
+    const now = performance.now();
+    if (data.speed > 2 || data.deslotted) this.lastMoved = now;
+    const driving = live && !data.spectating && (type !== 'practice' || now - this.lastMoved < 4000);
+    this.hud.classList.toggle('driving', driving);
+    if (!driving) this.setSessionOpen(false);
+    if (data.lap >= 2) this.hud.classList.add('knows-controls');
+  }
+
+  /** The bar by the car: how much of its grip the driver is using. */
+  private updateGripGauge(data: HUDData): void {
+    const gauge = this.hudById('hud-grip');
+    if (!gauge) return;
+    const on = this.hud.classList.contains('driving') && !data.deslotted && !data.inPit;
+    setStyle(gauge, 'display', on ? '' : 'none');
+    if (!on) return;
+    const { slideRatio, deslotRatio } = PHYSICS;
+    // The slide threshold sits at 70% of the bar; the rest is borrowed time.
+    const fill = data.gripLoad <= slideRatio ? (data.gripLoad / slideRatio) * 70
+      : 70 + Math.min(1, (data.gripLoad - slideRatio) / (deslotRatio - slideRatio)) * 30;
+    const zone = gripZone(data.gripLoad, slideRatio, deslotRatio);
+    setClass(gauge, `grip-gauge ${zone}`);
+    setStyle(this.hudById('hud-grip-fill')!, 'width', `${fill.toFixed(1)}%`);
+    setText(this.hudById('hud-grip-label')!, zone === 'danger' ? 'LIFT!' : zone === 'slide' ? 'SLIDING' : 'GRIP');
+    gauge.setAttribute('aria-valuenow', String(Math.round(fill)));
   }
 
   private bindDriverControls(): void {
@@ -1378,6 +1434,8 @@ export class UI {
     setStyle(banner, 'display', data.safety.active ? '' : 'none');
     if (data.safety.active) setText(banner, safetyBannerText(data));
 
+    this.updateDriving(data);
+    this.updateGripGauge(data);
     setText($('hud-speed'), String(Math.round(data.speed * 3.6)));
     setStyle($('hud-speed-bar'), 'width', `${Math.min(100, (data.speed / data.maxSpeed) * 100)}%`);
     // Slipstream tag: a tandem (bumpers locked together) outranks a plain tow.
@@ -1705,7 +1763,8 @@ export class UI {
     this.lastStack = now;
     const ids = ['hud-start-lights', 'hud-reactions', 'hud-jump-alert', 'hud-ready', 'hud-safety-banner', 'hud-pursuit-banner', 'hud-drs-flag', 'hud-pit-alert'];
     if (document.documentElement.classList.contains('mobile-ui')) {
-      this.stackCenterBannersUp(ids);
+      // The grip gauge sits lowest, right on top of the lap panel.
+      this.stackCenterBannersUp([...ids, 'hud-grip']);
       return;
     }
     // Centre banners start under the top button row (the race panel now

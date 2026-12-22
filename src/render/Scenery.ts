@@ -15,6 +15,7 @@ export interface SceneryContext {
   group: THREE.Group;
   kit: PropKit;
   disposables: { dispose(): void }[];
+  indoors?: boolean;
 }
 
 /**
@@ -200,12 +201,13 @@ function addFlagpole(kit: PropKit, parent: THREE.Object3D, x: number, y: number,
 export function buildScenery(ctx: SceneryContext): void {
   buildGrandstands(ctx);
   buildBillboards(ctx);
+  if (ctx.theme === 'night') buildNeonChevrons(ctx);
   buildTvTower(ctx);
   buildMarshalPosts(ctx);
   buildSpectatorBanks(ctx);
   buildFanZone(ctx);
   buildTrees(ctx);
-  if (ctx.theme !== 'night') buildBalloons(ctx);
+  if (ctx.theme !== 'night' && !ctx.indoors) buildBalloons(ctx);
 }
 
 function buildGrandstands(ctx: SceneryContext): void {
@@ -299,6 +301,7 @@ function buildBillboards(ctx: SceneryContext): void {
       }
       const tex = textTexture(label, fg, bg);
       const mat = new THREE.MeshBasicMaterial({ map: tex });
+      if (ctx.theme === 'night') mat.color.setScalar(2);
       ctx.disposables.push(tex, mat);
       const board = new THREE.Group();
       besideTrack(board, track, s, lateral);
@@ -319,6 +322,48 @@ function buildBillboards(ctx: SceneryContext): void {
       break;
     }
   });
+}
+
+/** Night circuits: neon arrows on the outside of the sharp bends, pointing
+ * the way round. They light the scene and warn of the corner. */
+function buildNeonChevrons(ctx: SceneryContext): void {
+  const { track, props, kit } = ctx;
+  const half = track.map.width / 2;
+  const colors = [0xff2f7d, 0x2ee6ff, 0xffb020];
+  let bend = 0;
+  let last = -Infinity;
+  for (let s = 0; s < track.length; s += 7) {
+    const k = track.curvatureAt(s);
+    if (Math.abs(k) < 0.022 || track.sampleAt(s).y > 0.5) continue;
+    if (s - last > 30) bend++;
+    last = s;
+    // Outside of the turn: the road bends toward -normal when k > 0.
+    const side = k > 0 ? 1 : -1;
+    const lateral = side * (half + 3.4);
+    const p = track.pointAt(s, lateral);
+    if (!props.tryPlace([{ ...p, r: 0.9 }], 0.9)) continue;
+    props.solid(p, 0.5, 2.2);
+    const sign = new THREE.Group();
+    besideTrack(sign, track, s, lateral);
+    const board = kit.box(1.9, 1.5, 0.14, 0x0d1018, 'metal');
+    board.position.set(0, 1.35, 0);
+    board.castShadow = true;
+    const leg = kit.cylinder(0.08, 0.1, 0.8, 0x2a3040, 'metal', 6);
+    leg.position.set(0, 0.35, 0);
+    sign.add(board, leg);
+    // besideTrack turns the left-hand (+lateral) side about, so local +x is
+    // against the lap there.
+    const along = lateral > 0 ? -1 : 1;
+    for (const x of [-0.36, 0.32]) {
+      for (const half of [-1, 1]) {
+        const bar = kit.box(0.72, 0.16, 0.08, colors[bend % colors.length], 'lit');
+        bar.position.set(x * along, 1.35 + half * 0.23, -0.11);
+        bar.rotation.z = -half * along * 0.78;
+        sign.add(bar);
+      }
+    }
+    ctx.group.add(sign);
+  }
 }
 
 /** A scaffold camera tower overlooking the grid. */

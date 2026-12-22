@@ -22,7 +22,7 @@ function materialKey(m: THREE.Material): string | null {
     map?: THREE.Texture | null; vertexColors?: boolean; flatShading?: boolean; fog?: boolean; wireframe?: boolean;
   };
   return [
-    m.type, any.color?.getHexString(), any.emissive?.getHexString(), any.emissiveIntensity,
+    m.type, any.color?.toArray().join(',') /* not hex: neon colours go above 1 */, any.emissive?.getHexString(), any.emissiveIntensity,
     any.roughness, any.metalness, any.map?.uuid ?? '', any.vertexColors, any.flatShading, any.fog, any.wireframe,
     m.transparent, m.opacity, m.side, m.depthWrite, m.depthTest, m.blending, m.alphaTest, m.toneMapped,
     m.polygonOffset, m.polygonOffsetFactor, m.polygonOffsetUnits, m.colorWrite, m.visible,

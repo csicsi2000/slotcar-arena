@@ -138,3 +138,23 @@ describe('trackside obstacles', () => {
     });
   }
 });
+
+describe('living-room setting', () => {
+  it('leaves everything a car can hit exactly where it is outdoors', () => {
+    for (const map of BUILTIN_MAPS.slice(0, 4)) {
+      const solids = (setting: 'landscape' | 'room') => {
+        const track = new TrackModel(map);
+        const scene = new THREE.Scene();
+        const tr = new TrackRenderer(track, map.theme, setting === 'room');
+        const env = new Environment(scene, track, map.theme);
+        env.setting = setting;
+        env.rebuild(track, map.theme, tr.props);
+        const list = JSON.stringify(tr.props.solids);
+        tr.dispose();
+        env.dispose();
+        return list;
+      };
+      expect(solids('room'), map.name).toBe(solids('landscape'));
+    }
+  });
+});

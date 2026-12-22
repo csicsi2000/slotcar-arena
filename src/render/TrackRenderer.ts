@@ -11,6 +11,8 @@ import { buildPitComplex, garageFront } from './PitComplex';
 import { drsZones, paintClear } from '../game/PushToPass';
 import { flatDecal, grassTexture, grassTint, grassUv, roadGlyph, roadLetteringTexture, textTexture, type RoadGlyph } from './paint';
 
+import { jointCount } from '../track/joints';
+
 interface RibbonOptions {
   colorFn?: (s: number) => number;
   uvRepeat?: number;
@@ -335,7 +337,8 @@ export class TrackRenderer {
   /** DRS paint (detection lines, zone start/end), shown in DRS races only. */
   private drs: THREE.Group | null = null;
 
-  constructor(private track: TrackModel, theme: Theme) {
+  /** `indoors`: the set is on a living-room floor, so nothing floats in the sky. */
+  constructor(private track: TrackModel, theme: Theme, private indoors = false) {
     this.props = new PropSpace(track);
     this.build(track, theme);
   }
@@ -442,6 +445,9 @@ export class TrackRenderer {
     this.group.add(roadMesh);
     this.disposables.push(roadGeo, roadMat, roadTex);
 
+    this.buildRubberLine(track);
+    this.buildJoints(track, half, notFlatCrossing);
+
     // Kerbs, alternating red/white every 3 metres. They open up where the box
     // lane and the safety-car lane branch off, and at flat crossings.
     const kerbColor = (s: number) => (Math.floor(s / 3) % 2 === 0 ? 0xe63953 : 0xf3f4f7);
@@ -521,6 +527,7 @@ export class TrackRenderer {
     if (theme === 'night') {
       for (const side of [-1, 1]) {
         const mat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
+        mat.color.setScalar(1.9);
         const geo = makeRibbonGeometry(
           track, 0, L,
           side * (half + 0.78), side * (half + 0.9),
@@ -545,7 +552,7 @@ export class TrackRenderer {
     this.buildCornerBarriers(track, half);
     const kit = new PropKit(theme);
     const scenery: SceneryContext = {
-      track, theme, props: this.props, group: this.group, kit, disposables: this.disposables,
+      track, theme, props: this.props, group: this.group, kit, disposables: this.disposables, indoors: this.indoors,
     };
     buildPitComplex(scenery);
     buildScenery(scenery);
@@ -554,6 +561,91 @@ export class TrackRenderer {
     // Hundreds of trackside meshes share a handful of looks: bake them into
     // one mesh per look so phones issue a few dozen draw calls, not ~1000.
     this.disposables.push(...batchStatic(this.group), kit);
+  }
+
+  /** Darkened, rubbered-in road round each slot, heavier through the bends. */
+  private buildRubberLine(track: TrackModel): void {
+    const step = 1.6;
+    const count = Math.ceil(track.length / step);
+    // Load builds up into a bend and fades out of it.
+    const load: number[] = [];
+    for (let i = 0; i < count; i++) {
+      let peak = 0;
+      for (let d = -8; d <= 14; d += 2) peak = Math.max(peak, Math.abs(track.curvatureAt(track.wrapS((i / count) * track.length + d))));
+      load.push(Math.min(1, peak / 0.05));
+    }
+    const positions: number[] = [];
+    const colors: number[] = [];
+    const indices: number[] = [];
+    // Soft edges: transparent, dark, dark, transparent across the road.
+    const profile: [number, number][] = [[-1.25, 0], [-0.75, 1], [0.75, 1], [1.25, 0]];
+    for (let lane = 0; lane < track.map.laneCount; lane++) {
+      const base = positions.length / 3;
+      for (let i = 0; i < count; i++) {
+        const s = (i / count) * track.length;
+        for (const [off, a] of profile) {
+          const lat = track.laneOffset(lane) + off;
+          const p = track.pointAt(s, lat);
+          positions.push(p.x, track.surfaceY(s, lat) + 0.0225, p.z);
+          colors.push(0.004, 0.004, 0.006, a * (0.14 + 0.36 * load[i]));
+        }
+        const next = (i + 1) % count;
+        for (let k = 0; k < 3; k++) {
+          const v = base + i * 4 + k;
+          const w = base + next * 4 + k;
+          indices.push(v, v + 1, w + 1, v, w + 1, w);
+        }
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4));
+    geo.setIndex(indices);
+    geo.userData.decalLift = 0.0225;
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+      vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    }));
+    this.group.add(mesh);
+    this.disposables.push(geo, mesh.material as THREE.Material);
+  }
+
+  /** The joints between the plastic track pieces: a dark gap with a worn,
+   * lighter lip, every JOINT_SPACING metres. Heard as well as seen. */
+  private buildJoints(track: TrackModel, half: number, include: (s: number) => boolean): void {
+    const count = jointCount(track.length);
+    const positions: number[] = [];
+    const colors: number[] = [];
+    const normals: number[] = [];
+    const indices: number[] = [];
+    const c = new THREE.Color();
+    const slices = 4;
+    for (let i = 0; i < count; i++) {
+      const s0 = (i / count) * track.length;
+      if (!include(s0)) continue;
+      for (const [from, to, hex] of [[-0.05, 0.05, 0x05070b], [0.05, 0.11, 0x4a5264]] as const) {
+        c.setHex(hex);
+        for (let k = 0; k < slices; k++) {
+          const v = positions.length / 3;
+          for (const s of [s0 + from, s0 + to]) {
+            for (const lat of [-half + (k / slices) * half * 2, -half + ((k + 1) / slices) * half * 2]) {
+              const p = track.pointAt(track.wrapS(s), lat);
+              positions.push(p.x, track.surfaceY(track.wrapS(s), lat) + 0.0255, p.z);
+              colors.push(c.r, c.g, c.b);
+              normals.push(0, 1, 0);
+            }
+          }
+          indices.push(v, v + 1, v + 3, v, v + 3, v + 2);
+        }
+      }
+    }
+    if (!indices.length) return;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geo.setIndex(indices);
+    geo.userData.decalLift = 0.0255;
+    this.add(new THREE.Mesh(geo, standardMaterial(true, 0.7)));
   }
 
   /** Lettering painted on the road: one atlas, one material for all of it. */
@@ -952,6 +1044,7 @@ export class TrackRenderer {
     const bannerTex = textTexture('SLOTCAR ARENA', '#2ee6ff', theme === 'night' ? '#090d16' : '#131926');
     const bannerGeo = new THREE.PlaneGeometry(Math.min(7.5, span - 1.2), 0.95);
     const bannerMat = new THREE.MeshBasicMaterial({ map: bannerTex });
+    if (theme === 'night') bannerMat.color.setScalar(1.8);
     for (const dir of [-1, 1]) {
       const sign = new THREE.Mesh(bannerGeo, bannerMat);
       sign.position.set(dir * 0.4, height + 0.25, 0);
@@ -993,7 +1086,8 @@ export class TrackRenderer {
     if (n === this.litLights) return;
     this.litLights = n;
     this.startLenses.forEach((lens, i) => {
-      (lens.material as THREE.MeshBasicMaterial).color.setHex(i < n ? LIT_RED : DARK_RED);
+      const color = (lens.material as THREE.MeshBasicMaterial).color.setHex(i < n ? LIT_RED : DARK_RED);
+      if (i < n) color.multiplyScalar(2.5);
     });
   }
 

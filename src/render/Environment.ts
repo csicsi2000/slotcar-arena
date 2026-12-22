@@ -6,6 +6,10 @@ import { batchStatic, keepUnbatched } from './batchStatic';
 import { PropKit, hash01, valueNoise } from './PropKit';
 import { grassTexture, grassTint, grassUv } from './paint';
 import { GROUND_Y, addTree, type TreeKind } from './Scenery';
+import { buildRoom } from './Room';
+
+/** Where the set is laid out: open country, or the floor of a living room. */
+export type Setting = 'landscape' | 'room';
 
 function glowTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -51,6 +55,11 @@ export class Environment {
   private shadowSize = 2048;
   private lightBudget = 8;
   private theme: Theme = 'day';
+  /** Where the set is laid out (takes effect on the next rebuild). */
+  setting: Setting = 'landscape';
+  private sunDir = new THREE.Vector3(0, 1, 0);
+  /** Whole table: what the overview camera needs the sun to cover. */
+  private full = { x: 0, z: 0, extent: 100 };
 
   constructor(scene: THREE.Scene, track: TrackModel, theme: Theme) {
     this.scene = scene;
@@ -72,13 +81,23 @@ export class Environment {
 
     const sky = SKY[theme];
     this.scene.background = new THREE.Color(sky.horizon);
-    this.scene.fog = new THREE.Fog(sky.horizon, fogNear, fogFar);
+    const room = this.setting === 'room';
+    // Indoors the air is clear: only a trace of haze for depth.
+    this.scene.fog = room ? null : new THREE.Fog(sky.horizon, fogNear, fogFar);
 
     const kit = new PropKit(theme);
-    this.buildGround(cx, cz, radius + fogFar + 150, theme);
-    const sunDir = this.buildLights(cx, cz, sizeX, sizeZ, theme);
-    this.buildSky(theme, sunDir);
-    this.buildLandscape(kit, track, cx, cz, radius, fogFar, theme, props);
+    this.sunDir = this.buildLights(cx, cz, sizeX, sizeZ, theme);
+    if (room) {
+      // The grass becomes a play mat on the floor of a living room. The toy
+      // trees on it stay exactly where they are: they are solid to the cars.
+      this.buildGround(cx, cz, sizeX / 2, theme, sizeZ / 2);
+      this.buildTableWoods(kit, track, cx, cz, radius + fogFar * 0.45, theme, props, 'table');
+      buildRoom(this.group, kit, track, theme, this.disposables);
+    } else {
+      this.buildGround(cx, cz, radius + fogFar + 150, theme);
+      this.buildSky(theme, this.sunDir);
+      this.buildLandscape(kit, track, cx, cz, radius, fogFar, theme, props);
+    }
 
     this.streetlights = [];
     if (theme !== 'day') {
@@ -89,9 +108,9 @@ export class Environment {
   }
 
   /** Grass to the horizon, with a slow colour wash so the texture repeat never reads. */
-  private buildGround(cx: number, cz: number, half: number, theme: Theme): void {
+  private buildGround(cx: number, cz: number, half: number, theme: Theme, halfZ = half): void {
     const segments = 96;
-    const geo = new THREE.PlaneGeometry(half * 2, half * 2, segments, segments);
+    const geo = new THREE.PlaneGeometry(half * 2, halfZ * 2, segments, segments);
     geo.rotateX(-Math.PI / 2);
     const tex = grassTexture(theme);
     const pos = geo.getAttribute('position') as THREE.BufferAttribute;
@@ -123,17 +142,19 @@ export class Environment {
 
   private buildLights(cx: number, cz: number, sizeX: number, sizeZ: number, theme: Theme): THREE.Vector3 {
     const hemiColors: Record<Theme, [number, number, number]> = {
-      day: [0xdceeff, 0x3d5a2c, 1.45],
-      dusk: [0xffb987, 0x2a2a24, 0.95],
-      night: [0x2a3a66, 0x0a120e, 0.75],
+      // The sky itself lights the scene too (GameRenderer.bakeSkyLight), so
+      // this only fills in what is left.
+      day: [0xdceeff, 0x3d5a2c, 0.95],
+      dusk: [0xffb987, 0x2a2a24, 0.7],
+      night: [0x3a4f8c, 0x141d22, 1.15],
     };
     const [skyColor, ground, intensity] = hemiColors[theme];
-    this.group.add(new THREE.HemisphereLight(skyColor, ground, intensity));
+    this.group.add(new THREE.HemisphereLight(skyColor, this.setting === 'room' ? 0x8d8478 /* floorboards, not grass */ : ground, intensity));
 
     const sunConfig: Record<Theme, { color: number; intensity: number; pos: [number, number, number] }> = {
-      day: { color: 0xfff4e0, intensity: 2.3, pos: [80, 120, 60] },
-      dusk: { color: 0xffa066, intensity: 1.85, pos: [-100, 65, 40] },
-      night: { color: 0x8baaff, intensity: 0.45, pos: [60, 130, -50] },
+      day: { color: 0xfff1d6, intensity: 2.6, pos: [80, 120, 60] },
+      dusk: { color: 0xffa066, intensity: 2.1, pos: [-100, 65, 40] },
+      night: { color: 0x8baaff, intensity: 0.8, pos: [60, 130, -50] },
     };
     const sunCfg = sunConfig[theme];
     const sun = new THREE.DirectionalLight(sunCfg.color, sunCfg.intensity);
@@ -148,6 +169,8 @@ export class Environment {
     sun.shadow.camera.near = 1;
     sun.shadow.camera.far = 400 + extent;
     sun.shadow.bias = -0.0004;
+    sun.shadow.normalBias = 0.05;
+    this.full = { x: cx, z: cz, extent };
     sun.target.position.set(cx, 0, cz);
     this.group.add(sun, sun.target);
     this.sun = sun;
@@ -245,12 +268,21 @@ export class Environment {
     kit: PropKit, track: TrackModel, cx: number, cz: number, radius: number, fogFar: number,
     theme: Theme, props?: PropSpace,
   ): void {
+    this.buildTableWoods(kit, track, cx, cz, radius + fogFar * 0.45, theme, props, 'all');
+
+    // Rolling hills around the horizon, half-hidden in the haze.
+    this.buildHorizon(kit, cx, cz, radius, fogFar, theme);
+  }
+
+  private buildTableWoods(
+    kit: PropKit, track: TrackModel, cx: number, cz: number, reach: number,
+    theme: Theme, props: PropSpace | undefined, area: 'table' | 'all',
+  ): void {
     const table = track.tableBounds();
     // Woods: a jittered grid over the open ground, thinned by a noise field
     // into copses and meadows. Inside the table they are single trees, well
     // clear of the track and every trackside prop; past it, where the haze
     // takes over, whole canopies stand in for many trees each.
-    const reach = radius + fogFar * 0.45;
     const foliage = FOREST[theme];
     let idx = 0;
     for (const pass of ['table', 'far'] as const) {
@@ -263,6 +295,9 @@ export class Environment {
           if (Math.hypot(x - cx, z - cz) > reach) continue;
           const inside = x > table.minX - 12 && x < table.maxX + 12 && z > table.minZ - 12 && z < table.maxZ + 12;
           if ((pass === 'table') !== inside) continue;
+          // Indoors only the mat has trees: exactly the solid ones, so what a
+          // car can hit is the same in either setting, on every screen.
+          const onMat = x > table.minX && x < table.maxX && z > table.minZ && z < table.maxZ;
           const wood = valueNoise(x / 70, z / 70, 31);
           if (wood < (inside ? 0.52 : 0.42)) continue;
           const kindN = valueNoise(x / 120, z / 120, 37);
@@ -273,8 +308,11 @@ export class Environment {
               : theme === 'dusk' ? 'autumn' : 'poplar';
             const scale = 1.0 + hash01(idx, 3) * 0.6;
             props.reserve({ x, z }, 2);
-            if (x > table.minX && x < table.maxX && z > table.minZ && z < table.maxZ) props.solid({ x, z }, 0.4 * scale, 7 * scale);
+            if (onMat) props.solid({ x, z }, 0.4 * scale, 7 * scale);
+            if (area === 'table' && !onMat) continue;
             addTree(kit, this.group, x, z, kind, scale, u, theme, false, true);
+          } else if (area === 'table') {
+            continue;
           } else if (kindN < 0.42) {
             // A stand of tall conifers.
             const h = 11 + u * 9;
@@ -295,7 +333,9 @@ export class Environment {
       }
     }
 
-    // Rolling hills around the horizon, half-hidden in the haze.
+  }
+
+  private buildHorizon(kit: PropKit, cx: number, cz: number, radius: number, fogFar: number, theme: Theme): void {
     const hillR = radius + fogFar * 0.62;
     const hillColor = theme === 'night' ? [0x0d1a14, 0x101d18] : theme === 'dusk' ? [0x4e5534, 0x5c5b37, 0x454b30] : [0x4c7f3a, 0x5b8a40, 0x45753a];
     const hills = 46;
@@ -361,6 +401,8 @@ export class Environment {
     const poleMat = new THREE.MeshStandardMaterial({ color: 0x2c3444, roughness: 0.5, metalness: 0.55 });
     const lampGeo = new THREE.BoxGeometry(0.55, 0.18, 1.2);
     const lampMat = new THREE.MeshBasicMaterial({ color: theme === 'night' ? 0xffe8ad : 0xffb36b });
+    // Brighter than white: these bloom.
+    lampMat.color.multiplyScalar(2.4);
     const haloMat = new THREE.SpriteMaterial({
       map: glowTexture(), color: 0xffd89a, transparent: true,
       blending: THREE.AdditiveBlending, depthWrite: false,
@@ -415,7 +457,7 @@ export class Environment {
 
     const poolSize = 8;
     for (let i = 0; i < poolSize; i++) {
-      const light = new THREE.PointLight(0xffd7a0, theme === 'night' ? 105 : 50, 34, 2);
+      const light = new THREE.PointLight(0xffd7a0, theme === 'night' ? 145 : 60, 42, 2);
       light.position.set(0, 5.8, 0);
       light.visible = i < this.lightBudget;
       this.group.add(light);
@@ -436,6 +478,40 @@ export class Environment {
     // three makes a new one on the next shadow pass.
     sun.shadow.map?.dispose();
     sun.shadow.map = null;
+  }
+
+  /**
+   * Point the sun's shadow map at one stretch of road (null = the whole
+   * table, for the overview). A map stretched over a big circuit had 25 cm
+   * texels, too coarse for a car; over ~170 m a car gets a crisp shadow.
+   */
+  aimShadow(at: Vec2 | null, heading = 0): void {
+    const sun = this.sun;
+    if (!sun) return;
+    const extent = at ? Math.min(85, this.full.extent) : this.full.extent;
+    let x = at ? at.x + Math.cos(heading) * 48 : this.full.x;
+    let z = at ? at.z + Math.sin(heading) * 48 : this.full.z;
+    const cam = sun.shadow.camera;
+    if (cam.right !== extent) {
+      cam.left = cam.bottom = -extent;
+      cam.right = cam.top = extent;
+      cam.updateProjectionMatrix();
+    }
+    // Move in whole texels as the light sees them, or edges crawl.
+    const texel = (extent * 2) / this.shadowSize;
+    const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), this.sunDir).normalize();
+    const up = new THREE.Vector3().crossVectors(this.sunDir, right);
+    const a = x * right.x + z * right.z;
+    const b = x * up.x + z * up.z;
+    const da = Math.round(a / texel) * texel - a;
+    const db = Math.round(b / texel) * texel - b;
+    const target = new THREE.Vector3(x, 0, z).addScaledVector(right, da).addScaledVector(up, db);
+    x = target.x;
+    z = target.z;
+    sun.target.position.copy(target);
+    sun.position.copy(target).addScaledVector(this.sunDir, 160 + this.full.extent * 0.3);
+    sun.updateMatrixWorld();
+    sun.target.updateMatrixWorld();
   }
 
   /** Move the limited point-light pool to the lamps nearest the action. */

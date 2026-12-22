@@ -36,6 +36,10 @@ export class InputController {
   private keys = new Set<string>();
   private inputs: CarInput[] = [emptyInput(), emptyInput()];
   private pads: (PadState | null)[] = [null, null];
+  /** The physical pad behind each player, for its motors. */
+  private padOf: (Gamepad | null)[] = [null, null];
+  /** Per player: when the running rumble ends and how strong it is. */
+  private rumbling = [{ until: 0, level: 0 }, { until: 0, level: 0 }];
   private padPrev: Set<number>[] = [new Set(), new Set()];
   private pointerDown = false;
   private rightDown = false;
@@ -109,6 +113,29 @@ export class InputController {
     return input;
   }
 
+  /**
+   * Shake a player's controller (or, for player 1, the phone). A short jolt
+   * outranks the steady grip rumble: a weaker effect never cuts one short.
+   */
+  rumble(player: number, level: number, ms: number): void {
+    if (!this.settings().vibration || level <= 0.02) return;
+    const now = performance.now();
+    const state = this.rumbling[player];
+    if (now < state.until && level <= state.level + 0.02) return;
+    this.rumbling[player] = { until: now + ms, level };
+    const pad = this.padOf[player];
+    const motor = pad?.vibrationActuator;
+    if (motor) {
+      // Low buzz for effort, both motors for a hit.
+      void motor.playEffect('dual-rumble', {
+        duration: ms, strongMagnitude: clamp(level > 0.6 ? level : level * 0.35, 0, 1), weakMagnitude: clamp(level, 0, 1),
+      })?.catch(() => { /* pad unplugged, or no motors */ });
+    } else if (!pad && player === 0 && document.documentElement.classList.contains('mobile-ui')) {
+      // A phone has one speed: longer pulses feel stronger.
+      navigator.vibrate?.(Math.round(ms * (0.15 + 0.5 * level)));
+    }
+  }
+
   /** Forget held keys and buttons (window blur, menu opened). */
   clear(): void {
     this.keys.clear();
@@ -135,6 +162,7 @@ export class InputController {
 
     for (let player = 0; player < 2; player++) {
       const pad = assigned[player];
+      this.padOf[player] = pad;
       if (!pad) {
         this.pads[player] = null;
         this.padPrev[player].clear();

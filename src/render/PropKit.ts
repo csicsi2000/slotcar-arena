@@ -28,7 +28,8 @@ export class PropKit {
         vertexColors: true, roughness: 0.12, metalness: 0.55,
         emissive: night ? 0x1f3550 : 0x000000,
       }),
-      lit: new THREE.MeshBasicMaterial({ vertexColors: true }),
+      // Lit windows and strips: brighter than white at night, so they bloom.
+      lit: new THREE.MeshBasicMaterial({ vertexColors: true, color: new THREE.Color().setScalar(night ? 1.7 : 1) }),
       // Clouds: lit, but never fogged into the horizon colour.
       sky: new THREE.MeshLambertMaterial({ vertexColors: true, fog: false, flatShading: true, emissive: 0x707070 }),
     };

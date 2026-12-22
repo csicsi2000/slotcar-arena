@@ -5,6 +5,7 @@ import { PHYSICS } from '../physics/CarPhysics';
 import type { TrackModel } from '../track/TrackModel';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { batchStatic, keepUnbatched } from './batchStatic';
+import { MarshalHands } from './MarshalHand';
 import { cosmeticsKey, racingNumberLabel, type Cosmetics, type FinishId, type LiveryId } from '../core/Cosmetics';
 
 interface CarObject {
@@ -155,6 +156,18 @@ function nameTexture(name: string, accentHex: number, local: boolean, position =
 }
 
 /** Soft round glow used for the headlight bulbs at night. */
+/** A car-shaped blur: dark under the floorpan, gone just past the wheels. */
+function contactShadowTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 48;
+  const ctx = canvas.getContext('2d')!;
+  // Stacked, shrinking boxes: a blur that needs no canvas filter support.
+  ctx.fillStyle = 'rgba(255,255,255,0.13)';
+  for (let i = 0; i < 12; i++) ctx.fillRect(i, i * 0.85, 64 - i * 2, 48 - i * 1.7);
+  return new THREE.CanvasTexture(canvas);
+}
+
 function headGlowTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 64;
@@ -524,6 +537,13 @@ export class CarRenderer {
   private night = false;
   /** Accessibility: bold, position-numbered name tags. */
   private contrastMarkers = false;
+  /** The marshal's hands that put deslotted cars back. */
+  private hands = new MarshalHands();
+  private lastTime = 0;
+
+  constructor() {
+    this.group.add(this.hands.group);
+  }
 
   setContrastMarkers(on: boolean): void {
     this.contrastMarkers = on;
@@ -601,9 +621,12 @@ export class CarRenderer {
     const caliperMat = new THREE.MeshStandardMaterial({ color: 0xff3b5c, roughness: 0.35 });
     const headMat = new THREE.MeshBasicMaterial({ color: 0xfff8e2 });
     const tailMat = new THREE.MeshBasicMaterial({ color: 0xff2238 });
+    headMat.color.multiplyScalar(1.6);
+    tailMat.color.multiplyScalar(1.8);
     const brakeGlowMat = new THREE.MeshBasicMaterial({
       color: 0xff5533, transparent: true, opacity: 0.85,
     });
+    brakeGlowMat.color.multiplyScalar(2.2);
 
     applyFinish([bodyMat, bodyDarkMat], cosmetics?.finish, this.night ? GLOW_NIGHT : GLOW_DAY);
     disposables.push(
@@ -613,15 +636,16 @@ export class CarRenderer {
     );
 
     // Soft contact shadow keeps the cars grounded on the track.
-    const shadowGeo = new THREE.PlaneGeometry(3.2, 1.85);
+    const shadowGeo = new THREE.PlaneGeometry(4, 2.6);
     shadowGeo.rotateX(-Math.PI / 2);
+    const shadowTex = contactShadowTexture();
     const shadowMat = new THREE.MeshBasicMaterial({
-      color: 0x000000, transparent: true, opacity: 0.36, depthWrite: false,
+      map: shadowTex, color: 0x000000, transparent: true, opacity: 0.62, depthWrite: false,
     });
     const shadow = new THREE.Mesh(shadowGeo, shadowMat);
     shadow.position.y = 0.015;
     group.add(shadow);
-    disposables.push(shadowGeo, shadowMat);
+    disposables.push(shadowGeo, shadowMat, shadowTex);
 
     // Slot car guide flag and braided copper pickup shoes under the nose.
     addBox([0.42, 0.06, 0.14], [1.18, 0.07, 0], accentMat);
@@ -1110,7 +1134,14 @@ export class CarRenderer {
     }
   }
 
+  /** Stop every marshal mid-reach (new track or session). */
+  resetHands(): void {
+    this.hands.hideAll();
+  }
+
   sync(visuals: CarVisual[], localId: number | number[], track: TrackModel, time: number): void {
+    const dt = Math.min(0.1, Math.max(0, time - this.lastTime));
+    this.lastTime = time;
     const locals = new Set(Array.isArray(localId) ? localId : [localId]);
     const ids = new Set(visuals.map((v) => v.id));
     for (const [id, obj] of this.cars) {
@@ -1160,7 +1191,9 @@ export class CarRenderer {
         ? BODY_HALF_WIDTH * Math.abs(Math.sin(roll)) + BODY_HALF_LENGTH * Math.abs(Math.sin(pitch))
           + BODY_HEIGHT * Math.max(0, -Math.cos(roll) * Math.cos(pitch))
         : 0;
-      obj.group.position.set(pos.x, y + RIDE_HEIGHT + lift, pos.z);
+      const held = visual.ghost ? 0
+        : this.hands.step(visual.id, dt, visual.deslotted, !visual.falling, pos.x, y, pos.z, angle);
+      obj.group.position.set(pos.x, y + RIDE_HEIGHT + lift + held, pos.z);
       // Yaw, then pitch, then roll about the car's own axes — so a car that
       // has spun round still rolls over its own side, not the world's.
       obj.group.rotation.order = 'YZX';
@@ -1194,7 +1227,8 @@ export class CarRenderer {
       const headOn = this.night && !visual.ghost;
       obj.headlights.visible = headOn;
       obj.spot.visible = headOn && isLocal;
-      obj.ring.visible = isLocal && !visual.ghost;
+      // The ring marks a place on the road: it must not tumble with the car.
+      obj.ring.visible = isLocal && !visual.ghost && !visual.deslotted;
 
       const position = this.contrastMarkers && !visual.ghost ? visual.position : 0;
       const key = `${visual.name}|${isLocal}|${position}`;
@@ -1241,6 +1275,7 @@ export class CarRenderer {
   }
 
   dispose(): void {
+    this.hands.dispose();
     for (const obj of this.cars.values()) {
       obj.group.removeFromParent();
       obj.label.material.map?.dispose();

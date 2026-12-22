@@ -88,11 +88,17 @@ export function showSettings(api: ModalApi, current: GameSettings): void {
             </select>
           </label>
           <p class="hint">Low is the one to pick on an older phone; it keeps the frame rate up with a full grid. Antialiasing follows the setting from the next launch. The game also trims detail by itself if frames run slow; press F3 to see what is in force.</p>
+          <label class="setting-row"><span>Setting</span>
+            <select id="set-scenery">
+              <option value="landscape" ${settings.scenery === 'landscape' ? 'selected' : ''}>Countryside</option>
+              <option value="room" ${settings.scenery === 'room' ? 'selected' : ''}>Living room — the set on the floor</option>
+            </select>
+          </label>
           <h3>Accessibility</h3>
           <label class="setting-row"><span>Motion</span>
             <select id="set-motion">
               <option value="auto" ${settings.reduceMotion === 'auto' ? 'selected' : ''}>Follow the system</option>
-              <option value="on" ${settings.reduceMotion === 'on' ? 'selected' : ''}>Reduced — no animations</option>
+              <option value="on" ${settings.reduceMotion === 'on' ? 'selected' : ''}>Reduced — no animations, camera shake or speed lens</option>
               <option value="off" ${settings.reduceMotion === 'off' ? 'selected' : ''}>Full</option>
             </select>
           </label>
@@ -113,7 +119,19 @@ export function showSettings(api: ModalApi, current: GameSettings): void {
               <option value="1" ${settings.hideReactions ? 'selected' : ''}>Hide reactions</option>
             </select>
           </label>
-          <h3>On-screen throttle</h3>
+          <h3>Controls</h3>
+          <label class="setting-row"><span>Vibration</span>
+            <select id="set-vibration">
+              <option value="1" ${settings.vibration ? 'selected' : ''}>On — feel the grip run out</option>
+              <option value="0" ${!settings.vibration ? 'selected' : ''}>Off</option>
+            </select>
+          </label>
+          <label class="setting-row"><span>Desktop buttons</span>
+            <select id="set-screen-controls">
+              <option value="0" ${!settings.screenControls ? 'selected' : ''}>Hide the throttle lever and horn</option>
+              <option value="1" ${settings.screenControls ? 'selected' : ''}>Show them on screen</option>
+            </select>
+          </label>
           <label class="setting-row"><span>Throttle</span>
             <select id="set-throttle">
               <option value="press" ${settings.throttleMode === 'press' ? 'selected' : ''}>Press — full power while held</option>
@@ -152,6 +170,12 @@ export function showSettings(api: ModalApi, current: GameSettings): void {
     markers.onchange = () => { settings.contrastMarkers = markers.value === '1'; commit(); };
     const reactions = modal.querySelector<HTMLSelectElement>('#set-reactions')!;
     reactions.onchange = () => { settings.hideReactions = reactions.value === '1'; commit(); };
+    const scenery = modal.querySelector<HTMLSelectElement>('#set-scenery')!;
+    scenery.onchange = () => { settings.scenery = scenery.value === 'room' ? 'room' : 'landscape'; commit(); };
+    const vibration = modal.querySelector<HTMLSelectElement>('#set-vibration')!;
+    vibration.onchange = () => { settings.vibration = vibration.value === '1'; commit(); };
+    const screenControls = modal.querySelector<HTMLSelectElement>('#set-screen-controls')!;
+    screenControls.onchange = () => { settings.screenControls = screenControls.value === '1'; commit(); };
     const throttle = modal.querySelector<HTMLSelectElement>('#set-throttle')!;
     throttle.onchange = () => { settings.throttleMode = throttle.value as GameSettings['throttleMode']; commit(); };
     modal.querySelector<HTMLButtonElement>('[data-reset-keys]')!.onclick = () => {
